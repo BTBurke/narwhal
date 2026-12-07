@@ -97,6 +97,7 @@ fn gutter(cx: &RowCx, height: Pixels) -> Option<Div> {
             .h(height)
             .flex()
             .items_center()
+            .justify_center()
             .children(parts::unread_dot(cx))
     })
 }

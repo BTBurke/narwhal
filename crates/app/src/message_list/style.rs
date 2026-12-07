@@ -12,7 +12,7 @@
 use gpui_kit::*;
 
 use super::options::{Density, RowOptions};
-use crate::theme::tokens::{AvatarTone, ListText, TextStyle};
+use crate::theme::tokens::{AvatarTone, TextStyle};
 use crate::theme::{ActiveTokens as _, Tokens};
 
 #[derive(Clone, Copy, Debug)]
@@ -38,40 +38,39 @@ pub struct RowMetrics {
 }
 
 impl RowMetrics {
-    /// Spacing is fixed per density; line heights come from the theme's list
-    /// text roles, so a theme that changes them changes the row height.
-    pub fn new(density: Density, text: &ListText) -> Self {
-        match density {
-            Density::Comfortable => Self {
-                padding_x: px(12.),
-                padding_y: px(10.),
-                gutter: px(14.),
-                dot: px(7.),
-                avatar: px(34.),
-                avatar_gap: px(10.),
-                line_gap: px(2.),
-                primary_line: text.sender.line_height,
-                subject_line: text.subject.line_height,
-                snippet_line: text.snippet.line_height,
-                icon: px(13.),
-                sender_column: px(0.),
-                divider: px(1.),
-            },
-            Density::Compact => Self {
-                padding_x: px(10.),
-                padding_y: px(5.),
-                gutter: px(12.),
-                dot: px(6.),
-                avatar: px(20.),
-                avatar_gap: px(8.),
-                line_gap: px(0.),
-                primary_line: text.compact.line_height,
-                subject_line: text.compact.line_height,
-                snippet_line: text.compact.line_height,
-                icon: px(12.),
-                sender_column: px(160.),
-                divider: px(1.),
-            },
+    /// Spacing from the theme's density tokens; line heights from its list
+    /// text roles, so a theme or the text scale that changes them changes
+    /// the row height.
+    pub fn new(density: Density, t: &Tokens) -> Self {
+        let text = &t.typography.list;
+        let (d, primary, subject, snippet) = match density {
+            Density::Comfortable => (
+                &t.density.comfortable,
+                text.sender.line_height,
+                text.subject.line_height,
+                text.snippet.line_height,
+            ),
+            Density::Compact => (
+                &t.density.compact,
+                text.compact.line_height,
+                text.compact.line_height,
+                text.compact.line_height,
+            ),
+        };
+        Self {
+            padding_x: d.padding_x,
+            padding_y: d.padding_y,
+            gutter: d.gutter,
+            dot: d.dot,
+            avatar: d.avatar,
+            avatar_gap: d.avatar_gap,
+            line_gap: d.line_gap,
+            primary_line: primary,
+            subject_line: subject,
+            snippet_line: snippet,
+            icon: d.icon,
+            sender_column: d.sender_column,
+            divider: t.shape.hairline,
         }
     }
 }
@@ -94,6 +93,7 @@ pub struct RowStyle {
 
     pub avatar: StyleRefinement,
     pub unread_dot: StyleRefinement,
+    pub read_dot: StyleRefinement,
     pub badge: StyleRefinement,
     pub thread_count: StyleRefinement,
     /// Attachment and answered icons.
@@ -121,10 +121,9 @@ impl RowStyle {
 
     fn from_tokens(density: Density, t: &Tokens) -> Self {
         let list = &t.typography.list;
-        let m = RowMetrics::new(density, list);
+        let m = RowMetrics::new(density, t);
         let compact = density == Density::Compact;
-        let c = &t.colors;
-        let (fg, muted) = (c.text.primary, c.text.secondary);
+        let c = &t.components.message_list;
         // Compact rows take size from `compact` and weight from the part.
         let sized = |role: &TextStyle| {
             if compact {
@@ -141,6 +140,7 @@ impl RowStyle {
         } else {
             &list.initials
         };
+        let edge = t.shape.selected_edge;
 
         Self {
             metrics: m,
@@ -148,29 +148,39 @@ impl RowStyle {
 
             row: StyleRefinement::default()
                 .border_b(m.divider)
-                .border_color(c.border.subtle),
-            row_hover: StyleRefinement::default().bg(c.state.hover),
-            row_selected: StyleRefinement::default().bg(c.state.selected),
+                .border_color(c.divider),
+            row_hover: StyleRefinement::default().bg(c.hover),
+            row_selected: {
+                let s = StyleRefinement::default().bg(c.selected);
+                if f32::from(edge) > 0. {
+                    s.border_l(edge).border_color(c.selected_edge)
+                } else {
+                    s
+                }
+            },
 
-            sender: text(&sized(&list.sender), m.primary_line, fg),
+            sender: text(&sized(&list.sender), m.primary_line, c.sender),
             sender_unread: strong(&list.sender),
-            subject: text(&sized(&list.subject), m.subject_line, fg),
+            subject: text(&sized(&list.subject), m.subject_line, c.subject),
             subject_unread: strong(&list.subject),
-            snippet: text(&sized(&list.snippet), m.snippet_line, muted),
-            date: text(&list.meta, m.primary_line, muted),
-            date_unread: StyleRefinement::default().text_color(c.mail.unread),
+            snippet: text(&sized(&list.snippet), m.snippet_line, c.snippet),
+            date: text(&list.meta, m.primary_line, c.date),
+            date_unread: StyleRefinement::default()
+                .text_color(c.unread_date)
+                .font_weight(list.meta.strong()),
 
             avatar: StyleRefinement::default()
                 .text_size(initials.size)
                 .font_weight(initials.weight),
-            unread_dot: StyleRefinement::default().bg(c.mail.unread),
-            badge: StyleRefinement::default().text_color(c.mail.atproto),
-            thread_count: text(&list.count, list.count.line_height, muted)
-                .px(px(5.))
+            unread_dot: StyleRefinement::default().bg(c.unread_dot),
+            read_dot: StyleRefinement::default().bg(c.read_dot),
+            badge: StyleRefinement::default().text_color(c.identity),
+            thread_count: text(&list.count, list.count.line_height, c.count_text)
+                .px(px(6.))
                 .rounded(list.count.line_height / 2.)
-                .bg(c.surface.muted),
-            indicator: StyleRefinement::default().text_color(muted),
-            star: StyleRefinement::default().text_color(c.mail.flag),
+                .bg(c.count_background),
+            indicator: StyleRefinement::default().text_color(c.indicator),
+            star: StyleRefinement::default().text_color(c.flag),
         }
     }
 
@@ -232,11 +242,12 @@ mod tests {
             ..all
         };
 
-        // 20 + 2 + 19 + 2 + 17 lines, 10 + 10 padding, 1 divider.
+        // Three 20 px lines, 10 + 10 padding, 1 divider.
         assert_eq!(height(all), 81.);
-        assert_eq!(height(no_snippet), 62.);
-        assert_eq!(height(two_lines), 98.);
-        assert_eq!(height(compact), 31.);
+        assert_eq!(height(no_snippet), 61.);
+        assert_eq!(height(two_lines), 101.);
+        // One 20 px line, 8 + 8 padding, 1 divider; no avatar.
+        assert_eq!(height(compact), 37.);
         // Sender alone is shorter than the avatar, which then sets it.
         let sender_only = RowOptions {
             elements: RowElements {
@@ -246,6 +257,6 @@ mod tests {
             },
             ..all
         };
-        assert_eq!(height(sender_only), 55.);
+        assert_eq!(height(sender_only), 53.);
     }
 }

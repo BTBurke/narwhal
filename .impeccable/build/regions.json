@@ -1,0 +1,291 @@
+{
+ "regions": [
+  {
+   "id": "band",
+   "kind": "chrome",
+   "pixelBox": {
+    "x": 0,
+    "y": 0,
+    "w": 1536,
+    "h": 68
+   },
+   "note": "full-width deep-sky navy header band"
+  },
+  {
+   "id": "brand",
+   "kind": "text",
+   "pixelBox": {
+    "x": 20,
+    "y": 12,
+    "w": 118,
+    "h": 44
+   },
+   "note": "paper-plane mark and the word Mail in white"
+  },
+  {
+   "id": "search",
+   "kind": "control",
+   "pixelBox": {
+    "x": 250,
+    "y": 10,
+    "w": 557,
+    "h": 46
+   },
+   "note": "search field on the band, lighter navy fill, placeholder Search mail, people, or #tags"
+  },
+  {
+   "id": "folder-title",
+   "kind": "text",
+   "pixelBox": {
+    "x": 838,
+    "y": 20,
+    "w": 145,
+    "h": 26
+   },
+   "note": "Inbox \u00b7 366 unread in white"
+  },
+  {
+   "id": "density",
+   "kind": "control",
+   "pixelBox": {
+    "x": 1122,
+    "y": 11,
+    "w": 148,
+    "h": 44
+   },
+   "note": "Compact density select with list icon and chevron, outlined on navy"
+  },
+  {
+   "id": "account-avatar",
+   "kind": "control",
+   "pixelBox": {
+    "x": 1304,
+    "y": 8,
+    "w": 58,
+    "h": 52
+   },
+   "note": "round account avatar; per the user's decision the build draws generated initials until ATproto profile photos exist"
+  },
+  {
+   "id": "account-handle",
+   "kind": "text",
+   "pixelBox": {
+    "x": 1362,
+    "y": 20,
+    "w": 160,
+    "h": 26
+   },
+   "note": "@avery.bsky.social handle with chevron in white"
+  },
+  {
+   "id": "sidebar",
+   "kind": "chrome",
+   "pixelBox": {
+    "x": 0,
+    "y": 68,
+    "w": 240,
+    "h": 956
+   },
+   "container": true,
+   "note": "pale sky-tinted folder sidebar"
+  },
+  {
+   "id": "folder-selected",
+   "kind": "control",
+   "pixelBox": {
+    "x": 12,
+    "y": 87,
+    "w": 216,
+    "h": 44
+   },
+   "note": "selected Inbox folder as navy pill with white icon, label and count 366"
+  },
+  {
+   "id": "role-folders",
+   "kind": "text",
+   "pixelBox": {
+    "x": 20,
+    "y": 136,
+    "w": 205,
+    "h": 215
+   },
+   "note": "Drafts 12, Sent, Archive 3, Spam 7, Trash 4 with outline icons"
+  },
+  {
+   "id": "projects-group",
+   "kind": "text",
+   "pixelBox": {
+    "x": 12,
+    "y": 388,
+    "w": 212,
+    "h": 158
+   },
+   "note": "Projects group header with chevron, Atmosphere 24, Lexicons, Garden"
+  },
+  {
+   "id": "travel-group",
+   "kind": "text",
+   "pixelBox": {
+    "x": 12,
+    "y": 580,
+    "w": 212,
+    "h": 66
+   },
+   "note": "Travel group header, Kyoto 2025 6"
+  },
+  {
+   "id": "today-label",
+   "kind": "text",
+   "pixelBox": {
+    "x": 254,
+    "y": 80,
+    "w": 50,
+    "h": 22
+   },
+   "note": "Today day-group label"
+  },
+  {
+   "id": "selected-row",
+   "kind": "control",
+   "pixelBox": {
+    "x": 248,
+    "y": 108,
+    "w": 658,
+    "h": 37
+   },
+   "note": "selected message row tinted pale sky, Yara Nakamura, Re: FYI: the Q1 roadmap, 10:42 AM"
+  },
+  {
+   "id": "rows-today",
+   "kind": "text",
+   "pixelBox": {
+    "x": 252,
+    "y": 146,
+    "w": 636,
+    "h": 424
+   },
+   "note": "eleven single-line rows: coral unread dot, sender, subject, snippet, time, hairline rules"
+  },
+  {
+   "id": "yesterday-label",
+   "kind": "text",
+   "pixelBox": {
+    "x": 254,
+    "y": 590,
+    "w": 76,
+    "h": 24
+   },
+   "note": "Yesterday day-group label"
+  },
+  {
+   "id": "rows-yesterday",
+   "kind": "text",
+   "pixelBox": {
+    "x": 252,
+    "y": 626,
+    "w": 636,
+    "h": 350
+   },
+   "note": "nine single-line rows dated Yesterday with times"
+  },
+  {
+   "id": "reader-subject",
+   "kind": "text",
+   "pixelBox": {
+    "x": 928,
+    "y": 84,
+    "w": 280,
+    "h": 36
+   },
+   "note": "Re: FYI: the Q1 roadmap in bold navy"
+  },
+  {
+   "id": "reader-actions",
+   "kind": "control",
+   "pixelBox": {
+    "x": 1362,
+    "y": 86,
+    "w": 154,
+    "h": 32
+   },
+   "note": "reply, reply all, forward and more icons"
+  },
+  {
+   "id": "sender-avatar",
+   "kind": "control",
+   "pixelBox": {
+    "x": 926,
+    "y": 144,
+    "w": 62,
+    "h": 62
+   },
+   "note": "round sender avatar; per the user's decision the build draws generated initials until ATproto profile photos exist"
+  },
+  {
+   "id": "sender-block",
+   "kind": "text",
+   "pixelBox": {
+    "x": 998,
+    "y": 146,
+    "w": 430,
+    "h": 74
+   },
+   "note": "Yara Nakamura, @yara.bsky.social, To and Cc lines"
+  },
+  {
+   "id": "reader-time",
+   "kind": "text",
+   "pixelBox": {
+    "x": 1446,
+    "y": 148,
+    "w": 66,
+    "h": 22
+   },
+   "note": "10:42 AM"
+  },
+  {
+   "id": "reader-body",
+   "kind": "text",
+   "pixelBox": {
+    "x": 928,
+    "y": 244,
+    "w": 525,
+    "h": 420
+   },
+   "note": "body paragraphs and a numbered list"
+  },
+  {
+   "id": "quote-header",
+   "kind": "text",
+   "pixelBox": {
+    "x": 928,
+    "y": 700,
+    "w": 480,
+    "h": 26
+   },
+   "note": "On Mon, Mar 31 ... wrote: with linked address"
+  },
+  {
+   "id": "quote",
+   "kind": "text",
+   "pixelBox": {
+    "x": 928,
+    "y": 734,
+    "w": 475,
+    "h": 172
+   },
+   "note": "quoted reply with a blue left rule"
+  },
+  {
+   "id": "attachment",
+   "kind": "control",
+   "pixelBox": {
+    "x": 948,
+    "y": 918,
+    "w": 564,
+    "h": 66
+   },
+   "note": "Q1_Roadmap_Draft.pdf 2.4 MB attachment card with download icon"
+  }
+ ]
+}

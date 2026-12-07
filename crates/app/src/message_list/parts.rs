@@ -33,26 +33,31 @@ fn one_line(style: &StyleRefinement, text: SharedString) -> Div {
         .child(text)
 }
 
+/// Unread mark; read rows get a quiet one so the column keeps its rhythm.
 pub fn unread_dot(cx: &RowCx) -> Option<AnyElement> {
-    if !cx.options.elements.unread_dot || !cx.data.unread {
+    if !cx.options.elements.unread_dot {
         return None;
     }
-    let size = cx.style.metrics.dot;
+    let (size, style) = if cx.data.unread {
+        (cx.style.metrics.dot, &cx.style.unread_dot)
+    } else {
+        (cx.style.metrics.dot * 0.5, &cx.style.read_dot)
+    };
     Some(
         div()
             .flex_none()
             .size(size)
             .rounded_full()
-            .refine_style(&cx.style.unread_dot)
+            .refine_style(style)
             .into_any_element(),
     )
 }
 
 pub fn avatar(cx: &RowCx) -> Option<AnyElement> {
-    if !cx.options.elements.avatar {
+    let size = cx.style.metrics.avatar;
+    if !cx.options.elements.avatar || size <= px(0.) {
         return None;
     }
-    let size = cx.style.metrics.avatar;
     let tone = cx.style.avatar_tone;
     Some(
         div()
@@ -67,8 +72,8 @@ pub fn avatar(cx: &RowCx) -> Option<AnyElement> {
             })
             .bg(hsla(
                 cx.data.avatar_hue,
-                tone.saturation,
-                tone.lightness,
+                f32::from(tone.saturation) / 100.,
+                f32::from(tone.lightness) / 100.,
                 1.,
             ))
             .text_color(tone.text)

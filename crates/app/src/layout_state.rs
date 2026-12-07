@@ -8,6 +8,7 @@ use gpui_kit::{Bounds, Pixels, WindowBounds, point, px, size};
 use serde::{Deserialize, Serialize};
 
 use crate::message_list::options::RowOptions;
+use crate::theme::AppearanceSetting;
 
 pub const SIDEBAR_DEFAULT: f32 = 232.;
 pub const SIDEBAR_MIN: f32 = 180.;
@@ -39,6 +40,10 @@ pub struct LayoutState {
     /// Message row options. Kept here until there is a settings store; they
     /// belong to settings and the theme, not the window layout.
     pub rows: RowOptions,
+    /// Follow the OS, or always light or dark.
+    pub appearance: AppearanceSetting,
+    /// Percent; scales all text and the row spacing around it.
+    pub text_scale: u16,
 }
 
 impl Default for LayoutState {
@@ -50,6 +55,8 @@ impl Default for LayoutState {
             sidebar_collapsed: false,
             folder: None,
             rows: RowOptions::default(),
+            appearance: AppearanceSetting::default(),
+            text_scale: 100,
         }
     }
 }

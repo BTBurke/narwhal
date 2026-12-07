@@ -36,7 +36,7 @@ pub struct RowData {
 }
 
 impl RowData {
-    pub fn new(store: &MailStore, id: MessageId, now: &ZonedDateTime, tz: &TimeZone) -> Self {
+    pub fn new(store: &MailStore, id: MessageId, tz: &TimeZone) -> Self {
         let m = store.message(id);
         let mut from = store.contact(m.from);
         let mut sender: SharedString = from.name.clone().into();
@@ -66,7 +66,13 @@ impl RowData {
                 m.subject.clone().into()
             },
             snippet: m.snippet.clone().into(),
-            date: relative_date(now, &m.received_at.to_zoned_datetime(tz.clone())).into(),
+            // The day is in the group header above the row.
+            date: m
+                .received_at
+                .to_zoned_datetime(tz.clone())
+                .strftime("%H:%M")
+                .to_string()
+                .into(),
             unread: !m.flags.seen,
             starred: m.flags.flagged,
             answered: m.flags.answered,
@@ -76,19 +82,21 @@ impl RowData {
     }
 }
 
-/// "10:42" today, "Tue" within the last week, "3 Mar" this year, "2024"
-/// before that.
-pub fn relative_date(now: &ZonedDateTime, at: &ZonedDateTime) -> String {
+/// The header for the day `at` falls on: "Today", "Yesterday", the weekday
+/// within the last week, "1 December" this year, "1 December 2024" before.
+pub fn day_label(now: &ZonedDateTime, at: &ZonedDateTime) -> String {
     let (today, day) = (now.date(), at.date());
     let days_ago = day.duration_until(today).as_secs() / 86_400;
     if day == today {
-        at.strftime("%H:%M").to_string()
-    } else if (1..7).contains(&days_ago) {
-        at.strftime("%a").to_string()
+        "Today".into()
+    } else if days_ago == 1 {
+        "Yesterday".into()
+    } else if (2..7).contains(&days_ago) {
+        at.strftime("%A").to_string()
     } else if day.year() == today.year() {
-        at.strftime("%-d %b").to_string()
+        at.strftime("%-d %B").to_string()
     } else {
-        at.strftime("%Y").to_string()
+        at.strftime("%-d %B %Y").to_string()
     }
 }
 
@@ -127,12 +135,14 @@ mod tests {
     fn relative_dates() {
         // Monday 7 Dec 2026.
         let now = at("2026-12-07T15:00:00");
-        assert_eq!(relative_date(&now, &at("2026-12-07T10:42:00")), "10:42");
-        assert_eq!(relative_date(&now, &at("2026-12-06T23:59:00")), "Sun");
-        assert_eq!(relative_date(&now, &at("2026-12-01T08:00:00")), "Tue");
-        assert_eq!(relative_date(&now, &at("2026-11-30T08:00:00")), "30 Nov");
-        assert_eq!(relative_date(&now, &at("2026-03-03T08:00:00")), "3 Mar");
-        assert_eq!(relative_date(&now, &at("2024-12-07T08:00:00")), "2024");
+        assert_eq!(day_label(&now, &at("2026-12-07T10:42:00")), "Today");
+        assert_eq!(day_label(&now, &at("2026-12-06T23:59:00")), "Yesterday");
+        assert_eq!(day_label(&now, &at("2026-12-01T08:00:00")), "Tuesday");
+        assert_eq!(day_label(&now, &at("2026-11-30T08:00:00")), "30 November");
+        assert_eq!(
+            day_label(&now, &at("2024-12-07T08:00:00")),
+            "7 December 2024"
+        );
     }
 
     #[test]
@@ -150,20 +160,15 @@ mod tests {
     fn rows_from_the_synthetic_store() {
         let store = fixtures::generate(&fixtures::GenerateOptions::default());
         let tz = TimeZone::UTC;
-        let now = store.now().to_zoned_datetime(tz.clone());
         let inbox = store.mailbox_by_role(fixtures::MailboxRole::Inbox).id;
         for &id in store.messages_in(inbox).iter().take(200) {
-            let row = RowData::new(&store, id, &now, &tz);
+            let row = RowData::new(&store, id, &tz);
             assert!(!row.sender.is_empty());
             assert!((0.0..1.0).contains(&row.avatar_hue));
             assert!(row.thread_len >= 1);
         }
         let sent = store.mailbox_by_role(fixtures::MailboxRole::Sent).id;
         let id = store.messages_in(sent)[0];
-        assert!(
-            RowData::new(&store, id, &now, &tz)
-                .sender
-                .starts_with("To: ")
-        );
+        assert!(RowData::new(&store, id, &tz).sender.starts_with("To: "));
     }
 }

@@ -1,6 +1,6 @@
 //! Opt-in scroll timing: `MAIL_LIST_TIMING=1 just release`.
 //!
-//! For each frame that rebuilds the visible rows, records
+//! For each frame that builds list items, records
 //! - build: the time spent making the row elements, and
 //! - frame work: from the start of that build until the list has painted
 //!   (layout, prepaint and paint of the rows included).
@@ -21,8 +21,11 @@ const FRAME_BUDGET: Duration = Duration::from_micros(16_667);
 
 #[derive(Default)]
 struct Samples {
-    /// Start of the current frame's build, until the list paints.
+    /// Start of the current frame's first row build, until the list paints.
     open: Option<Instant>,
+    /// Row build time and rows built in the open frame.
+    frame_build: Duration,
+    frame_rows: usize,
     build: Vec<Duration>,
     work: Vec<Duration>,
     rows: usize,
@@ -36,10 +39,9 @@ pub fn enabled() -> bool {
     *ENABLED
 }
 
-/// Times `build`, which makes `rows` rows. The list also asks for a single
-/// row to measure the row height; that call isn't a frame and isn't timed.
-pub fn measure<T>(rows: usize, build: impl FnOnce() -> T) -> T {
-    if !*ENABLED || rows <= 1 {
+/// Times building one list item; a frame's items add up until it paints.
+pub fn row<T>(build: impl FnOnce() -> T) -> T {
+    if !*ENABLED {
         return build();
     }
     let start = Instant::now();
@@ -47,8 +49,8 @@ pub fn measure<T>(rows: usize, build: impl FnOnce() -> T) -> T {
     let took = start.elapsed();
     SAMPLES.with_borrow_mut(|s| {
         s.open.get_or_insert(start);
-        s.build.push(took);
-        s.rows = s.rows.max(rows);
+        s.frame_build += took;
+        s.frame_rows += 1;
     });
     out
 }
@@ -58,6 +60,8 @@ pub fn painted() {
     SAMPLES.with_borrow_mut(|s| {
         let Some(start) = s.open.take() else { return };
         s.work.push(start.elapsed());
+        s.build.push(std::mem::take(&mut s.frame_build));
+        s.rows = s.rows.max(std::mem::take(&mut s.frame_rows));
         if s.work.len() >= REPORT_EVERY {
             report(s);
             *s = Samples::default();

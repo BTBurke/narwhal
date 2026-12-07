@@ -1,4 +1,5 @@
-//! The message list: a uniform virtual list of rows over the open folder.
+//! The message list: the open folder's messages, newest first, under a
+//! header for each day.
 //!
 //! A row is split so each part can be switched and styled on its own:
 //!
@@ -8,8 +9,9 @@
 //! - [`parts`]: one element per part
 //! - [`row`]: where the parts go
 //!
-//! All rows in a density share one height, so `uniform_list` lays out a
-//! 50k-message folder by arithmetic and only builds the rows on screen.
+//! Day headers are shorter than rows, so this is a `list` (variable
+//! heights, measured as they scroll into view) seeded with the row height,
+//! not a `uniform_list`. Only the items on screen are built.
 
 pub mod data;
 pub mod options;
@@ -19,19 +21,52 @@ pub mod selection;
 pub mod style;
 mod timing;
 
-use std::ops::Range;
 use std::rc::Rc;
 
+use fixtures::{MailStore, MailboxId, MessageId};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use jiff::tz::TimeZone;
 
 use crate::empty::empty_state;
 use crate::shell::Shell;
+use crate::theme::{ActiveTokens as _, TextRole as _};
 use data::RowData;
 use row::MessageRow;
 use selection::ClickKind;
 use style::RowStyle;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry {
+    Day(SharedString),
+    Message(MessageId),
+}
+
+/// The folder's messages with a [`Entry::Day`] before each new day.
+pub fn entries(store: &MailStore, folder: MailboxId, tz: &TimeZone) -> Vec<Entry> {
+    let now = store.now().to_zoned_datetime(tz.clone());
+    let ids = store.messages_in(folder);
+    let mut out = Vec::with_capacity(ids.len() + ids.len() / 8);
+    let mut current = None;
+    for &id in ids {
+        let at = store.message(id).received_at.to_zoned_datetime(tz.clone());
+        let day = at.date();
+        if current != Some(day) {
+            current = Some(day);
+            out.push(Entry::Day(data::day_label(&now, &at).into()));
+        }
+        out.push(Entry::Message(id));
+    }
+    out
+}
+
+/// What the list was last laid out for; a change resets its measurements.
+#[derive(Clone, Copy, PartialEq)]
+pub struct ListKey {
+    folder: MailboxId,
+    row_height: Pixels,
+    header_height: Pixels,
+}
 
 impl Shell {
     pub(crate) fn render_message_list(
@@ -48,8 +83,7 @@ impl Shell {
             )
             .into_any_element();
         };
-        let count = self.store.messages_in(folder).len();
-        if count == 0 {
+        if self.store.messages_in(folder).is_empty() {
             return empty_state(
                 IconName::Inbox,
                 "Nothing here",
@@ -62,62 +96,110 @@ impl Shell {
         let options = self.row_options();
         let style = Rc::new(RowStyle::new(options.density, cx));
         let height = style.row_height(&options);
+        let t = cx.tokens();
+        let label = t.typography.ui.label;
+        let ml = t.components.message_list.clone();
+        let header_height = label.line_height + style.metrics.padding_y * 2. + px(4.);
 
-        let list = uniform_list(
-            "messages",
-            count,
-            cx.processor(move |this: &mut Self, range: Range<usize>, _, cx| {
-                let store = this.store.clone();
-                let tz = TimeZone::system();
-                let now = store.now().to_zoned_datetime(tz.clone());
-                let rows = range.len();
-                timing::measure(rows, || {
-                    store.messages_in(folder)[range]
-                        .iter()
-                        .map(|&id| {
-                            MessageRow::new(
-                                RowData::new(&store, id, &now, &tz),
-                                style.clone(),
-                                options,
-                                height,
-                            )
-                            .selected(this.selection.contains(id))
-                            .on_click(cx.listener(
-                                move |this, event: &ClickEvent, _, cx| {
-                                    let m = event.modifiers();
-                                    let kind = if m.shift {
-                                        ClickKind::Extend
-                                    } else if m.secondary(cx) {
-                                        ClickKind::Toggle
-                                    } else {
-                                        ClickKind::Replace
-                                    };
-                                    this.click_message(id, kind, cx);
-                                },
-                            ))
-                        })
-                        .collect::<Vec<_>>()
+        let key = ListKey {
+            folder,
+            row_height: height,
+            header_height,
+        };
+        if self.list_key.map(|k| k.folder) != Some(folder) {
+            self.entries = Rc::new(entries(&self.store, folder, &TimeZone::system()));
+        }
+        if self.list_key != Some(key) {
+            let keep_scroll = self.list_key.is_some_and(|k| k.folder == folder);
+            let top = self.list_state.logical_scroll_top();
+            self.list_state
+                .reset_with_uniform_height(self.entries.len(), height);
+            if keep_scroll {
+                self.list_state.scroll_to(top);
+            }
+            self.list_key = Some(key);
+        }
+
+        let tz = TimeZone::system();
+        let list = list(
+            self.list_state.clone(),
+            cx.processor(move |this: &mut Self, ix: usize, _, cx| {
+                timing::row(|| match &this.entries[ix] {
+                    Entry::Day(text) => div()
+                        .w_full()
+                        .h(header_height)
+                        .px(style.metrics.padding_x)
+                        .pb(px(4.))
+                        .flex()
+                        .items_end()
+                        .text_role(&label)
+                        .text_color(ml.day_label)
+                        .child(text.clone())
+                        .into_any_element(),
+                    &Entry::Message(id) => MessageRow::new(
+                        RowData::new(&this.store, id, &tz),
+                        style.clone(),
+                        options,
+                        height,
+                    )
+                    .selected(this.selection.contains(id))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        let m = event.modifiers();
+                        let kind = if m.shift {
+                            ClickKind::Extend
+                        } else if m.secondary(cx) {
+                            ClickKind::Toggle
+                        } else {
+                            ClickKind::Replace
+                        };
+                        this.click_message(id, kind, cx);
+                    }))
+                    .into_any_element(),
                 })
             }),
         )
-        .track_scroll(&self.list_scroll)
         .size_full();
 
+        let list = div()
+            .relative()
+            .size_full()
+            .bg(t.components.message_list.background)
+            .child(list);
         if !timing::enabled() {
             return list.into_any_element();
         }
         // Painted after the list, to mark the end of its frame.
-        div()
-            .relative()
-            .size_full()
-            .child(list)
-            .child(
-                canvas(|_, _, _| {}, |_, _, _, _| timing::painted())
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size(px(1.)),
-            )
-            .into_any_element()
+        list.child(
+            canvas(|_, _, _| {}, |_, _, _, _| timing::painted())
+                .absolute()
+                .top_0()
+                .left_0()
+                .size(px(1.)),
+        )
+        .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, entries};
+    use jiff::tz::TimeZone;
+
+    #[test]
+    fn every_message_appears_once_under_a_day() {
+        let store = fixtures::generate(&fixtures::GenerateOptions::default());
+        let inbox = store.mailbox_by_role(fixtures::MailboxRole::Inbox).id;
+        let list = entries(&store, inbox, &TimeZone::UTC);
+        assert!(matches!(list.first(), Some(Entry::Day(_))));
+        let messages = list
+            .iter()
+            .filter(|e| matches!(e, Entry::Message(_)))
+            .count();
+        assert_eq!(messages, store.messages_in(inbox).len());
+        assert!(
+            !list
+                .windows(2)
+                .any(|w| matches!(w, [Entry::Day(_), Entry::Day(_)]))
+        );
     }
 }

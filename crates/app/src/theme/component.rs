@@ -14,14 +14,16 @@ use gpui_kit::component::{Theme, ThemeConfig};
 use gpui_kit::*;
 use serde_json::{Map, Value, json};
 
+use super::color::hex as hex_string;
 use super::tokens::{Appearance, TextStyle, Tokens};
 
 fn hex(color: Hsla) -> Value {
-    serde_json::to_value(color).expect("a colour serialises")
+    Value::String(hex_string(color))
 }
 
 pub fn config(t: &Tokens) -> ThemeConfig {
     let c = &t.colors;
+    let k = &t.components;
     let mut colors = Map::new();
     let mut set = |key: &str, color: Hsla| {
         colors.insert(key.into(), hex(color));
@@ -40,27 +42,27 @@ pub fn config(t: &Tokens) -> ThemeConfig {
     // Ghost button and menu item hover.
     set("accent.background", c.state.hover);
     set("accent.foreground", c.text.primary);
-    set("primary.background", c.accent);
+    set("primary.background", t.palette.accent);
     set("primary.foreground", c.text.on_accent);
     set("popover.background", c.surface.raised);
     set("popover.foreground", c.text.primary);
     set("overlay", c.surface.scrim);
     set("selection.background", c.state.text_selection);
 
-    set("title_bar.background", c.surface.title_bar);
-    set("title_bar.border", c.border.default);
-    set("sidebar.background", c.surface.sidebar);
-    set("sidebar.foreground", c.text.primary);
-    set("sidebar.accent.background", c.state.sidebar_selected);
-    set("sidebar.accent.foreground", c.text.primary);
-    set("sidebar.border", c.border.default);
-    set("list.background", c.surface.app);
-    set("list.hover.background", c.state.hover);
-    set("list.active.background", c.state.selected);
+    set("title_bar.background", k.title_bar.background);
+    set("title_bar.border", k.title_bar.border);
+    set("sidebar.background", k.sidebar.background);
+    set("sidebar.foreground", k.sidebar.text);
+    set("sidebar.accent.background", k.sidebar.selected);
+    set("sidebar.accent.foreground", k.sidebar.selected_text);
+    set("sidebar.border", k.sidebar.border);
+    set("list.background", k.message_list.background);
+    set("list.hover.background", k.message_list.hover);
+    set("list.active.background", k.message_list.selected);
 
-    set("danger.background", c.status.danger);
-    set("warning.background", c.status.warning);
-    set("success.background", c.status.success);
+    set("danger.background", c.status.critical);
+    set("warning.background", c.status.caution);
+    set("success.background", c.status.positive);
 
     let fonts = &t.typography.fonts;
     let mut config = json!({
@@ -72,8 +74,8 @@ pub fn config(t: &Tokens) -> ThemeConfig {
         // `font.size` is left at gpui-component's 16px: it is the rem base,
         // and our text sizes come from roles, not rems.
         "font.family": fonts.ui,
-        "radius": f32::from(t.radius.md).round() as usize,
-        "radius.lg": f32::from(t.radius.lg).round() as usize,
+        "radius": f32::from(t.shape.radius_md).round() as usize,
+        "radius.lg": f32::from(t.shape.radius_lg).round() as usize,
         "colors": colors,
     });
     if let Some(mono) = &fonts.mono {

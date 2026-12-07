@@ -2,6 +2,7 @@
 //! tracked in the `bug` tracker under the "Design spike" issue.
 
 mod assets;
+mod band;
 mod empty;
 mod layout_state;
 mod message_list;
@@ -18,9 +19,22 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
 use crate::layout_state::LayoutState;
-use crate::shell::{Shell, ToggleDensity, ToggleSidebar};
+use crate::shell::{
+    CycleAppearance, Shell, TextLarger, TextReset, TextSmaller, ToggleDensity, ToggleSidebar,
+};
 
 actions!(app, [Quit]);
+
+/// `KeyBinding::new` can't resolve gpui's `secondary-` alias.
+macro_rules! secondary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
 
 fn main() {
     let started = Instant::now();
@@ -36,8 +50,31 @@ fn main() {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            theme::init(cx);
+            // Inter (SIL OFL 1.1, assets/fonts/OFL.txt), the themes' default
+            // face, so Linux and macOS render the same letterforms.
+            cx.text_system()
+                .add_fonts(vec![
+                    include_bytes!("../assets/fonts/Inter-400.ttf")
+                        .as_slice()
+                        .into(),
+                    include_bytes!("../assets/fonts/Inter-500.ttf")
+                        .as_slice()
+                        .into(),
+                    include_bytes!("../assets/fonts/Inter-600.ttf")
+                        .as_slice()
+                        .into(),
+                    include_bytes!("../assets/fonts/Inter-700.ttf")
+                        .as_slice()
+                        .into(),
+                ])
+                .expect("bundled fonts load");
+            theme::init(layout.appearance, layout.text_scale, cx);
             cx.bind_keys([
+                KeyBinding::new(secondary!("="), TextLarger, Some("Shell")),
+                KeyBinding::new(secondary!("+"), TextLarger, Some("Shell")),
+                KeyBinding::new(secondary!("-"), TextSmaller, Some("Shell")),
+                KeyBinding::new(secondary!("0"), TextReset, Some("Shell")),
+                KeyBinding::new(secondary!("shift-l"), CycleAppearance, Some("Shell")),
                 // `KeyBinding::new` can't resolve gpui's `secondary-` alias.
                 KeyBinding::new(
                     if cfg!(target_os = "macos") {
@@ -88,6 +125,8 @@ fn main() {
                 // The bar is ours; the title is for task switchers and docks.
                 titlebar: Some(TitlebarOptions {
                     title: Some("Mail".into()),
+                    // Centred on the 60 px band.
+                    traffic_light_position: Some(point(px(16.), px(23.))),
                     ..TitleBar::title_bar_options()
                 }),
                 ..TitleBar::window_options()

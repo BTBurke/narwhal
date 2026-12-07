@@ -1,17 +1,23 @@
-//! The folder tree: role folders first, then the user's folders, indented by
-//! depth, with unread counts.
+//! The folder tree: role folders first, then the user's folders, all on one
+//! row height and spacing. A folder with subfolders has a chevron in the
+//! gutter left of its icon that folds them away. Unread counts sit at the
+//! end.
 
-use fixtures::{Mailbox, MailboxRole};
+use std::collections::HashSet;
+
+use fixtures::{MailStore, Mailbox, MailboxId, MailboxRole};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::shell::Shell;
 use crate::theme::{ActiveTokens as _, TextRole as _};
 
-const ROW_HEIGHT: f32 = 28.;
-const INDENT: f32 = 14.;
+/// One level of nesting: the disclosure gutter plus the gap to the icon,
+/// so a child's icon sits under its parent's name.
+const INDENT: f32 = 18.;
+const GUTTER: f32 = 18.;
 
 fn icon_for(mailbox: &Mailbox) -> IconName {
     match mailbox.role {
@@ -25,6 +31,22 @@ fn icon_for(mailbox: &Mailbox) -> IconName {
     }
 }
 
+fn has_children(store: &MailStore, id: MailboxId) -> bool {
+    store.children(Some(id)).next().is_some()
+}
+
+/// Hidden because an ancestor is collapsed.
+fn hidden(store: &MailStore, mailbox: &Mailbox, collapsed: &HashSet<MailboxId>) -> bool {
+    let mut parent = mailbox.parent;
+    while let Some(id) = parent {
+        if collapsed.contains(&id) {
+            return true;
+        }
+        parent = store.mailbox(id).parent;
+    }
+    false
+}
+
 impl Shell {
     pub(crate) fn render_sidebar(
         &mut self,
@@ -32,74 +54,111 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = cx.tokens();
-        let (c, ui) = (&t.colors, &t.typography.ui);
+        let sb = t.components.sidebar.clone();
+        let ui = t.typography.ui.clone();
+        let height = t.density.sidebar_item_height;
+        let radius = t.shape.radius_md;
         let store = self.store.clone();
-        let rows = store.mailboxes().iter().map(|mailbox| {
-            let selected = self.folder == Some(mailbox.id);
-            let depth = store.depth(mailbox.id);
-            let id = mailbox.id;
-            // A gap between the role folders and the user's own.
-            let first_custom = mailbox.role.is_none()
-                && mailbox.parent.is_none()
-                && store
-                    .mailboxes()
-                    .iter()
-                    .find(|m| m.role.is_none())
-                    .is_some_and(|m| m.id == mailbox.id);
 
-            h_flex()
-                .id(("folder", mailbox.id.0))
-                .when(first_custom, |row| row.mt_3())
-                .h(px(ROW_HEIGHT))
+        let mut items: Vec<AnyElement> = Vec::new();
+        for mailbox in store.mailboxes() {
+            if hidden(&store, mailbox, &self.collapsed) {
+                continue;
+            }
+            let id = mailbox.id;
+            let depth = store.depth(id);
+            let selected = self.folder == Some(id);
+            let parent = has_children(&store, id);
+            let collapsed = self.collapsed.contains(&id);
+            let (fg, count_fg) = if selected {
+                (sb.selected_text, sb.selected_text)
+            } else {
+                (sb.text, sb.count)
+            };
+            let hover = sb.hover;
+
+            // The disclosure gutter sits left of the icon on every row, like
+            // code folding, so icons line up at each level whether or not a
+            // folder has children.
+            let disclosure = div()
+                .id(("collapse", id.0))
                 .flex_none()
-                .mx_2()
-                .pl(px(8. + INDENT * depth as f32))
-                .pr_2()
-                .gap_2()
-                .rounded(t.radius.md)
-                .text_role(&ui.body)
-                .cursor_pointer()
-                .map(|row| {
-                    if selected {
-                        row.bg(c.state.sidebar_selected).text_color(c.text.primary)
-                    } else {
-                        row.text_color(c.text.primary)
-                            .hover(|row| row.bg(c.state.sidebar_hover))
-                    }
-                })
-                .child(
-                    Icon::new(icon_for(mailbox))
-                        .small()
-                        .text_color(c.text.secondary),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .when(mailbox.unread > 0, |name| {
-                            name.font_weight(ui.body.strong())
-                        })
-                        .child(mailbox.name.clone()),
-                )
-                .when(mailbox.unread > 0, |row| {
-                    row.child(
-                        div()
-                            .text_role(&ui.caption)
-                            .text_color(c.text.secondary)
-                            .child(mailbox.unread.to_string()),
+                .size(px(GUTTER))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(t.shape.radius_sm)
+                .when(parent, |d| {
+                    d.cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .child(
+                            Icon::new(if collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .size(px(14.)),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_collapsed(id, cx);
+                        }))
+                });
+
+            items.push(
+                h_flex()
+                    .id(("folder", id.0))
+                    .h(height)
+                    .flex_none()
+                    .mx_2()
+                    .pl(px(4. + INDENT * depth as f32))
+                    .pr_3()
+                    .rounded(radius)
+                    .text_role(&ui.nav)
+                    .text_color(fg)
+                    .cursor_pointer()
+                    .map(|row| {
+                        if selected {
+                            row.bg(sb.selected)
+                        } else {
+                            row.hover(move |row| row.bg(hover))
+                        }
+                    })
+                    .child(disclosure)
+                    .child(
+                        Icon::new(icon_for(mailbox))
+                            .size(px(18.))
+                            .flex_none()
+                            .mr_2p5(),
                     )
-                })
-                .on_click(cx.listener(move |this, _, _, cx| this.select_folder(id, cx)))
-        });
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(mailbox.name.clone()),
+                    )
+                    .when(mailbox.unread > 0, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .pl_2()
+                                .text_role(&ui.caption)
+                                .text_color(count_fg)
+                                .child(mailbox.unread.to_string()),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_folder(id, cx)))
+                    .into_any_element(),
+            );
+        }
 
         v_flex()
             .id("sidebar")
             .size_full()
             .py_2()
+            .gap_px()
             .overflow_y_scroll()
-            .children(rows)
+            .children(items)
     }
 }
