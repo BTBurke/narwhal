@@ -13,6 +13,12 @@ publish = false
 # gpui itself. It releases weekly: bump deliberately and note it in a commit.
 gpui-kit = "0.12"
 
+fixtures = { path = "crates/fixtures" }
+jiff = "1.1"
+# rand_chacha 0.9 pairs with rand 0.9; both are already in the lock file.
+rand = { version = "0.9.5", default-features = false, features = ["std"] }
+rand_chacha = "0.9"
+
 [profile.dev]
 # Keep our crates fast to rebuild but optimise dependencies, so gpui renders
 # at a realistic frame rate in `just dev`.

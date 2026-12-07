@@ -11,6 +11,10 @@ default:
 dev *ARGS:
     {{in_shell}} cargo run -p email-client -- {{ARGS}}
 
+# Print the synthetic mailbox: folder tree, newest messages, one body
+fixtures FOLDER="Inbox" SEED="24301":
+    {{in_shell}} cargo run -q -p fixtures --example dump -- "{{FOLDER}}" {{SEED}}
+
 # Build the workspace
 build:
     {{in_shell}} cargo build --workspace
