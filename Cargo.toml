@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# gpui-kit pins the matching gpui, gpui-base and gpui-component; never list
+# gpui itself. It releases weekly: bump deliberately and note it in a commit.
+gpui-kit = "0.12"
+
+[profile.dev]
+# Keep our crates fast to rebuild but optimise dependencies, so gpui renders
+# at a realistic frame rate in `just dev`.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

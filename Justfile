@@ -1,0 +1,37 @@
+# Entry point for the dev environment. Recipes run inside the devenv shell;
+# from outside it (no direnv) they re-enter it with `devenv shell`.
+
+in_shell := if env("DEVENV_ROOT", "") == "" { "devenv shell --" } else { "" }
+
+# List recipes
+default:
+    @just --list
+
+# Build and run the app locally
+dev *ARGS:
+    {{in_shell}} cargo run -p email-client -- {{ARGS}}
+
+# Build the workspace
+build:
+    {{in_shell}} cargo build --workspace
+
+# Type-check without producing binaries
+check:
+    {{in_shell}} cargo check --workspace --all-targets
+
+# Run the tests
+test:
+    {{in_shell}} cargo test --workspace
+
+# Clippy (warnings are errors) and a formatting check
+lint:
+    {{in_shell}} cargo clippy --workspace --all-targets -- -D warnings
+    {{in_shell}} cargo fmt --all --check
+
+# Format the code
+fmt:
+    {{in_shell}} cargo fmt --all
+
+# Remove build output
+clean:
+    {{in_shell}} cargo clean

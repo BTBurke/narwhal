@@ -1,0 +1,10 @@
+[package]
+name = "email-client"
+description = "Design-spike shell for an Atmosphere email client"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
