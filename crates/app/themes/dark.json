@@ -12,7 +12,7 @@
     "signal": "#ff7a6b",
     "identity": "#8cbaf0"
   },
-  "typography": { "readingSize": 16 },
+  "typography": { "readingSize": "16px" },
   "colors": {
     "text": { "secondary": "#9db4d3" },
     "border": { "default": "#22344f", "subtle": "#172539" },

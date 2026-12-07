@@ -11,7 +11,7 @@
     "accent": "#1f5fc4",
     "signal": "#e9584a"
   },
-  "typography": { "readingSize": 16 },
+  "typography": { "readingSize": "16px" },
   "colors": {
     "text": { "secondary": "#4a6a9a" },
     "border": { "subtle": "#e3eaf4" },

@@ -21,6 +21,7 @@ use serde_json::{Map, Value};
 use super::color::{Scope, alpha, contrast, ensure, hex, mix, on, over, parse};
 use super::tokens::TextStyle;
 use super::tokens::*;
+use super::units;
 
 /// User settings that shape the resolved tokens but aren't part of a theme.
 #[derive(Clone, Copy, Debug)]
@@ -488,13 +489,41 @@ fn layer<T: Serialize + DeserializeOwned>(
     section: &str,
     scope: &Scope,
 ) -> Result<T> {
+    layer_with(derived, file, section, scope, None)
+}
+
+/// [`layer`] for a section of sizes, written as CSS-style strings (see
+/// `units.rs`); `rem` is the theme's base size.
+fn layer_sized<T: Serialize + DeserializeOwned>(
+    derived: T,
+    file: &Value,
+    section: &str,
+    scope: &Scope,
+    rem: f32,
+) -> Result<T> {
+    layer_with(derived, file, section, scope, Some(rem))
+}
+
+fn layer_with<T: Serialize + DeserializeOwned>(
+    derived: T,
+    file: &Value,
+    section: &str,
+    scope: &Scope,
+    rem: Option<f32>,
+) -> Result<T> {
     let Some(user) = file.get(section) else {
         return Ok(derived);
     };
     let mut user = user.clone();
     resolve_refs(&mut user, scope, section)?;
+    if rem.is_some() {
+        units::check_strings(&user, section, section)?;
+    }
     let mut value = serde_json::to_value(derived)?;
     merge(&mut value, user);
+    if let Some(rem) = rem {
+        units::to_pixels(&mut value, section, rem, section)?;
+    }
     serde_json::from_value(value).with_context(|| format!("in \"{section}\""))
 }
 
@@ -543,15 +572,17 @@ pub fn resolve(source: &str, adjust: Adjust) -> Result<Tokens> {
     let components = layer(derived, &file, "components", &scope)?;
 
     let typo = file.get("typography");
-    let num = |key: &str, default: f32| -> Result<f32> {
+    let size = |key: &str, default: f32, read: &dyn Fn(&str) -> Result<f32>| -> Result<f32> {
         match typo.and_then(|t| t.get(key)) {
             None => Ok(default),
-            Some(v) => v
-                .as_f64()
-                .map(|n| n as f32)
-                .with_context(|| format!("typography.{key} must be a number")),
+            Some(Value::String(s)) => read(s).with_context(|| format!("typography.{key}")),
+            Some(v) => {
+                bail!("typography.{key}: write sizes as strings with a unit, like \"{v}px\"")
+            }
         }
     };
+    let base = size("baseSize", 14., &units::absolute)?;
+    let reading = size("readingSize", 15., &|s| units::length(s, base))?;
     let fonts = Fonts {
         // Bundled with the app (assets/fonts), so both platforms match.
         ui: "Inter".into(),
@@ -559,14 +590,15 @@ pub fn resolve(source: &str, adjust: Adjust) -> Result<Tokens> {
         mono: None,
     };
     let fonts = layer(fonts, typo.unwrap_or(&Value::Null), "fonts", &scope)?;
-    let mut typography = layer(
-        derive_typography(fonts, num("baseSize", 14.)?, num("readingSize", 15.)?),
+    let mut typography = layer_sized(
+        derive_typography(fonts, base, reading),
         &file,
         "typography",
         &scope,
+        base,
     )?;
-    let mut density = layer(derive_density(), &file, "density", &scope)?;
-    let shape = layer(derive_shape(), &file, "shape", &scope)?;
+    let mut density = layer_sized(derive_density(), &file, "density", &scope, base)?;
+    let shape = layer_sized(derive_shape(), &file, "shape", &scope, base)?;
     let avatar = layer(derive_avatar(dark), &file, "avatar", &scope)?;
 
     scale(&mut typography, &mut density, adjust.text_scale);
@@ -758,6 +790,48 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn sizes_are_css_strings() {
+        let t = resolve(
+            r#"{ "name": "T", "appearance": "light",
+                 "typography": { "baseSize": "16px", "readingSize": "1.0625rem",
+                   "list": { "sender": { "size": "13.5px", "lineHeight": "1.5" },
+                             "subject": { "lineHeight": "1.25rem" } } },
+                 "density": { "comfortable": { "paddingY": "0.5rem" } },
+                 "shape": { "radiusMd": "0" } }"#,
+            Adjust::default(),
+        )
+        .unwrap();
+        let px = |p| f32::from(p);
+        assert_eq!(px(t.typography.reading_size), 17.);
+        assert_eq!(px(t.typography.list.sender.size), 13.5);
+        assert_eq!(px(t.typography.list.sender.line_height), 20.25);
+        assert_eq!(px(t.typography.list.subject.line_height), 20.);
+        assert_eq!(px(t.density.comfortable.padding_y), 8.);
+        assert_eq!(px(t.shape.radius_md), 0.);
+    }
+
+    #[test]
+    fn bad_sizes_are_reported() {
+        for (body, needle) in [
+            (r#""shape": { "radiusMd": 8 }"#, "shape.radiusMd"),
+            (r#""typography": { "baseSize": 14 }"#, "typography.baseSize"),
+            (r#""typography": { "baseSize": "1rem" }"#, "must be in px"),
+            (
+                r#""density": { "compact": { "gutter": "14" } }"#,
+                "needs a unit",
+            ),
+            (
+                r#""typography": { "ui": { "body": { "size": "1em" } } }"#,
+                "typography.ui.body.size",
+            ),
+        ] {
+            let src = format!(r#"{{ "name": "T", "appearance": "light", {body} }}"#);
+            let err = format!("{:#}", resolve(&src, Adjust::default()).unwrap_err());
+            assert!(err.contains(needle), "{body}: {err}");
+        }
     }
 
     #[test]

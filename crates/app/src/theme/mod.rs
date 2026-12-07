@@ -1,9 +1,10 @@
 //! Themes: semantic tokens loaded from data files.
 //!
 //! A theme is one JSON file; `tokens.rs` describes the layers and
-//! `resolve.rs` how a file that sets only some of them is completed. The
-//! app ships a light and a dark theme in `crates/app/themes/`, embedded at
-//! build time. With `MAIL_THEME_DIR` set (`just theme-dev`), both are read
+//! `resolve.rs` how a file that sets only some of them is completed. Sizes
+//! are written as CSS-style strings (`"13.5px"`, `"0.875rem"`); `units.rs`
+//! has the grammar. The app ships a light and a dark theme in
+//! `crates/app/themes/`, embedded at build time. With `MAIL_THEME_DIR` set (`just theme-dev`), both are read
 //! from that directory instead and re-applied whenever a file changes, so a
 //! palette can be tuned while the app runs.
 //!
@@ -17,6 +18,7 @@ pub mod color;
 mod component;
 mod resolve;
 pub mod tokens;
+mod units;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
