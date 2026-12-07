@@ -1,0 +1,169 @@
+//! What one row says, worked out from the store: plain data, no styling, so
+//! it can be tested and later cached without a window.
+
+use fixtures::{ContactKind, MailStore, MessageId};
+use gpui_kit::SharedString;
+use jiff::{ZonedDateTime, tz::TimeZone};
+
+/// Round for people, rounded square for senders that aren't people
+/// (newsletters, services), as most mail apps do with brand icons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AvatarShape {
+    Person,
+    Organization,
+}
+
+#[derive(Clone, Debug)]
+pub struct RowData {
+    pub id: MessageId,
+    /// Who the row is about: the sender, or the first recipient for mail
+    /// the user sent ("To: Mateo Duarte").
+    pub sender: SharedString,
+    pub initials: SharedString,
+    /// 0.0–1.0, stable per contact.
+    pub avatar_hue: f32,
+    pub avatar_shape: AvatarShape,
+    pub handle: Option<SharedString>,
+    pub subject: SharedString,
+    pub snippet: SharedString,
+    pub date: SharedString,
+    pub unread: bool,
+    pub starred: bool,
+    pub answered: bool,
+    pub attachments: usize,
+    /// Messages in the conversation, this one included.
+    pub thread_len: usize,
+}
+
+impl RowData {
+    pub fn new(store: &MailStore, id: MessageId, now: &ZonedDateTime, tz: &TimeZone) -> Self {
+        let m = store.message(id);
+        let mut from = store.contact(m.from);
+        let mut sender: SharedString = from.name.clone().into();
+        if from.kind == ContactKind::Me
+            && let Some(first) = m.to.first()
+        {
+            from = store.contact(*first);
+            sender = format!("To: {}", from.name).into();
+        }
+        let avatar_hue = match &from.atproto {
+            Some(at) => f32::from(at.avatar_hue) / 360.,
+            None => hue_from(&from.email),
+        };
+        Self {
+            id,
+            sender,
+            initials: initials(&from.name).into(),
+            avatar_hue,
+            avatar_shape: match from.kind {
+                ContactKind::Me | ContactKind::Person => AvatarShape::Person,
+                ContactKind::Newsletter | ContactKind::Automated => AvatarShape::Organization,
+            },
+            handle: from.atproto.as_ref().map(|a| a.handle.clone().into()),
+            subject: if m.subject.is_empty() {
+                "(no subject)".into()
+            } else {
+                m.subject.clone().into()
+            },
+            snippet: m.snippet.clone().into(),
+            date: relative_date(now, &m.received_at.to_zoned_datetime(tz.clone())).into(),
+            unread: !m.flags.seen,
+            starred: m.flags.flagged,
+            answered: m.flags.answered,
+            attachments: m.attachments.len(),
+            thread_len: store.thread(m.thread).messages.len(),
+        }
+    }
+}
+
+/// "10:42" today, "Tue" within the last week, "3 Mar" this year, "2024"
+/// before that.
+pub fn relative_date(now: &ZonedDateTime, at: &ZonedDateTime) -> String {
+    let (today, day) = (now.date(), at.date());
+    let days_ago = day.duration_until(today).as_secs() / 86_400;
+    if day == today {
+        at.strftime("%H:%M").to_string()
+    } else if (1..7).contains(&days_ago) {
+        at.strftime("%a").to_string()
+    } else if day.year() == today.year() {
+        at.strftime("%-d %b").to_string()
+    } else {
+        at.strftime("%Y").to_string()
+    }
+}
+
+/// Up to two letters: first and last word, skipping anything that isn't a
+/// letter ("Leila van der Berg" → "LB", "李伟" → "李").
+pub fn initials(name: &str) -> String {
+    let firsts: Vec<char> = name
+        .split_whitespace()
+        .filter_map(|word| word.chars().find(|c| c.is_alphabetic()))
+        .collect();
+    let picked: String = match firsts.as_slice() {
+        [] => String::from("?"),
+        [only] => only.to_string(),
+        [first, .., last] => [*first, *last].into_iter().collect(),
+    };
+    picked.to_uppercase()
+}
+
+/// A stable hue from a string (FNV-1a), for senders without an avatar.
+pub fn hue_from(key: &str) -> f32 {
+    let hash = key.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    (hash % 360) as f32 / 360.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(s: &str) -> ZonedDateTime {
+        format!("{s}[UTC]").parse().unwrap()
+    }
+
+    #[test]
+    fn relative_dates() {
+        // Monday 7 Dec 2026.
+        let now = at("2026-12-07T15:00:00");
+        assert_eq!(relative_date(&now, &at("2026-12-07T10:42:00")), "10:42");
+        assert_eq!(relative_date(&now, &at("2026-12-06T23:59:00")), "Sun");
+        assert_eq!(relative_date(&now, &at("2026-12-01T08:00:00")), "Tue");
+        assert_eq!(relative_date(&now, &at("2026-11-30T08:00:00")), "30 Nov");
+        assert_eq!(relative_date(&now, &at("2026-03-03T08:00:00")), "3 Mar");
+        assert_eq!(relative_date(&now, &at("2024-12-07T08:00:00")), "2024");
+    }
+
+    #[test]
+    fn initials_from_names() {
+        assert_eq!(initials("Mateo Duarte"), "MD");
+        assert_eq!(initials("Leila van der Berg"), "LB");
+        assert_eq!(initials("Dr. Ana María López"), "DL");
+        assert_eq!(initials("RailPass"), "R");
+        assert_eq!(initials("李伟"), "李");
+        assert_eq!(initials("zoë"), "Z");
+        assert_eq!(initials(""), "?");
+    }
+
+    #[test]
+    fn rows_from_the_synthetic_store() {
+        let store = fixtures::generate(&fixtures::GenerateOptions::default());
+        let tz = TimeZone::UTC;
+        let now = store.now().to_zoned_datetime(tz.clone());
+        let inbox = store.mailbox_by_role(fixtures::MailboxRole::Inbox).id;
+        for &id in store.messages_in(inbox).iter().take(200) {
+            let row = RowData::new(&store, id, &now, &tz);
+            assert!(!row.sender.is_empty());
+            assert!((0.0..1.0).contains(&row.avatar_hue));
+            assert!(row.thread_len >= 1);
+        }
+        let sent = store.mailbox_by_role(fixtures::MailboxRole::Sent).id;
+        let id = store.messages_in(sent)[0];
+        assert!(
+            RowData::new(&store, id, &now, &tz)
+                .sender
+                .starts_with("To: ")
+        );
+    }
+}

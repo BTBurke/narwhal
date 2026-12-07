@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use gpui_kit::{Bounds, Pixels, WindowBounds, point, px, size};
 use serde::{Deserialize, Serialize};
 
+use crate::message_list::options::RowOptions;
+
 pub const SIDEBAR_DEFAULT: f32 = 232.;
 pub const SIDEBAR_MIN: f32 = 180.;
 pub const SIDEBAR_MAX: f32 = 360.;
@@ -34,6 +36,9 @@ pub struct LayoutState {
     /// Folder name path, e.g. `["Projects", "Atmosphere"]`, so it survives a
     /// change of seed or folder order.
     pub folder: Option<Vec<String>>,
+    /// Message row options. Kept here until there is a settings store; they
+    /// belong to settings and the theme, not the window layout.
+    pub rows: RowOptions,
 }
 
 impl Default for LayoutState {
@@ -44,6 +49,7 @@ impl Default for LayoutState {
             list_width: LIST_DEFAULT,
             sidebar_collapsed: false,
             folder: None,
+            rows: RowOptions::default(),
         }
     }
 }

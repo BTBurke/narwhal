@@ -11,6 +11,10 @@ default:
 dev *ARGS:
     {{in_shell}} cargo run -p email-client -- {{ARGS}}
 
+# Build and run an optimised build (MAIL_LIST_TIMING=1 logs scroll timing)
+release *ARGS:
+    {{in_shell}} cargo run --release -p email-client -- {{ARGS}}
+
 # Print the synthetic mailbox: folder tree, newest messages, one body
 fixtures FOLDER="Inbox" SEED="24301":
     {{in_shell}} cargo run -q -p fixtures --example dump -- "{{FOLDER}}" {{SEED}}

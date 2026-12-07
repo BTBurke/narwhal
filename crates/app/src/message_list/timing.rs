@@ -1,0 +1,89 @@
+//! Opt-in scroll timing: `MAIL_LIST_TIMING=1 just release`.
+//!
+//! For each frame that rebuilds the visible rows, records
+//! - build: the time spent making the row elements, and
+//! - frame work: from the start of that build until the list has painted
+//!   (layout, prepaint and paint of the rows included).
+//!
+//! Frame work over ~16.7 ms would miss a 60 Hz frame. Wall-clock gaps
+//! between frames aren't used: they follow the input (wheel events), not
+//! the renderer. Prints a summary every few hundred frames.
+
+use std::cell::RefCell;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+
+static ENABLED: LazyLock<bool> =
+    LazyLock::new(|| std::env::var_os("MAIL_LIST_TIMING").is_some_and(|v| v != "0"));
+
+const REPORT_EVERY: usize = 120;
+const FRAME_BUDGET: Duration = Duration::from_micros(16_667);
+
+#[derive(Default)]
+struct Samples {
+    /// Start of the current frame's build, until the list paints.
+    open: Option<Instant>,
+    build: Vec<Duration>,
+    work: Vec<Duration>,
+    rows: usize,
+}
+
+thread_local! {
+    static SAMPLES: RefCell<Samples> = RefCell::default();
+}
+
+pub fn enabled() -> bool {
+    *ENABLED
+}
+
+/// Times `build`, which makes `rows` rows. The list also asks for a single
+/// row to measure the row height; that call isn't a frame and isn't timed.
+pub fn measure<T>(rows: usize, build: impl FnOnce() -> T) -> T {
+    if !*ENABLED || rows <= 1 {
+        return build();
+    }
+    let start = Instant::now();
+    let out = build();
+    let took = start.elapsed();
+    SAMPLES.with_borrow_mut(|s| {
+        s.open.get_or_insert(start);
+        s.build.push(took);
+        s.rows = s.rows.max(rows);
+    });
+    out
+}
+
+/// Called once the list has painted.
+pub fn painted() {
+    SAMPLES.with_borrow_mut(|s| {
+        let Some(start) = s.open.take() else { return };
+        s.work.push(start.elapsed());
+        if s.work.len() >= REPORT_EVERY {
+            report(s);
+            *s = Samples::default();
+        }
+    });
+}
+
+fn report(s: &mut Samples) {
+    fn ms(v: &mut [Duration], p: f64) -> f64 {
+        if v.is_empty() {
+            return 0.;
+        }
+        v.sort_unstable();
+        let i = ((v.len() - 1) as f64 * p).round() as usize;
+        v[i].as_secs_f64() * 1000.
+    }
+    let over = s.work.iter().filter(|d| **d > FRAME_BUDGET).count();
+    eprintln!(
+        "list timing: {} frames, ≤{} rows | build p50 {:.2} p99 {:.2} ms | \
+         frame work p50 {:.2} p99 {:.2} max {:.2} ms, {over} over 16.7 ms",
+        s.work.len(),
+        s.rows,
+        ms(&mut s.build, 0.5),
+        ms(&mut s.build, 0.99),
+        ms(&mut s.work, 0.5),
+        ms(&mut s.work, 0.99),
+        ms(&mut s.work, 1.0),
+    );
+}

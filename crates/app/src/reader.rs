@@ -34,7 +34,17 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(id) = self.message else {
+        let selected = self.selection.len();
+        if selected > 1 {
+            return empty_state(
+                IconName::Mails,
+                format!("{selected} messages selected"),
+                "Shift-click to select a range, Ctrl-click to add or remove one.",
+                cx,
+            )
+            .into_any_element();
+        }
+        let Some(id) = self.reading() else {
             let hint = match self.folder {
                 Some(f) if self.store.messages_in(f).is_empty() => "",
                 Some(_) => "Choose a message from the list to read it here.",

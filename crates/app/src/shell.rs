@@ -25,8 +25,10 @@ use gpui_kit::*;
 use crate::layout_state::{
     LIST_MAX, LIST_MIN, LayoutState, READER_MIN, SIDEBAR_MAX, SIDEBAR_MIN, px_f32,
 };
+use crate::message_list::options::{Density, RowOptions};
+use crate::message_list::selection::{ClickKind, Selection};
 
-actions!(shell, [ToggleSidebar]);
+actions!(shell, [ToggleSidebar, ToggleDensity]);
 
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 
@@ -35,7 +37,7 @@ pub struct Shell {
     layout: LayoutState,
     panes: Entity<ResizableState>,
     pub(crate) folder: Option<MailboxId>,
-    pub(crate) message: Option<MessageId>,
+    pub(crate) selection: Selection,
     /// Narrow mode only: the sidebar is open over the list.
     sidebar_overlay: bool,
     pub(crate) list_scroll: UniformListScrollHandle,
@@ -87,7 +89,7 @@ impl Shell {
             layout,
             panes,
             folder,
-            message: None,
+            selection: Selection::default(),
             sidebar_overlay: false,
             list_scroll: UniformListScrollHandle::new(),
             reader_scroll: ScrollHandle::new(),
@@ -126,6 +128,23 @@ impl Shell {
         (Self::pane_width(window) - sidebar - READER_MIN).clamp(LIST_MIN, LIST_MAX)
     }
 
+    /// A list first laid out while capped (the window opened small) records
+    /// the capped width as its size, and the cap lifting doesn't undo that.
+    /// Once the saved width fits again, put it back. The saved width is what
+    /// gets applied, so the resize event this sends saves nothing new.
+    fn restore_list_width(&mut self, list_max: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let want = self.layout.list_width;
+        let Some(&have) = self.panes.read(cx).sizes().get(1) else {
+            return;
+        };
+        if px_f32(have) + 0.5 < want && want <= list_max {
+            let panes = self.panes.clone();
+            window.defer(cx, move |window, cx| {
+                panes.update(cx, |panes, cx| panes.resize_panel(1, px(want), window, cx));
+            });
+        }
+    }
+
     fn remember_pane_sizes(&mut self, sizes: Vec<Pixels>, cx: &mut Context<Self>) {
         // Hidden panels keep a slot in `sizes`, so indices are stable:
         // 0 sidebar, 1 list, 2 reader. A hidden sidebar reports zero.
@@ -161,7 +180,7 @@ impl Shell {
         self.sidebar_overlay = false;
         if self.folder != Some(id) {
             self.folder = Some(id);
-            self.message = None;
+            self.selection.clear();
             self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
             self.layout.folder = Some(folder_path(&self.store, id));
             self.schedule_save(cx);
@@ -169,12 +188,30 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn select_message(&mut self, id: MessageId, cx: &mut Context<Self>) {
-        if self.message != Some(id) {
-            self.message = Some(id);
+    pub(crate) fn row_options(&self) -> RowOptions {
+        self.layout.rows
+    }
+
+    fn toggle_density(&mut self, _: &ToggleDensity, _: &mut Window, cx: &mut Context<Self>) {
+        self.layout.rows.density = self.layout.rows.density.toggled();
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn click_message(&mut self, id: MessageId, kind: ClickKind, cx: &mut Context<Self>) {
+        let Some(folder) = self.folder else { return };
+        let before = self.selection.primary();
+        self.selection
+            .click(id, kind, self.store.messages_in(folder));
+        if self.selection.primary() != before {
             self.reader_scroll.set_offset(point(px(0.), px(0.)));
         }
         cx.notify();
+    }
+
+    /// The message the reader shows, when exactly that one is in view.
+    pub(crate) fn reading(&self) -> Option<MessageId> {
+        self.selection.primary()
     }
 
     fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -190,45 +227,65 @@ impl Shell {
             }
         });
 
-        TitleBar::new().child(
-            h_flex()
-                .gap_2()
-                .child(
-                    Button::new("toggle-sidebar")
+        TitleBar::new()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("toggle-sidebar")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(if open {
+                                assets::IconName::PanelLeftClose
+                            } else {
+                                assets::IconName::PanelLeftOpen
+                            }))
+                            .tooltip(if open { "Hide folders" } else { "Show folders" })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_sidebar(&ToggleSidebar, window, cx)
+                            })),
+                    )
+                    .when_some(title, |bar, title| {
+                        bar.child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                    })
+                    .when_some(count, |bar, count| {
+                        bar.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(count),
+                        )
+                    }),
+            )
+            .child(
+                h_flex().pr_2().child(
+                    Button::new("toggle-density")
                         .ghost()
                         .small()
-                        .icon(Icon::new(if open {
-                            assets::IconName::PanelLeftClose
-                        } else {
-                            assets::IconName::PanelLeftOpen
+                        .icon(Icon::new(match self.layout.rows.density {
+                            Density::Comfortable => assets::IconName::Rows2,
+                            Density::Compact => assets::IconName::Rows4,
                         }))
-                        .tooltip(if open { "Hide folders" } else { "Show folders" })
+                        .tooltip(match self.layout.rows.density {
+                            Density::Comfortable => "Compact rows",
+                            Density::Compact => "Comfortable rows",
+                        })
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_sidebar(&ToggleSidebar, window, cx)
+                            this.toggle_density(&ToggleDensity, window, cx)
                         })),
-                )
-                .when_some(title, |bar, title| {
-                    bar.child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                })
-                .when_some(count, |bar, count| {
-                    bar.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(count),
-                    )
-                }),
-        )
+                ),
+            )
     }
 
     fn render_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let docked = self.sidebar_docked(window);
         let list_max = self.list_max(window);
+        self.restore_list_width(list_max, window, cx);
         let theme = cx.theme();
         let (sidebar_bg, border) = (theme.sidebar, theme.border);
 
@@ -331,6 +388,7 @@ impl Render for Shell {
             .key_context("Shell")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_density))
             .size_full()
             .bg(bg)
             .text_color(fg)

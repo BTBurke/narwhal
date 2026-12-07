@@ -17,7 +17,7 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
 use crate::layout_state::LayoutState;
-use crate::shell::{Shell, ToggleSidebar};
+use crate::shell::{Shell, ToggleDensity, ToggleSidebar};
 
 actions!(app, [Quit]);
 
@@ -44,6 +44,15 @@ fn main() {
                         "ctrl-\\"
                     },
                     ToggleSidebar,
+                    Some("Shell"),
+                ),
+                KeyBinding::new(
+                    if cfg!(target_os = "macos") {
+                        "cmd-shift-d"
+                    } else {
+                        "ctrl-shift-d"
+                    },
+                    ToggleDensity,
                     Some("Shell"),
                 ),
                 KeyBinding::new(
