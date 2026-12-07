@@ -9,3 +9,6 @@ result*
 
 # Node
 node_modules/
+
+# Rust
+/target/
