@@ -43,3 +43,7 @@ fmt:
 # Remove build output
 clean:
     {{in_shell}} cargo clean
+
+# Run with themes read from crates/app/themes, re-applied when a file changes
+theme-dev *ARGS:
+    MAIL_THEME_DIR={{justfile_directory()}}/crates/app/themes {{in_shell}} cargo run -p email-client -- {{ARGS}}

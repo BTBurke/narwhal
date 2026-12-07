@@ -3,13 +3,14 @@
 
 use fixtures::{BodyFormat, ContactId, MailStore};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, h_flex, text::TextView, v_flex};
+use gpui_kit::component::{h_flex, text::TextView, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::tz::TimeZone;
 
 use crate::empty::empty_state;
 use crate::shell::Shell;
+use crate::theme::{ActiveTokens as _, TextRole as _};
 
 /// Comfortable line length for prose.
 const MEASURE: f32 = 720.;
@@ -63,7 +64,8 @@ impl Shell {
         let store = &self.store;
         let m = store.message(id);
         let from = store.contact(m.from);
-        let theme = cx.theme();
+        let t = cx.tokens();
+        let (c, ty) = (&t.colors, &t.typography.reader);
         let date = m
             .received_at
             .to_zoned_datetime(TimeZone::system())
@@ -74,21 +76,15 @@ impl Shell {
             div()
                 .w(px(36.))
                 .flex_none()
-                .text_color(theme.muted_foreground)
+                .text_color(c.text.secondary)
                 .child(text)
         };
         let header = v_flex()
             .gap_3()
             .pb_4()
             .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(rems(1.4))
-                    .child(m.subject.clone()),
-            )
+            .border_color(c.border.default)
+            .child(div().text_role(&ty.subject).child(m.subject.clone()))
             .child(
                 v_flex()
                     .gap_0p5()
@@ -105,22 +101,21 @@ impl Shell {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_role(&ty.sender)
                                     .child(from.name.clone()),
                             )
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
+                                    .text_role(&ty.meta)
+                                    .text_color(c.text.secondary)
                                     .child(date),
                             ),
                     )
                     .child(
                         h_flex()
                             .gap_2()
-                            .text_xs()
+                            .text_role(&ty.meta)
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .child(
@@ -128,7 +123,7 @@ impl Shell {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(c.text.secondary)
                                     .child(from.email.clone()),
                             )
                             .when_some(from.atproto.as_ref(), |row, at| {
@@ -137,7 +132,7 @@ impl Shell {
                                         .min_w_0()
                                         .overflow_hidden()
                                         .text_ellipsis()
-                                        .text_color(theme.link)
+                                        .text_color(c.text.link)
                                         .child(format!("@{}", at.handle)),
                                 )
                             }),
@@ -146,7 +141,7 @@ impl Shell {
             .child(
                 v_flex()
                     .gap_1()
-                    .text_xs()
+                    .text_role(&ty.meta)
                     .child(
                         h_flex()
                             .child(label("To"))
@@ -165,11 +160,7 @@ impl Shell {
             BodyFormat::Markdown => TextView::markdown(("body", id.0), body)
                 .selectable(true)
                 .into_any_element(),
-            BodyFormat::Plain => div()
-                .text_sm()
-                .line_height(rems(1.5))
-                .child(body)
-                .into_any_element(),
+            BodyFormat::Plain => div().text_role(&ty.body).child(body).into_any_element(),
         };
 
         div()
@@ -180,6 +171,7 @@ impl Shell {
             .child(
                 v_flex()
                     .w_full()
+                    .font_family(t.typography.fonts.reading.clone())
                     .max_w(px(MEASURE))
                     .mx_auto()
                     .px_8()

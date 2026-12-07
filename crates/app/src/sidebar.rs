@@ -3,11 +3,12 @@
 
 use fixtures::{Mailbox, MailboxRole};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::shell::Shell;
+use crate::theme::{ActiveTokens as _, TextRole as _};
 
 const ROW_HEIGHT: f32 = 28.;
 const INDENT: f32 = 14.;
@@ -30,7 +31,8 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
+        let t = cx.tokens();
+        let (c, ui) = (&t.colors, &t.typography.ui);
         let store = self.store.clone();
         let rows = store.mailboxes().iter().map(|mailbox| {
             let selected = self.folder == Some(mailbox.id);
@@ -54,22 +56,21 @@ impl Shell {
                 .pl(px(8. + INDENT * depth as f32))
                 .pr_2()
                 .gap_2()
-                .rounded(theme.radius)
-                .text_sm()
+                .rounded(t.radius.md)
+                .text_role(&ui.body)
                 .cursor_pointer()
                 .map(|row| {
                     if selected {
-                        row.bg(theme.sidebar_accent)
-                            .text_color(theme.sidebar_accent_foreground)
+                        row.bg(c.state.sidebar_selected).text_color(c.text.primary)
                     } else {
-                        row.text_color(theme.sidebar_foreground)
-                            .hover(|row| row.bg(theme.sidebar_accent.opacity(0.5)))
+                        row.text_color(c.text.primary)
+                            .hover(|row| row.bg(c.state.sidebar_hover))
                     }
                 })
                 .child(
                     Icon::new(icon_for(mailbox))
                         .small()
-                        .text_color(theme.muted_foreground),
+                        .text_color(c.text.secondary),
                 )
                 .child(
                     div()
@@ -79,15 +80,15 @@ impl Shell {
                         .text_ellipsis()
                         .whitespace_nowrap()
                         .when(mailbox.unread > 0, |name| {
-                            name.font_weight(FontWeight::MEDIUM)
+                            name.font_weight(ui.body.strong())
                         })
                         .child(mailbox.name.clone()),
                 )
                 .when(mailbox.unread > 0, |row| {
                     row.child(
                         div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_role(&ui.caption)
+                            .text_color(c.text.secondary)
                             .child(mailbox.unread.to_string()),
                     )
                 })

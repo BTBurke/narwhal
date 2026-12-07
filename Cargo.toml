@@ -14,6 +14,7 @@ publish = false
 gpui-kit = "0.12"
 
 fixtures = { path = "crates/fixtures" }
+anyhow = "1"
 jiff = "1.1"
 # rand_chacha 0.9 pairs with rand 0.9; both are already in the lock file.
 rand = { version = "0.9.5", default-features = false, features = ["std"] }

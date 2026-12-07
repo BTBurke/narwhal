@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use fixtures::{MailStore, MailboxId, MessageId};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, TitleBar,
+    Icon, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
     h_flex,
     resizable::{ResizablePanelEvent, ResizableState, h_resizable, resizable_panel},
@@ -27,6 +27,7 @@ use crate::layout_state::{
 };
 use crate::message_list::options::{Density, RowOptions};
 use crate::message_list::selection::{ClickKind, Selection};
+use crate::theme::{ActiveTokens as _, TextRole as _};
 
 actions!(shell, [ToggleSidebar, ToggleDensity]);
 
@@ -248,16 +249,15 @@ impl Shell {
                     .when_some(title, |bar, title| {
                         bar.child(
                             div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_role(&cx.tokens().typography.ui.heading)
                                 .child(title),
                         )
                     })
                     .when_some(count, |bar, count| {
                         bar.child(
                             div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
+                                .text_role(&cx.tokens().typography.ui.caption)
+                                .text_color(cx.tokens().colors.text.secondary)
                                 .child(count),
                         )
                     }),
@@ -286,8 +286,8 @@ impl Shell {
         let docked = self.sidebar_docked(window);
         let list_max = self.list_max(window);
         self.restore_list_width(list_max, window, cx);
-        let theme = cx.theme();
-        let (sidebar_bg, border) = (theme.sidebar, theme.border);
+        let c = &cx.tokens().colors;
+        let (sidebar_bg, border) = (c.surface.sidebar, c.border.default);
 
         h_resizable("panes")
             .with_state(&self.panes)
@@ -329,8 +329,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
-        let (bg, border, scrim) = (theme.sidebar, theme.border, theme.overlay);
+        let c = &cx.tokens().colors;
+        let (bg, border, scrim) = (c.surface.sidebar, c.border.default, c.surface.scrim);
         div()
             .absolute()
             .inset_0()
@@ -377,8 +377,8 @@ impl Render for Shell {
             self.sidebar_overlay = false;
         }
         let overlay = self.sidebar_overlay;
-        let theme = cx.theme();
-        let (bg, fg) = (theme.background, theme.foreground);
+        let c = &cx.tokens().colors;
+        let (bg, fg) = (c.surface.app, c.text.primary);
 
         // No `window_border()` here: the kit's Root already draws the
         // client-side frame and shadow around the whole window.

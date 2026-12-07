@@ -8,6 +8,7 @@ mod message_list;
 mod reader;
 mod shell;
 mod sidebar;
+mod theme;
 
 use std::rc::Rc;
 use std::time::Instant;
@@ -35,6 +36,7 @@ fn main() {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::init(cx);
             cx.bind_keys([
                 // `KeyBinding::new` can't resolve gpui's `secondary-` alias.
                 KeyBinding::new(

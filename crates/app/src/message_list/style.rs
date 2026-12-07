@@ -3,17 +3,17 @@
 //!
 //! Every part and state has its own `StyleRefinement`, refined onto that
 //! part's element, so a theme can restyle the date without touching the
-//! subject. Today this is derived from the gpui-kit theme; the theming
-//! subtask replaces [`RowStyle::new`] with one built from token data.
+//! subject. Colours and text come from the theme tokens.
 //!
-//! Line heights and sizes live in [`RowMetrics`] rather than in the
-//! refinements, because the list needs the row height before it renders:
+//! Line heights live in [`RowMetrics`] as well as in the refinements,
+//! because the list needs the row height before it renders:
 //! [`RowStyle::row_height`] adds up the lines of the parts that are on.
 
-use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 
 use super::options::{Density, RowOptions};
+use crate::theme::tokens::{AvatarTone, ListText, TextStyle};
+use crate::theme::{ActiveTokens as _, Tokens};
 
 #[derive(Clone, Copy, Debug)]
 pub struct RowMetrics {
@@ -38,7 +38,9 @@ pub struct RowMetrics {
 }
 
 impl RowMetrics {
-    pub fn for_density(density: Density) -> Self {
+    /// Spacing is fixed per density; line heights come from the theme's list
+    /// text roles, so a theme that changes them changes the row height.
+    pub fn new(density: Density, text: &ListText) -> Self {
         match density {
             Density::Comfortable => Self {
                 padding_x: px(12.),
@@ -48,9 +50,9 @@ impl RowMetrics {
                 avatar: px(34.),
                 avatar_gap: px(10.),
                 line_gap: px(2.),
-                primary_line: px(20.),
-                subject_line: px(19.),
-                snippet_line: px(17.),
+                primary_line: text.sender.line_height,
+                subject_line: text.subject.line_height,
+                snippet_line: text.snippet.line_height,
                 icon: px(13.),
                 sender_column: px(0.),
                 divider: px(1.),
@@ -63,24 +65,15 @@ impl RowMetrics {
                 avatar: px(20.),
                 avatar_gap: px(8.),
                 line_gap: px(0.),
-                primary_line: px(20.),
-                subject_line: px(20.),
-                snippet_line: px(20.),
+                primary_line: text.compact.line_height,
+                subject_line: text.compact.line_height,
+                snippet_line: text.compact.line_height,
                 icon: px(12.),
                 sender_column: px(160.),
                 divider: px(1.),
             },
         }
     }
-}
-
-/// Saturation and lightness for generated avatars; the hue comes from the
-/// contact.
-#[derive(Clone, Copy, Debug)]
-pub struct AvatarTone {
-    pub saturation: f32,
-    pub lightness: f32,
-    pub text: Hsla,
 }
 
 pub struct RowStyle {
@@ -108,86 +101,76 @@ pub struct RowStyle {
     pub star: StyleRefinement,
 }
 
-fn text(size: f32, line: Pixels, color: Hsla) -> StyleRefinement {
+/// A role's size and weight on a line of the row's height.
+fn text(role: &TextStyle, line: Pixels, color: Hsla) -> StyleRefinement {
     StyleRefinement::default()
-        .text_size(px(size))
+        .text_size(role.size)
         .line_height(line)
+        .font_weight(role.weight)
         .text_color(color)
+}
+
+fn strong(role: &TextStyle) -> StyleRefinement {
+    StyleRefinement::default().font_weight(role.strong())
 }
 
 impl RowStyle {
     pub fn new(density: Density, cx: &App) -> Self {
-        Self::from_theme(density, cx.theme())
+        Self::from_tokens(density, cx.tokens())
     }
 
-    fn from_theme(density: Density, theme: &Theme) -> Self {
-        let m = RowMetrics::for_density(density);
+    fn from_tokens(density: Density, t: &Tokens) -> Self {
+        let list = &t.typography.list;
+        let m = RowMetrics::new(density, list);
         let compact = density == Density::Compact;
-        let (fg, muted) = (theme.foreground, theme.muted_foreground);
-        let (sender_size, subject_size, snippet_size, date_size) = if compact {
-            (13., 13., 13., 12.)
+        let c = &t.colors;
+        let (fg, muted) = (c.text.primary, c.text.secondary);
+        // Compact rows take size from `compact` and weight from the part.
+        let sized = |role: &TextStyle| {
+            if compact {
+                TextStyle {
+                    size: list.compact.size,
+                    ..*role
+                }
+            } else {
+                *role
+            }
+        };
+        let initials = if compact {
+            &list.initials_compact
         } else {
-            (14., 13.5, 12.5, 12.)
+            &list.initials
         };
 
         Self {
             metrics: m,
-            avatar_tone: if theme.is_dark() {
-                AvatarTone {
-                    saturation: 0.35,
-                    lightness: 0.38,
-                    text: hsla(0., 0., 1., 0.92),
-                }
-            } else {
-                AvatarTone {
-                    saturation: 0.45,
-                    lightness: 0.62,
-                    text: hsla(0., 0., 1., 1.),
-                }
-            },
+            avatar_tone: t.avatar,
 
             row: StyleRefinement::default()
                 .border_b(m.divider)
-                .border_color(theme.border.opacity(0.6)),
-            row_hover: StyleRefinement::default().bg(theme.list_hover),
-            row_selected: StyleRefinement::default().bg(theme.list_active),
+                .border_color(c.border.subtle),
+            row_hover: StyleRefinement::default().bg(c.state.hover),
+            row_selected: StyleRefinement::default().bg(c.state.selected),
 
-            sender: text(sender_size, m.primary_line, fg).font_weight(FontWeight::NORMAL),
-            sender_unread: StyleRefinement::default().font_weight(FontWeight::SEMIBOLD),
-            subject: text(
-                subject_size,
-                if compact {
-                    m.primary_line
-                } else {
-                    m.subject_line
-                },
-                fg,
-            ),
-            subject_unread: StyleRefinement::default().font_weight(FontWeight::MEDIUM),
-            snippet: text(
-                snippet_size,
-                if compact {
-                    m.primary_line
-                } else {
-                    m.snippet_line
-                },
-                muted,
-            ),
-            date: text(date_size, m.primary_line, muted),
-            date_unread: StyleRefinement::default().text_color(theme.blue),
+            sender: text(&sized(&list.sender), m.primary_line, fg),
+            sender_unread: strong(&list.sender),
+            subject: text(&sized(&list.subject), m.subject_line, fg),
+            subject_unread: strong(&list.subject),
+            snippet: text(&sized(&list.snippet), m.snippet_line, muted),
+            date: text(&list.meta, m.primary_line, muted),
+            date_unread: StyleRefinement::default().text_color(c.mail.unread),
 
             avatar: StyleRefinement::default()
-                .text_size(px(if compact { 9. } else { 13. }))
-                .font_weight(FontWeight::SEMIBOLD),
-            unread_dot: StyleRefinement::default().bg(theme.blue),
-            badge: StyleRefinement::default().text_color(theme.blue),
-            thread_count: text(11., px(16.), muted)
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(initials.size)
+                .font_weight(initials.weight),
+            unread_dot: StyleRefinement::default().bg(c.mail.unread),
+            badge: StyleRefinement::default().text_color(c.mail.atproto),
+            thread_count: text(&list.count, list.count.line_height, muted)
                 .px(px(5.))
-                .rounded(px(8.))
-                .bg(theme.muted),
+                .rounded(list.count.line_height / 2.)
+                .bg(c.surface.muted),
             indicator: StyleRefinement::default().text_color(muted),
-            star: StyleRefinement::default().text_color(theme.yellow),
+            star: StyleRefinement::default().text_color(c.mail.flag),
         }
     }
 
@@ -221,11 +204,12 @@ impl RowStyle {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the gpui glob would shadow `#[test]` with gpui's own.
-    use super::{Density, RowOptions, RowStyle, Theme};
+    use super::{Density, RowOptions, RowStyle};
     use crate::message_list::options::RowElements;
 
     fn height(options: RowOptions) -> f32 {
-        let style = RowStyle::from_theme(options.density, &Theme::default());
+        let (light, _) = crate::theme::builtin();
+        let style = RowStyle::from_tokens(options.density, &light);
         f32::from(style.row_height(&options))
     }
 

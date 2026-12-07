@@ -1,0 +1,77 @@
+{
+  "name": "Default Dark",
+  "appearance": "dark",
+  "colors": {
+    "surface": {
+      "app": "#0a0a0a",
+      "sidebar": "#0a0a0a",
+      "titleBar": "#171717",
+      "raised": "#0a0a0a",
+      "muted": "#262626",
+      "scrim": "#00000033"
+    },
+    "text": {
+      "primary": "#fafafa",
+      "secondary": "#a3a3a3",
+      "tertiary": "#a3a3a399",
+      "onAccent": "#171717",
+      "link": "#fafafa"
+    },
+    "accent": "#60a5fa",
+    "border": {
+      "default": "#262626",
+      "subtle": "#26262699",
+      "focus": "#737373"
+    },
+    "state": {
+      "hover": "#26262699",
+      "selected": "#1e40af33",
+      "sidebarHover": "#26262680",
+      "sidebarSelected": "#262626",
+      "textSelection": "#1d4ed84d"
+    },
+    "mail": {
+      "unread": "#60a5fa",
+      "flag": "#facc15",
+      "atproto": "#60a5fa"
+    },
+    "status": {
+      "danger": "#f87171",
+      "warning": "#facc15",
+      "success": "#4ade80"
+    }
+  },
+  "avatar": {
+    "saturation": 0.35,
+    "lightness": 0.38,
+    "text": "#ffffffeb"
+  },
+  "typography": {
+    "fonts": {
+      "ui": ".SystemUIFont",
+      "reading": ".SystemUIFont"
+    },
+    "ui": {
+      "caption": { "size": 12, "lineHeight": 16, "weight": 400 },
+      "body": { "size": 14, "lineHeight": 20, "weight": 400, "strongWeight": 500 },
+      "heading": { "size": 14, "lineHeight": 20, "weight": 600 }
+    },
+    "list": {
+      "sender": { "size": 14, "lineHeight": 20, "weight": 400, "strongWeight": 600 },
+      "subject": { "size": 13.5, "lineHeight": 19, "weight": 400, "strongWeight": 500 },
+      "snippet": { "size": 12.5, "lineHeight": 17, "weight": 400 },
+      "meta": { "size": 12, "lineHeight": 20, "weight": 400 },
+      "compact": { "size": 13, "lineHeight": 20, "weight": 400 },
+      "count": { "size": 11, "lineHeight": 16, "weight": 500 },
+      "initials": { "size": 13, "lineHeight": 16, "weight": 600 },
+      "initialsCompact": { "size": 9, "lineHeight": 12, "weight": 600 }
+    },
+    "reader": {
+      "subject": { "size": 20, "lineHeight": 28, "weight": 600 },
+      "sender": { "size": 14, "lineHeight": 20, "weight": 600 },
+      "meta": { "size": 12, "lineHeight": 16, "weight": 400 },
+      "body": { "size": 14, "lineHeight": 21, "weight": 400 }
+    }
+  },
+  "radius": { "sm": 3, "md": 6, "lg": 8 }
+}
