@@ -196,6 +196,8 @@ pub struct TitleBarTokens {
     pub border: Hsla,
     /// Buttons on the band.
     pub control_hover: Hsla,
+    /// The window's close button under the pointer.
+    pub close_hover: Hsla,
     pub control_border: Hsla,
     pub search_background: Hsla,
     pub search_text: Hsla,
@@ -209,12 +211,9 @@ pub struct SidebarTokens {
     pub text: Hsla,
     pub icon: Hsla,
     pub count: Hsla,
-    /// Group headers ("Projects").
-    pub label: Hsla,
     pub hover: Hsla,
     pub selected: Hsla,
     pub selected_text: Hsla,
-    pub rule: Hsla,
     /// The line between the sidebar and the list.
     pub border: Hsla,
 }

@@ -13,7 +13,6 @@ use crate::message_list::data::{hue_from, initials};
 use crate::shell::Shell;
 use crate::theme::{ActiveTokens as _, TextRole as _};
 
-/// Comfortable line length for prose.
 /// Comfortable line length for prose, in ems of the reading size
 /// (about 65-70 characters).
 const MEASURE_EM: f32 = 38.;

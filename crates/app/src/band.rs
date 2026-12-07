@@ -16,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::theme::ActiveTokens as _;
-use crate::theme::color::{alpha, mix};
+use crate::theme::color::alpha;
 
 #[cfg(target_os = "macos")]
 const LEADING: Pixels = px(80.);
@@ -115,17 +115,16 @@ impl RenderOnce for Band {
                     .children(self.children),
             )
             .when(is_linux && client_decorated, |this| {
-                this.child(controls(window, &tb.icon, tb.background))
+                this.child(controls(window, tb.icon, tb.close_hover))
             })
     }
 }
 
 /// Minimise, maximise and close, in the band's colours. Only drawn when the
 /// window decorates itself; a window manager's own frame already has them.
-fn controls(window: &Window, icon: &Hsla, band: Hsla) -> impl IntoElement {
+fn controls(window: &Window, icon: Hsla, close_hover: Hsla) -> impl IntoElement {
     let supported = window.window_controls();
-    let hover = alpha(*icon, 0.14);
-    let close_hover = mix(band, rgb(0xd93a2b).into(), 0.85);
+    let hover = alpha(icon, 0.14);
     let button = |id: &'static str, name: IconName, hover: Hsla| {
         div()
             .id(id)
@@ -134,7 +133,7 @@ fn controls(window: &Window, icon: &Hsla, band: Hsla) -> impl IntoElement {
             .flex()
             .items_center()
             .justify_center()
-            .text_color(*icon)
+            .text_color(icon)
             .hover(move |s| s.bg(hover))
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();

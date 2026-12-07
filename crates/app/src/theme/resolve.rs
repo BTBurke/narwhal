@@ -236,6 +236,7 @@ fn derive_components(c: &Colors, p: &Palette) -> Components {
                 band
             },
             control_hover: alpha(band_text, 0.12),
+            close_hover: mix(band, c.status.critical, 0.85),
             control_border: alpha(band_text, 0.30),
             search_background: alpha(band_text, 0.10),
             search_text: band_text,
@@ -246,11 +247,9 @@ fn derive_components(c: &Colors, p: &Palette) -> Components {
             text: chrome_text,
             icon: chrome_text,
             count: ensure(c.text.on_chrome_secondary, &[chrome], 4.5),
-            label: chrome_text,
             hover: c.state.chrome_hover,
             selected: chrome_selected,
             selected_text: chrome_selected_text,
-            rule: c.border.chrome,
             border: c.border.default,
         },
         message_list: MessageListTokens {
@@ -623,7 +622,7 @@ pub fn check(t: &Tokens) -> Vec<String> {
     let selected_row = over(ml.selected, ml.background);
     let hover_row = over(ml.hover, ml.background);
     let selected_folder = over(sb.selected, sb.background);
-    let pairs: [(&str, Hsla, Hsla, f32); 23] = [
+    let pairs: [(&str, Hsla, Hsla, f32); 22] = [
         ("titleBar.text", tb.text, tb.background, 4.5),
         (
             "titleBar.secondaryText",
@@ -639,7 +638,6 @@ pub fn check(t: &Tokens) -> Vec<String> {
         ),
         ("sidebar.text", sb.text, sb.background, 4.5),
         ("sidebar.count", sb.count, sb.background, 4.5),
-        ("sidebar.label", sb.label, sb.background, 4.5),
         (
             "sidebar.selectedText",
             sb.selected_text,

@@ -1,6 +1,7 @@
 //! Projects our tokens onto gpui-component's theme, so the stock widgets we
-//! still use (title bar, buttons, tooltips, scrollbars, `TextView`) match
-//! our own components. gpui-component then pushes its theme down to
+//! still use (tooltips, scrollbars, resize handles, popovers, `TextView`
+//! markdown) match our own components. The title band, status bar, sidebar,
+//! list rows and reader are our own and read the tokens directly. gpui-component then pushes its theme down to
 //! gpui-base's semantic tokens.
 //!
 //! The projection is written as gpui-component's own theme config (its JSON
