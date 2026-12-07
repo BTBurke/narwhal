@@ -3,7 +3,8 @@
 //! shows a check when it is in effect and its keyboard shortcut.
 //!
 //! While open, a transparent layer over the whole window closes it on any
-//! click outside, as does Escape.
+//! click outside (that click does nothing else), as does Escape or a second
+//! press on the View button.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -189,11 +190,15 @@ impl Shell {
                 .absolute()
                 .inset_0()
                 .child(
-                    // Any click outside the menu closes it.
+                    // Any click outside the menu closes it, and goes no
+                    // further: a press on the View button while open closes
+                    // the menu rather than reaching the button and
+                    // reopening it.
                     div()
                         .id("settings-dismiss")
                         .absolute()
                         .inset_0()
+                        .occlude()
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| this.close_settings(cx)),
