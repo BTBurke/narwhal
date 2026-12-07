@@ -171,6 +171,22 @@ pub struct Components {
     pub message_list: MessageListTokens,
     pub reader: ReaderTokens,
     pub status_bar: StatusBarTokens,
+    pub menu: MenuTokens,
+}
+
+/// Menus that open over the window, such as the view settings.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MenuTokens {
+    pub background: Hsla,
+    pub border: Hsla,
+    pub text: Hsla,
+    /// Group headings ("Spacing", "Theme").
+    pub heading: Hsla,
+    pub hover: Hsla,
+    /// The check beside the option in effect.
+    pub check: Hsla,
+    pub shortcut: Hsla,
 }
 
 /// The line along the bottom of the window: folder status on the left,

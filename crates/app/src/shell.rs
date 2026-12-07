@@ -26,10 +26,9 @@ use crate::band::Band;
 use crate::layout_state::{
     LIST_MAX, LIST_MIN, LayoutState, READER_MIN, SIDEBAR_MAX, SIDEBAR_MIN, px_f32,
 };
-use crate::message_list::options::{Density, RowOptions};
+use crate::message_list::options::RowOptions;
 use crate::message_list::selection::{ClickKind, Selection};
 use crate::message_list::{Entry, ListKey};
-use crate::theme::tokens::TitleBarTokens;
 use crate::theme::{
     ActiveTokens as _, AppTheme, AppearanceSetting, TEXT_SCALE_STEP, TextRole as _,
 };
@@ -42,7 +41,8 @@ actions!(
         TextLarger,
         TextSmaller,
         TextReset,
-        CycleAppearance
+        CycleAppearance,
+        CloseMenu
     ]
 );
 
@@ -56,6 +56,8 @@ pub struct Shell {
     pub(crate) selection: Selection,
     /// Narrow mode only: the sidebar is open over the list.
     sidebar_overlay: bool,
+    /// The view settings menu in the status bar is open.
+    pub(crate) settings_open: bool,
     pub(crate) list_state: ListState,
     pub(crate) list_key: Option<ListKey>,
     pub(crate) entries: Rc<Vec<Entry>>,
@@ -117,6 +119,7 @@ impl Shell {
             folder,
             selection: Selection::default(),
             sidebar_overlay: false,
+            settings_open: false,
             list_state: ListState::new(0, ListAlignment::Top, px(200.)),
             list_key: None,
             entries: Rc::new(Vec::new()),
@@ -195,7 +198,17 @@ impl Shell {
         }));
     }
 
-    fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
+    /// The folder list is showing, docked or over the list.
+    pub(crate) fn sidebar_open(&self, window: &Window) -> bool {
+        self.sidebar_docked(window) || self.sidebar_overlay
+    }
+
+    pub(crate) fn toggle_sidebar(
+        &mut self,
+        _: &ToggleSidebar,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_narrow(window) {
             self.sidebar_overlay = !self.sidebar_overlay;
         } else {
@@ -227,7 +240,12 @@ impl Shell {
         self.layout.rows
     }
 
-    fn toggle_density(&mut self, _: &ToggleDensity, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_density(
+        &mut self,
+        _: &ToggleDensity,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.layout.rows.density = self.layout.rows.density.toggled();
         self.schedule_save(cx);
         cx.notify();
@@ -255,9 +273,22 @@ impl Shell {
         let theme = cx.global::<AppTheme>();
         let next = theme.setting().next(theme.os());
         crate::theme::set_appearance(next, cx);
-        self.layout.appearance = next;
+        self.set_appearance_setting(next, cx);
+    }
+
+    /// Remembers an appearance the theme module has already applied.
+    pub(crate) fn set_appearance_setting(
+        &mut self,
+        value: AppearanceSetting,
+        cx: &mut Context<Self>,
+    ) {
+        self.layout.appearance = value;
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    fn close_menu(&mut self, _: &CloseMenu, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_settings(cx);
     }
 
     pub(crate) fn click_message(&mut self, id: MessageId, kind: ClickKind, cx: &mut Context<Self>) {
@@ -278,7 +309,6 @@ impl Shell {
 
     fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let docked = self.sidebar_docked(window);
-        let open = docked || self.sidebar_overlay;
         let t = cx.tokens();
         let tb = t.components.title_bar.clone();
         let ui = t.typography.ui.clone();
@@ -318,22 +348,6 @@ impl Shell {
                     .pl_2()
                     .pr_3()
                     .gap_1()
-                    .child(
-                        band_button("toggle-sidebar", &tb, radius)
-                            .child(Icon::new(if open {
-                                assets::IconName::PanelLeftClose
-                            } else {
-                                assets::IconName::PanelLeftOpen
-                            }))
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(if open { "Hide folders" } else { "Show folders" })
-                                    .action(&ToggleSidebar, Some("Shell"))
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_sidebar(&ToggleSidebar, window, cx)
-                            })),
-                    )
                     .child(
                         h_flex()
                             .gap_2()
@@ -408,8 +422,6 @@ impl Shell {
         let sb = t.components.status_bar.clone();
         let ui = t.typography.ui.clone();
         let radius = t.shape.radius_sm;
-        let theme = cx.global::<AppTheme>();
-        let (setting, os) = (theme.setting(), theme.os());
         let status = self.folder.map(|id| {
             let m = self.store.mailbox(id);
             let total = match m.total {
@@ -459,62 +471,17 @@ impl Shell {
                 bar.child(div().flex_1().min_w_0().truncate().child(status))
             })
             .child(
-                h_flex()
-                    .flex_none()
-                    .h_full()
-                    .py_0p5()
-                    .gap_1()
-                    .child(
-                        control("toggle-density")
-                            .child(
-                                Icon::new(match self.layout.rows.density {
-                                    Density::Comfortable => assets::IconName::Rows2,
-                                    Density::Compact => assets::IconName::Rows4,
-                                })
-                                .size(px(14.)),
-                            )
-                            .child(match self.layout.rows.density {
-                                Density::Comfortable => "Comfortable",
-                                Density::Compact => "Compact",
-                            })
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Switch row density")
-                                    .action(&ToggleDensity, Some("Shell"))
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_density(&ToggleDensity, window, cx)
-                            })),
-                    )
-                    .child(
-                        control("appearance")
-                            .child(
-                                Icon::new(match setting {
-                                    AppearanceSetting::System => assets::IconName::SunMoon,
-                                    AppearanceSetting::Light => assets::IconName::Sun,
-                                    AppearanceSetting::Dark => assets::IconName::Moon,
-                                })
-                                .size(px(14.)),
-                            )
-                            .child(match setting {
-                                AppearanceSetting::System => "System",
-                                AppearanceSetting::Light => "Light",
-                                AppearanceSetting::Dark => "Dark",
-                            })
-                            .tooltip(move |window, cx| {
-                                let label = match setting.next(os) {
-                                    AppearanceSetting::System => "Follow the system appearance",
-                                    AppearanceSetting::Light => "Always light",
-                                    AppearanceSetting::Dark => "Always dark",
-                                };
-                                Tooltip::new(label)
-                                    .action(&CycleAppearance, Some("Shell"))
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.cycle_appearance(&CycleAppearance, window, cx)
-                            })),
-                    ),
+                h_flex().flex_none().h_full().py_0p5().child(
+                    control("settings")
+                        .when(self.settings_open, |c| c.bg(hover))
+                        .child(Icon::new(assets::IconName::Settings2).size(px(14.)))
+                        .child("View")
+                        // No tooltip over its own open menu.
+                        .when(!self.settings_open, |c| {
+                            c.tooltip(|window, cx| Tooltip::new("View settings").build(window, cx))
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx))),
+                ),
             )
     }
 
@@ -637,6 +604,8 @@ impl Render for Shell {
             .on_action(cx.listener(Self::text_smaller))
             .on_action(cx.listener(Self::text_reset))
             .on_action(cx.listener(Self::cycle_appearance))
+            .on_action(cx.listener(Self::close_menu))
+            .relative()
             .size_full()
             .bg(bg)
             .text_color(fg)
@@ -653,6 +622,7 @@ impl Render for Shell {
                     }),
             )
             .child(self.render_status_bar(cx))
+            .children(self.render_settings_menu(window, cx))
     }
 }
 
@@ -674,22 +644,6 @@ fn find_folder(store: &MailStore, path: &[String]) -> Option<MailboxId> {
         .iter()
         .find(|m| folder_path(store, m.id) == path)
         .map(|m| m.id)
-}
-
-/// An icon button on the band, in the band's colours.
-fn band_button(id: &'static str, tb: &TitleBarTokens, radius: Pixels) -> Stateful<Div> {
-    let hover = tb.control_hover;
-    h_flex()
-        .id(id)
-        .flex_none()
-        .h(px(32.))
-        .min_w(px(32.))
-        .justify_center()
-        .rounded(radius)
-        .text_color(tb.icon)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
 /// 50013 → "50,013".

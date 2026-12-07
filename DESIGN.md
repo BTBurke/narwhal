@@ -245,15 +245,20 @@ Our own components read tokens directly from `components.*`; stock gpui-componen
 
 ### Band (signature)
 - **Surface:** `titleBar.background` (the band colour), 64px, a 1px bottom border that falls back to `border.default` only when the band is too close to the ground (contrast under 1.2).
-- **Contents, left to right:** sidebar toggle; the mark and "Mail" wordmark in a block as wide as the sidebar; the search field (a placeholder for now); the account, an initials avatar (34px circle, avatar tone with the account's hue) and the handle.
+- **Contents, left to right:** the mark and "Mail" wordmark in a block as wide as the sidebar; the search field (a placeholder for now); the account, an initials avatar (34px circle, avatar tone with the account's hue) and the handle.
 - **Search field:** 38px tall, 8px radius, band text at 10% opacity as its fill, placeholder in `titleBar.secondaryText`.
-- **Buttons:** 32px square, 8px radius, no fill at rest, band text at 12% on hover (`titleBar.controlHover`).
 - **Window controls** (Linux, client-side decorations only): band icon colour, icon colour at 14% on hover; the close button uses `titleBar.closeHover` (status critical mixed 85% over the band) with white glyph.
 
 ### Status bar
 - **Surface:** `statusBar.background` (the chrome tint), 28px, 1px top border, caption type.
 - **Left:** the folder name in `statusBar.text` at strong weight, then "N unread · N messages" in `statusBar.secondaryText` (AA-checked).
-- **Right:** the density toggle (Comfortable/Compact) and the appearance control (System/Light/Dark), each a 14px icon plus label, 4px radius, `statusBar.controlHover` on hover.
+- **Right:** one "View" button (14px sliders icon plus label, 4px radius, `statusBar.controlHover` on hover, held in that tint while its menu is open) that opens the view settings menu. Layout tweaks live there, not as separate buttons, so the bar stays quiet as settings grow.
+
+### View settings menu
+- **Placement:** opens upward from the status bar's right end, 248px wide, 8px above the bar; any click outside it or Escape closes it. It stays open while you pick, so changes are seen live.
+- **Surface:** `menu.background` (`surface.raised`), 1px `menu.border`, 12px radius, the large shadow (the one place a shadow is used: it floats over content).
+- **Groups:** a caption-size heading at strong weight in `menu.heading` ("Spacing", "Theme", "Sidebar"), a 1px rule between groups.
+- **Options:** 30px rows, 4px radius, `menu.hover` on hover; a 16px check in `menu.check` beside the option in effect; the shortcut that would switch to an option in `menu.shortcut`, right-aligned. Spacing: Comfortable / Compact. Theme: Match system / Light / Dark. Sidebar: Shown / Hidden.
 
 ### Sidebar folders
 - **Style:** nav type on the chrome surface, 18px line icons (role icons for role folders, the folder icon for user folders), unread count right-aligned in caption size in `sidebar.count`.

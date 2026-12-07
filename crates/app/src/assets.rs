@@ -15,6 +15,7 @@ gpui_kit::assets::icon_assets!(
         Moon,
         ReplyAll,
         Search,
+        Settings2,
         Sun,
         SunMoon,
         AtSign,

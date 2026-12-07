@@ -7,6 +7,7 @@ mod empty;
 mod layout_state;
 mod message_list;
 mod reader;
+mod settings_menu;
 mod shell;
 mod sidebar;
 mod theme;
@@ -20,7 +21,8 @@ use gpui_kit::*;
 
 use crate::layout_state::LayoutState;
 use crate::shell::{
-    CycleAppearance, Shell, TextLarger, TextReset, TextSmaller, ToggleDensity, ToggleSidebar,
+    CloseMenu, CycleAppearance, Shell, TextLarger, TextReset, TextSmaller, ToggleDensity,
+    ToggleSidebar,
 };
 
 actions!(app, [Quit]);
@@ -70,6 +72,7 @@ fn main() {
                 .expect("bundled fonts load");
             theme::init(layout.appearance, layout.text_scale, cx);
             cx.bind_keys([
+                KeyBinding::new("escape", CloseMenu, Some("Shell")),
                 KeyBinding::new(secondary!("="), TextLarger, Some("Shell")),
                 KeyBinding::new(secondary!("+"), TextLarger, Some("Shell")),
                 KeyBinding::new(secondary!("-"), TextSmaller, Some("Shell")),

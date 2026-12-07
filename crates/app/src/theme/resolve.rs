@@ -300,6 +300,15 @@ fn derive_components(c: &Colors, p: &Palette) -> Components {
             border: c.border.default,
             control_hover: c.state.chrome_hover,
         },
+        menu: MenuTokens {
+            background: c.surface.raised,
+            border: c.border.default,
+            text: c.text.primary,
+            heading: ensure(c.text.secondary, &[c.surface.raised], 4.5),
+            hover: c.state.hover,
+            check: ensure(c.text.link, &[c.surface.raised], 3.0),
+            shortcut: ensure(c.text.secondary, &[c.surface.raised], 4.5),
+        },
     }
 }
 
@@ -628,7 +637,7 @@ pub fn check(t: &Tokens) -> Vec<String> {
     let selected_row = over(ml.selected, ml.background);
     let hover_row = over(ml.hover, ml.background);
     let selected_folder = over(sb.selected, sb.background);
-    let pairs: [(&str, Hsla, Hsla, f32); 23] = [
+    let pairs: [(&str, Hsla, Hsla, f32); 25] = [
         ("titleBar.text", tb.text, tb.background, 4.5),
         (
             "titleBar.secondaryText",
@@ -680,6 +689,8 @@ pub fn check(t: &Tokens) -> Vec<String> {
         ("reader.body", rd.body, rd.background, 4.5),
         ("reader.meta", rd.meta, rd.background, 4.5),
         ("reader.identity", rd.identity, rd.background, 4.5),
+        ("menu.heading", c.menu.heading, c.menu.background, 4.5),
+        ("menu.shortcut", c.menu.shortcut, c.menu.background, 4.5),
         (
             "statusBar.secondaryText",
             t.components.status_bar.secondary_text,
