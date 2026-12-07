@@ -172,7 +172,7 @@
       "night-band": {
         "role": "primary",
         "displayName": "Night Sky Band",
-        "canonical": "#04183a",
+        "canonical": "#173f7a",
         "tonalRamp": [
           "#13213a",
           "#193667",
@@ -232,7 +232,7 @@
       "night-ground": {
         "role": "neutral",
         "displayName": "Night Ground",
-        "canonical": "#0b1d35",
+        "canonical": "#0c1628",
         "tonalRamp": [
           "#182435",
           "#223c5d",
@@ -262,7 +262,7 @@
       "night-chrome": {
         "role": "neutral",
         "displayName": "Night Slate Chrome",
-        "canonical": "#0a1a31",
+        "canonical": "#16283f",
         "tonalRamp": [
           "#182435",
           "#223a5d",
@@ -292,7 +292,7 @@
       "night-band-ink": {
         "role": "neutral",
         "displayName": "Night Band Ink",
-        "canonical": "#f1f5fb",
+        "canonical": "#f3f7fd",
         "tonalRamp": [
           "#1a2433",
           "#273b59",
@@ -322,7 +322,7 @@
       "night-border": {
         "role": "neutral",
         "displayName": "Night Border",
-        "canonical": "#1d3658",
+        "canonical": "#22344f",
         "tonalRamp": [
           "#1b2531",
           "#293c56",
@@ -337,7 +337,7 @@
       "night-hairline": {
         "role": "neutral",
         "displayName": "Night Hairline",
-        "canonical": "#152c4b",
+        "canonical": "#172539",
         "tonalRamp": [
           "#1a2433",
           "#273c59",
@@ -352,7 +352,7 @@
       "night-selected-row": {
         "role": "neutral",
         "displayName": "Night Selected Row",
-        "canonical": "#19406f",
+        "canonical": "#1a3459",
         "tonalRamp": [
           "#182534",
           "#243d5c",
@@ -367,7 +367,7 @@
       "night-folder-pill": {
         "role": "neutral",
         "displayName": "Night Folder Pill",
-        "canonical": "#22548f",
+        "canonical": "#2b5ea6",
         "tonalRamp": [
           "#192534",
           "#243d5b",

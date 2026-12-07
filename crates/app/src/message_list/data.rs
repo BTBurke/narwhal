@@ -84,6 +84,23 @@ impl RowData {
 
 /// The header for the day `at` falls on: "Today", "Yesterday", the weekday
 /// within the last week, "1 December" this year, "1 December 2024" before.
+/// The full date shown beside a relative day label ("Today" → "Monday 7
+/// December"); none when the label already is the date.
+pub fn day_detail(now: &ZonedDateTime, at: &ZonedDateTime) -> Option<String> {
+    let days_ago = at.date().duration_until(now.date()).as_secs() / 86_400;
+    (0..7)
+        .contains(&days_ago)
+        .then(|| at.strftime("%A %-d %B").to_string())
+        .map(|full| {
+            // "Wednesday" → just "2 December": the weekday is the label.
+            if days_ago >= 2 {
+                at.strftime("%-d %B").to_string()
+            } else {
+                full
+            }
+        })
+}
+
 pub fn day_label(now: &ZonedDateTime, at: &ZonedDateTime) -> String {
     let (today, day) = (now.date(), at.date());
     let days_ago = day.duration_until(today).as_secs() / 86_400;

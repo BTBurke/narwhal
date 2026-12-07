@@ -224,6 +224,9 @@ fn derive_components(c: &Colors, p: &Palette) -> Components {
     );
 
     let app = c.surface.app;
+    // Day headers sit on a strip halfway between the list and the chrome,
+    // so groups read as sections without heavier type.
+    let day_strip = mix(app, chrome, 0.55);
     Components {
         title_bar: TitleBarTokens {
             background: band,
@@ -259,6 +262,9 @@ fn derive_components(c: &Colors, p: &Palette) -> Components {
             selected: c.state.selected,
             selected_edge: c.state.selected_edge,
             day_label: c.text.primary,
+            day_detail: ensure(c.text.secondary, &[day_strip], 4.5),
+            day_background: day_strip,
+            day_border: c.border.subtle,
             read_dot: c.border.default,
             sender: c.text.primary,
             subject: c.text.primary,
@@ -622,7 +628,7 @@ pub fn check(t: &Tokens) -> Vec<String> {
     let selected_row = over(ml.selected, ml.background);
     let hover_row = over(ml.hover, ml.background);
     let selected_folder = over(sb.selected, sb.background);
-    let pairs: [(&str, Hsla, Hsla, f32); 22] = [
+    let pairs: [(&str, Hsla, Hsla, f32); 23] = [
         ("titleBar.text", tb.text, tb.background, 4.5),
         (
             "titleBar.secondaryText",
@@ -654,7 +660,13 @@ pub fn check(t: &Tokens) -> Vec<String> {
         ),
         ("messageList.snippet (hover)", ml.snippet, hover_row, 4.5),
         ("messageList.date", ml.date, ml.background, 4.5),
-        ("messageList.dayLabel", ml.day_label, ml.background, 4.5),
+        ("messageList.dayLabel", ml.day_label, ml.day_background, 4.5),
+        (
+            "messageList.dayDetail",
+            ml.day_detail,
+            ml.day_background,
+            4.5,
+        ),
         ("messageList.identity", ml.identity, ml.background, 3.0),
         ("messageList.unreadDot", ml.unread_dot, ml.background, 3.0),
         ("messageList.flag", ml.flag, ml.background, 3.0),

@@ -2,12 +2,12 @@
   "name": "Atmosphere Dark",
   "appearance": "dark",
   "palette": {
-    "ground": "#0b1d35",
+    "ground": "#0c1628",
     "ink": "#e4ecf7",
-    "chrome": "#0a1a31",
+    "chrome": "#16283f",
     "chromeInk": "#dce7f6",
-    "band": "#04183a",
-    "bandInk": "#f1f5fb",
+    "band": "#173f7a",
+    "bandInk": "#f3f7fd",
     "accent": "#5b9cf0",
     "signal": "#ff7a6b",
     "identity": "#8cbaf0"
@@ -15,10 +15,10 @@
   "typography": { "readingSize": 16 },
   "colors": {
     "text": { "secondary": "#9db4d3" },
-    "border": { "default": "#1d3658", "subtle": "#152c4b" },
+    "border": { "default": "#22344f", "subtle": "#172539" },
     "state": {
-      "selected": "#19406f",
-      "chromeSelected": "#22548f"
+      "selected": "#1a3459",
+      "chromeSelected": "#2b5ea6"
     }
   }
 }

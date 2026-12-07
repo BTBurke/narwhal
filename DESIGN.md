@@ -13,20 +13,20 @@ colors:
   secondary-text: "#4a6a9a"
   hairline: "#e3eaf4"
   selected-row: "#dcebfb"
-  night-band: "#04183a"
-  night-band-ink: "#f1f5fb"
-  night-chrome: "#0a1a31"
+  night-band: "#173f7a"
+  night-band-ink: "#f3f7fd"
+  night-chrome: "#16283f"
   night-chrome-ink: "#dce7f6"
-  night-ground: "#0b1d35"
+  night-ground: "#0c1628"
   night-ink: "#e4ecf7"
   steel-blue: "#5b9cf0"
   night-coral: "#ff7a6b"
   night-identity: "#8cbaf0"
   night-secondary-text: "#9db4d3"
-  night-border: "#1d3658"
-  night-hairline: "#152c4b"
-  night-selected-row: "#19406f"
-  night-folder-pill: "#22548f"
+  night-border: "#22344f"
+  night-hairline: "#172539"
+  night-selected-row: "#1a3459"
+  night-folder-pill: "#2b5ea6"
 typography:
   brand:
     fontFamily: "Inter"
@@ -151,7 +151,7 @@ The account's sky sits over the mail. One committed deep-sky band runs the full 
 
 The system is dense and quiet. It is a working tool open all day, so hierarchy comes from weight and position, not from size jumps, colour blocks or ornament. One sans (Inter) does everything. Surfaces are flat; depth is tonal (band, chrome, ground) and every division is a 1px line.
 
-The system is also data. Every visual value is a token in a theme file that a user or an agent can edit, and the files are designed to become ATproto records synced through the user's PDS. A theme can be eight palette colours and a name, or it can restyle each part of each component; whatever it leaves out is derived, and derived text is pushed to WCAG AA. Dark mode is a second theme with the same structure, not an inversion: night-sky band, night-slate sidebar, dark blue-grey ground, steel-blue selection, the same coral.
+The system is also data. Every visual value is a token in a theme file that a user or an agent can edit, and the files are designed to become ATproto records synced through the user's PDS. A theme can be eight palette colours and a name, or it can restyle each part of each component; whatever it leaves out is derived, and derived text is pushed to WCAG AA. Dark mode is a second theme with the same structure, not an inversion. Its regions separate by lightness and saturation, not by borders: a mid-blue band, a lifted slate sidebar and status bar, and the darkest ground for the list and reader, with steel-blue selection and the same coral.
 
 **Key Characteristics:**
 - One full-width band in the account's colour; the only saturated block in the window.
@@ -186,7 +186,7 @@ A blue world: navy band, sky-tinted chrome, cloud-white ground, one coral accent
 ### Named Rules
 **The One Warm Colour Rule.** Coral marks unread and nothing else. Flags take `caution`, errors take `critical`; neither borrows the signal colour.
 
-**The Sky Belongs to the Band Rule.** The band is the only full-strength fill in the window. Sidebar, status bar, list and reader stay pale (or, in dark, low-contrast slate) so the band reads as the account's sky, not as one of several coloured panels.
+**The Sky Belongs to the Band Rule.** The band is the only full-strength fill in the window. Sidebar, status bar, list and reader stay pale (in dark: slate chrome over a darker ground, each a visible step apart) so the band reads as the account's sky, not as one of several coloured panels.
 
 ## Typography
 
@@ -220,7 +220,7 @@ Three panes between the band and the status bar, separated by 1px borders and re
 Rows are uniform per density:
 - **Compact** (one line: sender column 156px, subject and snippet, indicators, time): 8px vertical, 12px horizontal padding, no avatar; 37px tall.
 - **Comfortable** (avatar 32px beside sender, subject and snippet lines): 10px / 14px padding, 12px avatar gap; 81px tall with all three lines.
-Both keep a 14px leading gutter for the unread dot, so text starts at the same x whether a row is read or not. Day labels sit above their rows, bottom-aligned.
+Both keep a 14px leading gutter for the unread dot, so text starts at the same x whether a row is read or not. Each day opens with a header strip (`messageList.dayBackground`, by default the list ground mixed 55% toward the chrome) with a hairline under it (`dayBorder`): the label ("Today") at the label role's strong weight in `dayLabel`, and for relative labels the full date beside it ("Monday 7 December") in `dayDetail`. The strip, not heavier type, is what marks a new day.
 
 Band: 64px tall. Status bar: 28px, 12px side padding. Sidebar items: one height (32px) and one spacing (1px) for every folder, no group rules or extra gaps, 8px side inset, 18px indent per depth; an 18px disclosure gutter sits left of every icon so icons align per level whether or not a folder has children. Reader: 32px side and 24px top padding; 24px between header, body and attachments.
 
@@ -258,7 +258,7 @@ Our own components read tokens directly from `components.*`; stock gpui-componen
 ### Sidebar folders
 - **Style:** nav type on the chrome surface, 18px line icons (role icons for role folders, the folder icon for user folders), unread count right-aligned in caption size in `sidebar.count`.
 - **Hover:** `chromeInk` at 8% (light, set in the theme) or 7% (derived).
-- **Selected:** a filled 8px pill; light uses the band navy with white text, dark uses `#22548f`. Its text colour (`sidebar.selectedText`) is derived for AA on whatever the pill is set to.
+- **Selected:** a filled 8px pill; light uses the band navy with white text, dark uses `#2b5ea6`. Its text colour (`sidebar.selectedText`) is derived for AA on whatever the pill is set to.
 - **Nesting:** any folder with subfolders, at any depth, shows a 14px chevron in its disclosure gutter and collapses. Parents are not set heavier and there are no group headers or rules.
 
 ### Message rows

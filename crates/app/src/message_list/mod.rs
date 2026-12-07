@@ -25,6 +25,7 @@ use std::rc::Rc;
 
 use fixtures::{MailStore, MailboxId, MessageId};
 use gpui_kit::assets::IconName;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::tz::TimeZone;
 
@@ -38,7 +39,8 @@ use style::RowStyle;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
-    Day(SharedString),
+    /// A day's label and, for relative labels, its full date.
+    Day(SharedString, Option<SharedString>),
     Message(MessageId),
 }
 
@@ -53,7 +55,10 @@ pub fn entries(store: &MailStore, folder: MailboxId, tz: &TimeZone) -> Vec<Entry
         let day = at.date();
         if current != Some(day) {
             current = Some(day);
-            out.push(Entry::Day(data::day_label(&now, &at).into()));
+            out.push(Entry::Day(
+                data::day_label(&now, &at).into(),
+                data::day_detail(&now, &at).map(Into::into),
+            ));
         }
         out.push(Entry::Message(id));
     }
@@ -99,7 +104,7 @@ impl Shell {
         let t = cx.tokens();
         let label = t.typography.ui.label;
         let ml = t.components.message_list.clone();
-        let header_height = label.line_height + style.metrics.padding_y * 2. + px(4.);
+        let header_height = label.line_height + px(16.);
 
         let key = ListKey {
             folder,
@@ -125,16 +130,31 @@ impl Shell {
             self.list_state.clone(),
             cx.processor(move |this: &mut Self, ix: usize, _, cx| {
                 timing::row(|| match &this.entries[ix] {
-                    Entry::Day(text) => div()
+                    Entry::Day(text, detail) => div()
                         .w_full()
                         .h(header_height)
                         .px(style.metrics.padding_x)
-                        .pb(px(4.))
                         .flex()
-                        .items_end()
+                        .items_center()
+                        .gap_2()
+                        .bg(ml.day_background)
+                        .border_b(px(1.))
+                        .border_color(ml.day_border)
                         .text_role(&label)
-                        .text_color(ml.day_label)
-                        .child(text.clone())
+                        .child(
+                            div()
+                                .text_color(ml.day_label)
+                                .font_weight(label.strong())
+                                .child(text.clone()),
+                        )
+                        .when_some(detail.clone(), |d, detail| {
+                            d.child(
+                                div()
+                                    .text_color(ml.day_detail)
+                                    .font_weight(label.weight)
+                                    .child(detail),
+                            )
+                        })
                         .into_any_element(),
                     &Entry::Message(id) => MessageRow::new(
                         RowData::new(&this.store, id, &tz),
@@ -190,7 +210,7 @@ mod tests {
         let store = fixtures::generate(&fixtures::GenerateOptions::default());
         let inbox = store.mailbox_by_role(fixtures::MailboxRole::Inbox).id;
         let list = entries(&store, inbox, &TimeZone::UTC);
-        assert!(matches!(list.first(), Some(Entry::Day(_))));
+        assert!(matches!(list.first(), Some(Entry::Day(..))));
         let messages = list
             .iter()
             .filter(|e| matches!(e, Entry::Message(_)))
@@ -199,7 +219,7 @@ mod tests {
         assert!(
             !list
                 .windows(2)
-                .any(|w| matches!(w, [Entry::Day(_), Entry::Day(_)]))
+                .any(|w| matches!(w, [Entry::Day(..), Entry::Day(..)]))
         );
     }
 }

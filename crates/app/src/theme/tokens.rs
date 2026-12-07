@@ -226,8 +226,12 @@ pub struct MessageListTokens {
     pub hover: Hsla,
     pub selected: Hsla,
     pub selected_edge: Hsla,
-    /// "Today", "Yesterday" group labels.
+    /// "Today", "Yesterday" group headers: label, the full date beside
+    /// it, and the strip they sit on.
     pub day_label: Hsla,
+    pub day_detail: Hsla,
+    pub day_background: Hsla,
+    pub day_border: Hsla,
     pub sender: Hsla,
     pub subject: Hsla,
     pub snippet: Hsla,
