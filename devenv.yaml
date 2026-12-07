@@ -1,0 +1,11 @@
+# New-project scaffold. Copied by `nix flake init -t git+https://knot.rtw.run/rtw.run/devkit`.
+# devkit brings the tools (pinned in its flake.lock); `devenv update devkit`
+# moves them.
+inputs:
+  nixpkgs:
+    url: github:cachix/devenv-nixpkgs/rolling
+  devkit:
+    url: git+https://knot.rtw.run/rtw.run/devkit
+imports:
+  - devkit
+reload: false

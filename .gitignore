@@ -1,0 +1,11 @@
+# Devenv
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+result*
+
+# direnv
+.direnv/
+
+# Node
+node_modules/
