@@ -1,4 +1,4 @@
-{ pkgs, lib, ... }:
+{ pkgs, lib, config, ... }:
 
 # devkit (imported in devenv.yaml) already provides bug, secrets,
 # local-code-review, and jujutsu, so don't repeat those here.
@@ -50,7 +50,14 @@ in
     mesa
   ] ++ a11yTools);
 
-  env = lib.optionalAttrs pkgs.stdenv.isLinux {
+  # Dev ports come from the workspace's slot, so a second jj workspace
+  # (devkit `workspace add`) runs its own server without colliding.
+  devkit.workspace.slots.enable = true;
+
+  env = {
+    # The sign-in server (crates/server, `just server`).
+    MAIL_SERVER_PORT = toString (config.devkit.workspace.port 8787);
+  } // lib.optionalAttrs pkgs.stdenv.isLinux {
     LD_LIBRARY_PATH = lib.makeLibraryPath linuxRuntimeLibs;
     # Lets scripts/a11y-tree.py load Atspi through GObject introspection.
     GI_TYPELIB_PATH = lib.makeSearchPath "lib/girepository-1.0" [

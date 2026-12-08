@@ -1,0 +1,144 @@
+//! The server's state: one SQLite database and one secret, both in the data
+//! directory.
+//!
+//! The secret is 32 random bytes made on first start. Keys are derived from
+//! it (the OAuth client's signing key, the key that encrypts refresh tokens),
+//! so losing it ends every session and changing it changes the client's
+//! public key. Back it up with the database.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context as _, bail};
+use rusqlite::Connection;
+
+/// Schema changes, applied in order. Each runs once; `user_version` records
+/// how many have.
+const MIGRATIONS: &[&str] = &[
+    // 1: nothing yet; later issues add sessions, grants and devices.
+    "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;",
+];
+
+#[derive(Clone)]
+pub struct Store {
+    db: Arc<Mutex<Connection>>,
+    secret: Arc<[u8; 32]>,
+}
+
+impl Store {
+    pub fn open(dir: &Path) -> anyhow::Result<Store> {
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        let secret = load_or_make_secret(&dir.join("secret"))?;
+        let mut db = Connection::open(dir.join("server.sqlite3")).context("open database")?;
+        migrate(&mut db)?;
+        Ok(Store {
+            db: Arc::new(Mutex::new(db)),
+            secret: Arc::new(secret),
+        })
+    }
+
+    /// An in-memory store with a fixed secret, for tests.
+    pub fn in_memory(secret: [u8; 32]) -> anyhow::Result<Store> {
+        let mut db = Connection::open_in_memory()?;
+        migrate(&mut db)?;
+        Ok(Store {
+            db: Arc::new(Mutex::new(db)),
+            secret: Arc::new(secret),
+        })
+    }
+
+    pub fn secret(&self) -> &[u8; 32] {
+        &self.secret
+    }
+
+    /// Run `f` on the database off the async runtime's threads.
+    pub async fn with_db<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> anyhow::Result<T> + Send + 'static,
+    ) -> anyhow::Result<T> {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut db = db
+                .lock()
+                .map_err(|_| anyhow::anyhow!("database lock poisoned"))?;
+            f(&mut db)
+        })
+        .await?
+    }
+}
+
+fn migrate(db: &mut Connection) -> anyhow::Result<()> {
+    db.pragma_update(None, "journal_mode", "wal")?;
+    db.pragma_update(None, "foreign_keys", "on")?;
+    let applied: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let applied = usize::try_from(applied)?;
+    if applied > MIGRATIONS.len() {
+        bail!(
+            "the database is from a newer server ({applied} migrations, this one knows {})",
+            MIGRATIONS.len()
+        );
+    }
+    for (index, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
+        let tx = db.transaction()?;
+        tx.execute_batch(sql)
+            .with_context(|| format!("migration {}", index + 1))?;
+        tx.pragma_update(None, "user_version", (index + 1) as i64)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn load_or_make_secret(path: &Path) -> anyhow::Result<[u8; 32]> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let bytes = hex::decode(text.trim()).context("the secret file is not hex")?;
+            bytes
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("the secret must be 32 bytes"))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let mut secret = [0u8; 32];
+            getrandom::fill(&mut secret).map_err(|e| anyhow::anyhow!("random: {e}"))?;
+            write_private(path, &hex::encode(secret))?;
+            tracing::info!(path = %path.display(), "made a new server secret");
+            Ok(secret)
+        }
+        Err(err) => Err(err).with_context(|| format!("read {}", path.display())),
+    }
+}
+
+/// Write a file only its owner can read.
+fn write_private(path: &Path, contents: &str) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("create {}", path.display()))?;
+    file.write_all(contents.as_bytes())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrations_run_once_and_secret_persists() {
+        let dir = std::env::temp_dir().join(format!("mail-server-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = Store::open(&dir).unwrap();
+        let again = Store::open(&dir).unwrap();
+        assert_eq!(first.secret(), again.secret());
+        let version: i64 = again
+            .db
+            .lock()
+            .unwrap()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version as usize, MIGRATIONS.len());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

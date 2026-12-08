@@ -227,13 +227,48 @@ The remote image proxy (2ec5d29) would pass image content and tracking URLs thro
 "mail stays on the device". If it happens, it is a separate opt-in service the sign-in server
 doesn't depend on.
 
+## Crates
+
+atproto-crates (ngerakines, MIT, crates.io), the same family the comail model uses for spaces:
+
+- `atproto-oauth`: the confidential-client workflow (`oauth_init` / `oauth_complete` /
+  `oauth_refresh`, `private_key_jwt`, PAR, PKCE, DPoP, issuer and subject binding), and DPoP proof
+  validation for our own authorization server.
+- `atproto-identity`: handle and DID resolution, keys.
+- `atproto-space` / `atproto-space-client`: delegation tokens, space credentials, HTTP message
+  signatures, STAR and LtHash.
+
+Not chosen: group-host's `atproto*` crates (a separate registry) and `umbrae-core` (MPL-2.0, little
+use).
+
+## Development
+
+`just server` runs `crates/server` on `127.0.0.1:$MAIL_SERVER_PORT` (8787 in the main checkout; devkit
+gives each jj workspace its own port). Data lives in `.server-data/` (gitignored): `server.sqlite3`
+and `secret`, 32 random bytes made on first start from which the server's keys are derived.
+
+| Variable | Meaning |
+|---|---|
+| `MAIL_SERVER_PUBLIC_URL` | `https://` origin the server is reached at; names the OAuth client. Unset: OAuth routes off. |
+| `MAIL_SERVER_BIND` | listen address, overriding the port |
+| `MAIL_SERVER_DATA_DIR` | data directory (default `.server-data`) |
+| `MAIL_SERVER_LOG` | log filter (default `info`) |
+
+Requests are logged as method, path, status and time: never query strings or headers, which carry
+codes and tokens.
+
+For OAuth the server needs a public HTTPS hostname that stays the same between runs: it is part of the
+client id (`{public_url}/oauth-client-metadata.json`), which the PDS fetches, and a new hostname is a
+new client. `just tunnel NAME` runs a `cloudflared` named tunnel to the dev port (create it once with
+`cloudflared tunnel create NAME` and route a DNS name to it).
+
 ## Open questions
 
-- **Crates:** the group host's `atproto`, `atproto-client` and `atproto-server` (MIT/Apache) would
-  give us the OAuth server and DPoP checks. They come from a separate registry (`knotless.dev`), not
-  crates.io: check how stable and maintained they are before depending on them.
-- **App side:** can the desktop app use `atproto-client` for OAuth against our server and the spaces
-  read flow?
+- **Tunnel tool:** a stable public hostname is needed for the OAuth client id and webhooks. `just
+  tunnel` assumes a `cloudflared` named tunnel; Tailscale Funnel or an ngrok static domain also work.
+  Not chosen yet.
+- **App side:** `atproto-oauth` is written for confidential clients; the app is a public loopback
+  client of our server, so it uses that crate's `pkce`/`dpop`/`jwt` pieces with its own small flow.
 - **Space policy:** does the mail space check which app reads it (client attestation)? If so, our
   server, holding the client key, signs a one-time attestation for the app alongside the delegation
   token.

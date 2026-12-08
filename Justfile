@@ -21,6 +21,15 @@ dev *ARGS:
 comail HANDLE PASSWORD_FILE *ARGS:
     {{in_shell}} env MAIL_COMAIL_PASSWORD_FILE={{PASSWORD_FILE}} cargo run -p email-client -- --comail {{HANDLE}} {{ARGS}}
 
+# Run the sign-in server on this workspace's dev port (MAIL_SERVER_PORT)
+server *ARGS:
+    {{in_shell}} cargo run -p mail-server -- {{ARGS}}
+
+# Expose the server at its public hostname through a cloudflared named tunnel
+# (set up once; see docs/signing-in.md "Development")
+tunnel NAME:
+    {{in_shell}} sh -c 'command -v cloudflared >/dev/null || { echo "cloudflared is not installed: the tunnel tool is not chosen yet (docs/signing-in.md)"; exit 1; }; exec cloudflared tunnel run --url "http://127.0.0.1:$MAIL_SERVER_PORT" "{{NAME}}"'
+
 # Build and run an optimised build (MAIL_LIST_TIMING=1 logs scroll timing)
 release *ARGS:
     {{in_shell}} cargo run --release -p email-client -- {{ARGS}}
