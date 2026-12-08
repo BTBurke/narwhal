@@ -411,3 +411,65 @@ async fn authorize_needs_a_live_request_with_a_handle() {
     assert_eq!(no_hint.status, StatusCode::BAD_REQUEST);
     assert!(no_hint.body.as_str().unwrap().contains("login_hint"));
 }
+
+async fn delegation(state: &AppState, key: &KeyData, access: &str, space: &str) -> Reply {
+    let path = "/xrpc/com.atproto.space.getDelegationToken";
+    let request = Request::get(format!("{path}?{}", form(&[("space", space)])))
+        .header("Authorization", format!("DPoP {access}"))
+        .header("DPoP", proof(state, key, "GET", path, Some(access)))
+        .body(Body::empty())
+        .unwrap();
+    send(state, request).await
+}
+
+#[tokio::test]
+async fn delegation_tokens_only_for_the_users_own_mailbox() {
+    let state = state();
+    let key = generate_key(KeyType::P256Private).unwrap();
+    let (verifier, challenge) = pkce();
+    let code = code_for(&state, &key, &challenge).await;
+    let tokens = redeem(&state, &key, &code, &verifier).await;
+    let access = tokens.body["access_token"].as_str().unwrap();
+
+    // Signed out: refused before anything else.
+    let path = "/xrpc/com.atproto.space.getDelegationToken";
+    let anonymous = send(
+        &state,
+        Request::get(format!("{path}?space=x"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    // Someone else's space, or another of the user's: refused here.
+    let other = delegation(
+        &state,
+        &key,
+        access,
+        "at:space/did:plc:other/email.atmos.mailbox/primary",
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::BAD_REQUEST);
+    assert_eq!(other.body["error"], "InvalidRequest");
+    let calendar = delegation(
+        &state,
+        &key,
+        access,
+        &format!("at:space/{DID}/email.atmos.calendar/primary"),
+    )
+    .await;
+    assert_eq!(calendar.status, StatusCode::BAD_REQUEST);
+
+    // The user's mailbox goes to their PDS (here a fake session that can't
+    // be used, so the upstream call fails and says so without detail).
+    let own = delegation(
+        &state,
+        &key,
+        access,
+        &format!("at:space/{DID}/email.atmos.mailbox/primary"),
+    )
+    .await;
+    assert_eq!(own.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(own.body["error"], "UpstreamFailure");
+}

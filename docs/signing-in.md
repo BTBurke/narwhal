@@ -302,9 +302,10 @@ only secret): never enable them on a deployed server.
   Not chosen yet.
 - **App side:** `atproto-oauth` is written for confidential clients; the app is a public loopback
   client of our server, so it uses that crate's `pkce`/`dpop`/`jwt` pieces with its own small flow.
-- **Space policy:** does the mail space check which app reads it (client attestation)? If so, our
-  server, holding the client key, signs a one-time attestation for the app alongside the delegation
-  token.
+- **Space policy:** answered for comail's mailbox: its policy (`com.atproto.memberspace.policy`, all
+  flags false) restricts no apps, so no client attestation is needed. pds.rip issues the delegation
+  token as the proposal says (ES256K JWT, `typ` `atproto-space-delegation+jwt`, `aud`
+  `{authority}#atproto_pds`, 60 s).
 - **The Stalwart bridge:** the planned endpoint that turns an atproto session into a Stalwart app
   password fits here as one more method on our server.
 - **Spaces are in beta.** The proposal's method names and fields above were read from its text on

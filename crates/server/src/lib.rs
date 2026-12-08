@@ -76,7 +76,11 @@ pub fn router(state: AppState) -> Router {
         .route("/oauth/token", post(token))
         .route("/oauth/revoke", post(revoke))
         // Resource routes for the app.
-        .route("/xrpc/com.atproto.server.getSession", get(get_session));
+        .route("/xrpc/com.atproto.server.getSession", get(get_session))
+        .route(
+            "/xrpc/com.atproto.space.getDelegationToken",
+            get(get_delegation_token),
+        );
     if state.config.dev {
         router = router
             .route("/dev/login", get(dev_login))
@@ -301,6 +305,76 @@ async fn get_session(
         .await
         .map_err(IntoResponse::into_response)?;
     Ok(axum::Json(serde_json::json!({ "did": grant.did })).into_response())
+}
+
+#[derive(Deserialize)]
+struct DelegationQuery {
+    space: String,
+}
+
+/// A delegation token for the signed-in user's mailbox, from their PDS with
+/// this device's session. The app exchanges it with the space host for its
+/// own space credential (`authorizeSpaceSync`) and reads the mailbox
+/// directly; neither its key nor the mail comes through here.
+async fn get_delegation_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<DelegationQuery>,
+) -> Result<Response, Response> {
+    let authz = authz(&state).map_err(IntoResponse::into_response)?;
+    let grant = authz
+        .authenticate(
+            &headers,
+            "GET",
+            "/xrpc/com.atproto.space.getDelegationToken",
+        )
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let mailbox = format!("at:space/{}/email.atmos.mailbox/primary", grant.did);
+    if query.space != mailbox {
+        return Err(xrpc_error(
+            StatusCode::BAD_REQUEST,
+            "InvalidRequest",
+            "only the signed-in account's mailbox space",
+        ));
+    }
+    let upstream = upstream(&state).map_err(IntoResponse::into_response)?;
+    let reply = upstream
+        .xrpc_get(
+            &grant.session_id,
+            "com.atproto.space.getDelegationToken",
+            &[("space", &mailbox)],
+        )
+        .await
+        .map_err(|e| {
+            tracing::warn!(error = %format!("{e:#}"), "delegation token");
+            xrpc_error(
+                StatusCode::BAD_GATEWAY,
+                "UpstreamFailure",
+                "the PDS didn't issue a delegation token",
+            )
+        })?;
+    let Some(token) = reply["token"].as_str() else {
+        return Err(xrpc_error(
+            StatusCode::BAD_GATEWAY,
+            "UpstreamFailure",
+            "the PDS answered without a token",
+        ));
+    };
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(serde_json::json!({ "token": token })),
+    )
+        .into_response())
+}
+
+/// An XRPC error body (`{"error", "message"}`).
+fn xrpc_error(status: StatusCode, error: &str, message: &str) -> Response {
+    (
+        status,
+        axum::Json(serde_json::json!({ "error": error, "message": message })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
