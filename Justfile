@@ -47,3 +47,20 @@ clean:
 # Run with themes read from crates/app/themes, re-applied when a file changes
 theme-dev *ARGS:
     MAIL_THEME_DIR={{justfile_directory()}}/crates/app/themes {{in_shell}} cargo run -p email-client -- {{ARGS}}
+
+# Print what a running app exposes to screen readers (AT-SPI); --pid PID to pick one
+a11y-dump *ARGS:
+    {{in_shell}} python3 scripts/a11y-tree.py dump {{ARGS}}
+
+# Pre-release gate: launch a release build, check roles/names per surface
+a11y-check:
+    {{in_shell}} cargo build --release -p email-client
+    {{in_shell}} python3 scripts/a11y-tree.py gate target/release/email-client
+
+# Screen-reader pass by ear: Orca (Insert+Space for its settings), quit with Insert+Q
+orca:
+    {{in_shell}} orca --replace
+
+# Browse the accessible tree in a GUI
+accerciser:
+    {{in_shell}} accerciser
