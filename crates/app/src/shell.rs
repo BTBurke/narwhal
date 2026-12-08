@@ -383,22 +383,14 @@ impl Shell {
                     .pr_3()
                     .gap_1()
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .pl_1()
-                            .child(
-                                Icon::empty()
-                                    .path(crate::assets::MAIL_MARK)
-                                    .size(px(24.))
-                                    .text_color(tb.icon),
-                            )
-                            .child(
-                                div()
-                                    .text_size(ui.heading.size * 1.6)
-                                    .line_height(ui.heading.line_height * 1.4)
-                                    .font_weight(ui.heading.strong())
-                                    .child("Mail"),
-                            ),
+                        h_flex().pl_1().child({
+                            let (w, h) = crate::assets::BRAND_MARK_SIZE;
+                            Icon::empty()
+                                .path(crate::assets::BRAND_MARK)
+                                .w(px(w))
+                                .h(px(h))
+                                .text_color(tb.icon)
+                        }),
                     ),
             )
             .child(

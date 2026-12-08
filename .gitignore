@@ -12,3 +12,6 @@ node_modules/
 
 # Rust
 /target/
+
+# Impeccable brand working files (comps, traces, previews)
+/.impeccable/brand/

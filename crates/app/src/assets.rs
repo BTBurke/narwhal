@@ -42,16 +42,20 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
-/// The brand mark, drawn for the app (Lucide's plane is outline only).
-pub const MAIL_MARK: &str = "icons/mail-mark.svg";
+/// The Narwhal brand mark, a one-colour silhouette tinted by the band.
+/// It is wider than tall: draw it at [`BRAND_MARK_SIZE`], not in a square.
+pub const BRAND_MARK: &str = "icons/narwhal-mark.svg";
+
+/// The mark's drawn size in the band, matching its 35x24 viewBox.
+pub const BRAND_MARK_SIZE: (f32, f32) = (35., 24.);
 
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == MAIL_MARK {
+        if path == BRAND_MARK {
             return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/mail-mark.svg"
+                "../assets/icons/narwhal-mark.svg"
             ))));
         }
         if let Some(bytes) = ShellIcons.load(path)? {
@@ -63,8 +67,8 @@ impl AssetSource for AppAssets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(ShellIcons.list(path)?);
-        if MAIL_MARK.starts_with(path) {
-            paths.push(MAIL_MARK.into());
+        if BRAND_MARK.starts_with(path) {
+            paths.push(BRAND_MARK.into());
         }
         paths.sort();
         paths.dedup();

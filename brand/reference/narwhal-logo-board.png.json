@@ -1,0 +1,10 @@
+{
+  "prompt": "Reproduce the attached \"Narwhal\" logo board exactly: same narwhal mascot, same side-profile pose facing right, same proportions, outlines, colours, speckles on the back, spiral ivory tusk, eye, smile, flippers and tail; same \"Narwhal\" wordmark in the same heavy rounded navy type; same layout with the app-icon tile and small favicon tile below, on a clean white ground. Make exactly one change everywhere the mascot appears (the main lockup and both icon tiles): remove the pink cheek blush completely, leaving the cheek the same soft blue-grey as the rest of the face. Keep the speckles. No other changes, no added elements, no extra text.\n",
+  "createdAt": "2026-12-08T06:10:37.636Z",
+  "tool": "impeccable generate-image",
+  "model": "gpt-image-2.5-flare",
+  "refs": [
+    ".impeccable/brand/comps/mascot-1-flat.png"
+  ],
+  "approved": true
+}
