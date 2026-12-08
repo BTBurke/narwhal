@@ -7,9 +7,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# All already in the lock file; no new downloads.
+# STAR archives, DRISL records and the LtHash commit digest come from
+# atproto-crates (MIT): the spaces reference's consumer, transcribed.
+atproto-dasl = "0.15"
+atproto-space = "0.15"
 hex = "0.4"
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
+tokio = { version = "1", default-features = false, features = ["rt"] }

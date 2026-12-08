@@ -21,6 +21,7 @@ pub mod ids;
 pub mod intent;
 pub mod records;
 pub mod reduce;
+pub mod snapshot;
 pub mod validate;
 
 pub use encode::blob_cid;
@@ -28,6 +29,7 @@ pub use ids::{Role, mailbox_space};
 pub use intent::{Batch, Change};
 pub use records::{BlobRef, Entry, Message, Record};
 pub use reduce::{FolderState, Mailbox, MessageState, Problem};
+pub use snapshot::Snapshot;
 
 /// A record, batch or graph that breaks comail's rules.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -111,3 +111,63 @@ fn latest_dump_reduces_to_what_the_webmail_showed() {
         mailbox.messages_in(&sent.folder_id).len()
     );
 }
+
+/// A `getRepo` archive saved with the listing taken right after it
+/// (`repo-N.star`, `dump-N.jsonl`) and its `getLatestCommit` answer.
+#[test]
+fn snapshot_matches_listing_and_commit() {
+    let star_path = dir().join("repo-4.star");
+    let Ok(star) = std::fs::read(&star_path) else {
+        return;
+    };
+    let snapshot = comail::snapshot::read(DID, &star).unwrap();
+
+    let commit: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir().join("repo-4.commit.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        snapshot.commit.rev,
+        commit["commit"]["rev"].as_str().unwrap()
+    );
+
+    // Same records, same values, same CIDs as listRecords reported.
+    let listing = std::fs::read_to_string(dir().join("dump-4.jsonl")).unwrap();
+    let listed: Vec<(Entry, String)> = listing
+        .lines()
+        .map(|line| {
+            let item: serde_json::Value = serde_json::from_str(line).unwrap();
+            (
+                Entry::from_list_item(&item).unwrap(),
+                item["cid"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let mut from_star = snapshot.entries.clone();
+    let mut from_list = listed;
+    // Attempt and result records share a key, so order by collection too.
+    from_star.sort_by(|a, b| {
+        (a.0.record.collection(), &a.0.rkey).cmp(&(b.0.record.collection(), &b.0.rkey))
+    });
+    from_list.sort_by(|a, b| {
+        (a.0.record.collection(), &a.0.rkey).cmp(&(b.0.record.collection(), &b.0.rkey))
+    });
+    assert_eq!(from_star, from_list);
+
+    let mailbox = Mailbox::reduce(DID, snapshot.entries.into_iter().map(|(entry, _)| entry));
+    assert!(mailbox.problems.is_empty(), "{:?}", mailbox.problems);
+}
+
+#[test]
+fn snapshot_refuses_a_tampered_archive() {
+    let Ok(mut star) = std::fs::read(dir().join("repo-4.star")) else {
+        return;
+    };
+    // Flip one byte inside the last record's value.
+    let at = star.len() - 10;
+    star[at] ^= 0x01;
+    assert!(comail::snapshot::read(DID, &star).is_err());
+    let Ok(star) = std::fs::read(dir().join("repo-4.star")) else {
+        return;
+    };
+    assert!(comail::snapshot::read("did:plc:someoneelse", &star).is_err());
+}
