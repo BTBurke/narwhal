@@ -17,6 +17,29 @@ use rusqlite::Connection;
 const MIGRATIONS: &[&str] = &[
     // 1: nothing yet; later issues add sessions, grants and devices.
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;",
+    // 2: sign-ins in progress with a PDS, and the sessions they produce.
+    // Secrets (PKCE verifier, DPoP key, tokens) are sealed (keys::Sealer).
+    "CREATE TABLE oauth_requests (
+         state TEXT PRIMARY KEY,
+         binding_hash TEXT NOT NULL,
+         did TEXT NOT NULL,
+         pds TEXT NOT NULL,
+         issuer TEXT NOT NULL,
+         secrets BLOB NOT NULL,
+         expires_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE TABLE upstream_sessions (
+         id TEXT PRIMARY KEY,
+         did TEXT NOT NULL,
+         pds TEXT NOT NULL,
+         issuer TEXT NOT NULL,
+         scope TEXT NOT NULL,
+         secrets BLOB NOT NULL,
+         access_expires_at INTEGER NOT NULL,
+         created_at INTEGER NOT NULL,
+         refreshed_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX upstream_sessions_did ON upstream_sessions (did);",
 ];
 
 #[derive(Clone)]

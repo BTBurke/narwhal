@@ -20,6 +20,14 @@ pub struct Config {
     /// SQLite database and the server secret (`MAIL_SERVER_DATA_DIR`,
     /// default `.server-data`).
     pub data_dir: PathBuf,
+    /// Development routes under `/dev` (`MAIL_SERVER_DEV=1`): start a PDS
+    /// sign-in from a browser and look at a session, before the app can.
+    pub dev: bool,
+    /// DNS servers for handle lookups (`MAIL_SERVER_DNS`, comma-separated
+    /// IPs). Empty: the system's. Useful where the system resolver is a stub
+    /// the DNS library can't use (on one systemd-resolved desktop every TXT
+    /// lookup through 127.0.0.53 timed out after 30 s).
+    pub dns: Vec<std::net::IpAddr>,
 }
 
 impl Config {
@@ -44,10 +52,25 @@ impl Config {
         let data_dir = std::env::var_os("MAIL_SERVER_DATA_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(".server-data"));
+        let dev = std::env::var("MAIL_SERVER_DEV").is_ok_and(|v| v == "1");
+        let dns = match std::env::var("MAIL_SERVER_DNS") {
+            Ok(list) => list
+                .split(',')
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| {
+                    s.trim()
+                        .parse()
+                        .with_context(|| format!("MAIL_SERVER_DNS: {s}"))
+                })
+                .collect::<anyhow::Result<_>>()?,
+            Err(_) => Vec::new(),
+        };
         Ok(Config {
             bind,
             public_url,
             data_dir,
+            dev,
+            dns,
         })
     }
 }

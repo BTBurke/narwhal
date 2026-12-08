@@ -253,6 +253,8 @@ and `secret`, 32 random bytes made on first start from which the server's keys a
 | `MAIL_SERVER_BIND` | listen address, overriding the port |
 | `MAIL_SERVER_DATA_DIR` | data directory (default `.server-data`) |
 | `MAIL_SERVER_LOG` | log filter (default `info`) |
+| `MAIL_SERVER_DEV` | `1` turns on the `/dev` routes (below) |
+| `MAIL_SERVER_DNS` | comma-separated DNS servers for handle lookups; default the system's. On a systemd-resolved desktop the DNS library timed out through the 127.0.0.53 stub (30 s per sign-in before the HTTPS method succeeded); point it at the upstream resolver there |
 
 Requests are logged as method, path, status and time: never query strings or headers, which carry
 codes and tokens.
@@ -261,6 +263,23 @@ For OAuth the server needs a public HTTPS hostname that stays the same between r
 client id (`{public_url}/oauth-client-metadata.json`), which the PDS fetches, and a new hostname is a
 new client. `just tunnel NAME` runs a `cloudflared` named tunnel to the dev port (create it once with
 `cloudflared tunnel create NAME` and route a DNS name to it).
+
+### Trying the PDS sign-in
+
+Until the app signs in through the server (issue 3), development routes start the server's own
+sign-in with a PDS from a browser:
+
+1. Give the tunnel a stable hostname, then run `MAIL_SERVER_PUBLIC_URL=https://HOST MAIL_SERVER_DEV=1
+   just server` and `just tunnel NAME`.
+2. Check `https://HOST/oauth-client-metadata.json` and `https://HOST/oauth/jwks.json` load from
+   outside: the PDS fetches both.
+3. Open `https://HOST/dev/login?handle=YOUR.HANDLE`, approve at the PDS, and the callback page shows
+   the session id.
+4. `https://HOST/dev/sessions/ID/spaces` calls `com.atproto.space.listSpaces` with that session: the
+   mailbox space listed means the token, DPoP and scope all work.
+
+The `/dev` routes exist only with `MAIL_SERVER_DEV=1` and are unauthenticated (the session id is the
+only secret): never enable them on a deployed server.
 
 ## Open questions
 

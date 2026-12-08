@@ -18,9 +18,14 @@ async fn main() -> anyhow::Result<()> {
         bind = %config.bind,
         public_url = config.public_url.as_deref().unwrap_or("(unset: OAuth off)"),
         data_dir = %config.data_dir.display(),
+        dev_routes = config.dev,
         "mail-server listening"
     );
-    axum::serve(listener, router(AppState { config, store }))
+    let state = AppState::new(config, store)?;
+    if let Some(upstream) = &state.upstream {
+        tracing::info!(client_id = %upstream.client_id(), "OAuth client");
+    }
+    axum::serve(listener, router(state))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })
