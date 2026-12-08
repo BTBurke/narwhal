@@ -3,6 +3,7 @@
 
 mod assets;
 mod band;
+mod comail_dev;
 mod commands;
 mod eml;
 mod empty;
@@ -49,6 +50,19 @@ fn main() {
             started.elapsed()
         );
         store.import("Test mail", messages);
+    }
+    if let Some(handle) = comail_dev::handle_from_args() {
+        let started = Instant::now();
+        match comail_dev::load(&handle) {
+            Ok(folders) => {
+                let account = store.import(&format!("comail {handle}"), Vec::new());
+                for folder in folders {
+                    store.import_into(Some(account), &folder.name, folder.messages);
+                }
+                eprintln!("comail: loaded {handle} in {:?}", started.elapsed());
+            }
+            Err(err) => eprintln!("comail: {handle}: {err:#}"),
+        }
     }
     let store = Rc::new(store);
     let layout = LayoutState::load();

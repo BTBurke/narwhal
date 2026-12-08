@@ -17,6 +17,10 @@ default:
 dev *ARGS:
     {{in_shell}} cargo run -p email-client -- {{ARGS}}
 
+# Run the app with a comail account's mailbox loaded (dev only: password session)
+comail HANDLE PASSWORD_FILE *ARGS:
+    {{in_shell}} env MAIL_COMAIL_PASSWORD_FILE={{PASSWORD_FILE}} cargo run -p email-client -- --comail {{HANDLE}} {{ARGS}}
+
 # Build and run an optimised build (MAIL_LIST_TIMING=1 logs scroll timing)
 release *ARGS:
     {{in_shell}} cargo run --release -p email-client -- {{ARGS}}

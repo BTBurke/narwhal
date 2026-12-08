@@ -15,6 +15,7 @@ gpui-kit = "0.12"
 
 fixtures = { path = "crates/fixtures" }
 mailbody = { path = "crates/mailbody" }
+comail = { path = "crates/comail" }
 anyhow = "1"
 jiff = "1.1"
 # rand_chacha 0.9 pairs with rand 0.9; both are already in the lock file.

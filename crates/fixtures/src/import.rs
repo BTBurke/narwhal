@@ -17,6 +17,7 @@ pub struct ImportedMessage {
     pub snippet: String,
     pub received_at: Timestamp,
     pub attachments: Vec<Attachment>,
+    pub flags: Flags,
     pub raw: Arc<[u8]>,
 }
 
@@ -31,13 +32,24 @@ impl std::fmt::Debug for RawMessage {
 }
 
 impl MailStore {
-    /// Add a top-level folder holding these messages, unread, each its own
-    /// thread. Returns the folder.
+    /// Add a top-level folder holding these messages, each its own thread.
+    /// Returns the folder.
     pub fn import(&mut self, folder: &str, messages: Vec<ImportedMessage>) -> MailboxId {
+        self.import_into(None, folder, messages)
+    }
+
+    /// Add a folder under `parent` (or at the top) holding these messages,
+    /// each its own thread. Returns the folder.
+    pub fn import_into(
+        &mut self,
+        parent: Option<MailboxId>,
+        folder: &str,
+        messages: Vec<ImportedMessage>,
+    ) -> MailboxId {
         let mailbox = MailboxId(self.mailboxes.len() as u32);
         self.mailboxes.push(Mailbox {
             id: mailbox,
-            parent: None,
+            parent,
             name: folder.to_owned(),
             role: None,
             total: 0,
@@ -67,7 +79,7 @@ impl MailStore {
                 subject: m.subject,
                 snippet: m.snippet,
                 received_at: m.received_at,
-                flags: Flags::default(),
+                flags: m.flags,
                 attachments: m.attachments,
                 category: Category::Newsletter,
                 format: BodyFormat::Rfc822,

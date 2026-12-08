@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use fixtures::{Attachment, ImportedMessage};
+use fixtures::{Attachment, Flags, ImportedMessage};
 
 /// The directory named by `--eml DIR` or `MAIL_EML_DIR`.
 pub fn dir_from_args() -> Option<PathBuf> {
@@ -37,7 +37,7 @@ pub fn load(dir: &Path) -> Vec<ImportedMessage> {
     paths
         .into_iter()
         .filter_map(|path| match std::fs::read(&path) {
-            Ok(raw) => Some(imported(raw)),
+            Ok(raw) => Some(imported(raw, Flags::default())),
             Err(err) => {
                 eprintln!("eml: {}: {err}", path.display());
                 None
@@ -46,7 +46,8 @@ pub fn load(dir: &Path) -> Vec<ImportedMessage> {
         .collect()
 }
 
-fn imported(raw: Vec<u8>) -> ImportedMessage {
+/// Parse raw bytes for the list; `flags` as the source has them.
+pub fn imported(raw: Vec<u8>, flags: Flags) -> ImportedMessage {
     let (message, reader) = mailbody::reader_from_raw(&raw);
     ImportedMessage {
         from: message.from(),
@@ -63,6 +64,7 @@ fn imported(raw: Vec<u8>) -> ImportedMessage {
                 size: a.size,
             })
             .collect(),
+        flags,
         raw: Arc::from(raw),
     }
 }
