@@ -69,6 +69,8 @@ pub fn entries(store: &MailStore, folder: MailboxId, tz: &TimeZone) -> Vec<Entry
 #[derive(Clone, Copy, PartialEq)]
 pub struct ListKey {
     folder: MailboxId,
+    /// [`Shell::list_revision`]: the store changed.
+    revision: u64,
     row_height: Pixels,
     header_height: Pixels,
 }
@@ -108,10 +110,11 @@ impl Shell {
 
         let key = ListKey {
             folder,
+            revision: self.list_revision,
             row_height: height,
             header_height,
         };
-        if self.list_key.map(|k| k.folder) != Some(folder) {
+        if self.list_key.map(|k| (k.folder, k.revision)) != Some((folder, self.list_revision)) {
             self.entries = Rc::new(entries(&self.store, folder, &TimeZone::system()));
         }
         if self.list_key != Some(key) {
@@ -119,10 +122,19 @@ impl Shell {
             let top = self.list_state.logical_scroll_top();
             self.list_state
                 .reset_with_uniform_height(self.entries.len(), height);
-            if keep_scroll {
+            if keep_scroll && top.item_ix < self.entries.len() {
                 self.list_state.scroll_to(top);
             }
             self.list_key = Some(key);
+        }
+        if let Some(id) = self.reveal.take()
+            && let Some(ix) = self.entries.iter().position(|e| *e == Entry::Message(id))
+        {
+            // Bring a day's header along with its first message.
+            if ix > 0 && matches!(self.entries[ix - 1], Entry::Day(..)) {
+                self.list_state.scroll_to_reveal_item(ix - 1);
+            }
+            self.list_state.scroll_to_reveal_item(ix);
         }
 
         let tz = TimeZone::system();

@@ -1,0 +1,280 @@
+//! The command palette: every command with its name and keys, and the
+//! pickers that fill in a command's argument (a folder, a theme).
+//!
+//! It is gpui-component's `Command` over the window. Each entry carries a
+//! [`Run`] action, so picking one runs exactly what a key bound to it would.
+//! A picker's entries carry the rest of the pipeline that opened it, which is
+//! how `mark-read, move-to-folder` finishes after the pick.
+
+use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::commands::{self, COMMANDS, Cmd, Run, Step};
+use crate::shell::{Pane, Shell, folder_path};
+use crate::theme::{ActiveTokens as _, AppTheme, AppearanceSetting, TextRole as _};
+
+const WIDTH: f32 = 560.;
+
+pub enum PaletteMode {
+    Commands,
+    /// Pick the folder argument for `cmd`, then run `rest`.
+    Folders {
+        cmd: Cmd,
+        rest: Vec<Step>,
+    },
+    /// Pick a theme, then run `rest`.
+    Themes {
+        rest: Vec<Step>,
+    },
+}
+
+/// Commands that make no sense picked from the palette itself.
+fn listed(cmd: Cmd) -> bool {
+    !matches!(cmd, Cmd::CommandPalette | Cmd::Dismiss)
+}
+
+impl Shell {
+    pub(crate) fn new_palette(window: &mut Window, cx: &mut Context<Self>) -> Entity<CommandState> {
+        cx.new(|cx| CommandState::new(window, cx))
+    }
+
+    pub(crate) fn open_palette(
+        &mut self,
+        mode: PaletteMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.palette_mode.is_none() {
+            self.palette_return = self.focused_pane(window, cx);
+        }
+        self.settings_open = false;
+        self.palette_mode = Some(mode);
+        self.palette.update(cx, |state, cx| {
+            state.set_query("", window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Close it and give focus back to the pane that had it. `cancelled`
+    /// also ends the pipeline that opened it.
+    pub(crate) fn close_palette(
+        &mut self,
+        cancelled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.palette_mode.take().is_none() {
+            return;
+        }
+        let pane = match self.palette_return.take() {
+            Some(Pane::Folders) if !self.sidebar_open(window) => Pane::List,
+            Some(pane) => pane,
+            None => Pane::List,
+        };
+        self.pane_focus(pane).focus(window, cx);
+        if cancelled {
+            self.settle(cx);
+        }
+        cx.notify();
+    }
+
+    fn command_row(
+        &self,
+        title: SharedString,
+        name: Option<SharedString>,
+        pipeline: &str,
+        checked: bool,
+    ) -> CommandItem {
+        let keys = self.keymap.shortcut(pipeline);
+        let mut keywords = vec![SharedString::from(pipeline.to_owned())];
+        keywords.extend(name.clone());
+        CommandItem::new()
+            .label(title.clone())
+            .keywords(keywords)
+            .action(Box::new(Run::new(pipeline.to_owned())))
+            .child(move |_, cx| {
+                let t = cx.tokens();
+                let menu = t.components.menu.clone();
+                let ui = t.typography.ui.clone();
+                h_flex()
+                    .w_full()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_role(&ui.body)
+                            .text_color(menu.text)
+                            .child(title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_role(&ui.caption)
+                            .text_color(menu.shortcut)
+                            .children(name.clone()),
+                    )
+                    .when(checked, |row| {
+                        row.child(
+                            Icon::new(gpui_kit::assets::IconName::Check)
+                                .size(px(14.))
+                                .text_color(menu.check),
+                        )
+                    })
+                    .when_some(keys.clone(), |row, keys| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .px_1p5()
+                                .rounded(t.shape.radius_sm)
+                                .bg(t.colors.surface.muted)
+                                .text_role(&ui.caption)
+                                .text_color(menu.shortcut)
+                                .child(keys),
+                        )
+                    })
+            })
+    }
+
+    fn palette_entries(&self, mode: &PaletteMode, cx: &App) -> (Vec<CommandGroup>, &'static str) {
+        match mode {
+            PaletteMode::Commands => {
+                let mut groups: Vec<CommandGroup> = Vec::new();
+                let mut heading = "";
+                for spec in COMMANDS.iter().filter(|s| listed(s.cmd)) {
+                    if spec.group != heading {
+                        heading = spec.group;
+                        groups.push(CommandGroup::new().label(heading));
+                    }
+                    let item = self.command_row(
+                        spec.title.into(),
+                        Some(spec.name.into()),
+                        spec.name,
+                        false,
+                    );
+                    let last = groups.pop().expect("a group was pushed");
+                    groups.push(last.item(item));
+                }
+                if !self.keymap.commands.is_empty() {
+                    groups.push(CommandGroup::new().label("Your commands").items(
+                        self.keymap.commands.iter().map(|c| {
+                            self.command_row(
+                                commands::humanize(&c.name).into(),
+                                Some(format!("{} · {}", c.name, c.pipeline).into()),
+                                &c.name,
+                                false,
+                            )
+                        }),
+                    ));
+                }
+                (groups, "Type a command…")
+            }
+            PaletteMode::Folders { cmd, rest } => {
+                let items = self.store.mailboxes().iter().map(|m| {
+                    let path = folder_path(&self.store, m.id).join("/");
+                    let mut steps = vec![Step::with_arg(*cmd, path.clone())];
+                    steps.extend(rest.iter().cloned());
+                    let current = *cmd == Cmd::GoToFolder && self.folder == Some(m.id);
+                    self.command_row(path.into(), None, &commands::join(&steps), current)
+                });
+                let placeholder = if *cmd == Cmd::MoveToFolder {
+                    "Move to folder…"
+                } else {
+                    "Go to folder…"
+                };
+                (vec![CommandGroup::new().items(items)], placeholder)
+            }
+            PaletteMode::Themes { rest } => {
+                let setting = cx.global::<AppTheme>().setting();
+                let items = [
+                    ("Match system", "system", AppearanceSetting::System),
+                    ("Light", "light", AppearanceSetting::Light),
+                    ("Dark", "dark", AppearanceSetting::Dark),
+                ]
+                .into_iter()
+                .map(|(title, arg, value)| {
+                    let mut steps = vec![Step::with_arg(Cmd::SetTheme, arg)];
+                    steps.extend(rest.iter().cloned());
+                    self.command_row(
+                        title.into(),
+                        None,
+                        &commands::join(&steps),
+                        setting == value,
+                    )
+                });
+                (vec![CommandGroup::new().items(items)], "Switch theme…")
+            }
+        }
+    }
+
+    /// The palette and the scrim behind it; `None` while closed.
+    pub(crate) fn render_palette(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let mode = self.palette_mode.as_ref()?;
+        let (groups, placeholder) = self.palette_entries(mode, cx);
+        let t = cx.tokens();
+        let (bg, border, scrim, radius) = (
+            t.components.menu.background,
+            t.components.menu.border,
+            t.colors.surface.scrim,
+            t.shape.radius_lg,
+        );
+        let shell = cx.entity().downgrade();
+        let palette = groups
+            .into_iter()
+            .fold(Command::new(&self.palette), Command::group)
+            .placeholder(placeholder)
+            .bordered(false)
+            .large()
+            .max_h(px(420.))
+            .on_cancel(move |window, cx| {
+                shell
+                    .update(cx, |this, cx| this.close_palette(true, window, cx))
+                    .ok();
+            });
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .id("palette-scrim")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(scrim)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| this.close_palette(true, window, cx)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .absolute()
+                        .top(px(72.))
+                        .left_0()
+                        .right_0()
+                        .justify_center()
+                        .child(
+                            div()
+                                .id("palette")
+                                .occlude()
+                                .w(px(WIDTH))
+                                .max_w_full()
+                                .mx_4()
+                                .p_1()
+                                .rounded(radius)
+                                .bg(bg)
+                                .border_1()
+                                .border_color(border)
+                                .shadow_lg()
+                                .child(palette),
+                        ),
+                ),
+        )
+    }
+}

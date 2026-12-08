@@ -38,6 +38,37 @@ impl Selection {
         self.primary
     }
 
+    /// Where keyboard movement starts: the primary, else the anchor.
+    pub fn cursor(&self) -> Option<MessageId> {
+        self.primary.or(self.anchor)
+    }
+
+    /// Every selected message, in no particular order.
+    pub fn ids(&self) -> Vec<MessageId> {
+        self.ids.iter().copied().collect()
+    }
+
+    /// Keep only the messages `keep` says yes to; the primary and anchor go
+    /// with them.
+    pub fn retain(&mut self, mut keep: impl FnMut(MessageId) -> bool) {
+        self.ids.retain(|&id| keep(id));
+        if self.primary.is_some_and(|id| !self.ids.contains(&id)) {
+            self.primary = None;
+        }
+        if self.anchor.is_some_and(|id| !self.ids.contains(&id)) {
+            self.anchor = self.primary;
+        }
+    }
+
+    /// Select all of `order`, keeping the primary if it is among them.
+    pub fn select_all(&mut self, order: &[MessageId]) {
+        self.ids = order.iter().copied().collect();
+        self.anchor = order.first().copied();
+        if self.primary.is_none_or(|id| !self.ids.contains(&id)) {
+            self.primary = self.anchor;
+        }
+    }
+
     /// Apply a click on `id`. `order` is the list as shown, for ranges.
     pub fn click(&mut self, id: MessageId, kind: ClickKind, order: &[MessageId]) {
         match kind {
@@ -114,6 +145,20 @@ mod tests {
         // The toggle moved the anchor to 1.
         s.click(MessageId(3), ClickKind::Extend, &order);
         assert_eq!(selected(&s, &order), [1, 2, 3]);
+    }
+
+    #[test]
+    fn retain_drops_the_cursor_with_its_message() {
+        let order = ids(6);
+        let mut s = Selection::default();
+        s.click(MessageId(1), ClickKind::Replace, &order);
+        s.click(MessageId(3), ClickKind::Extend, &order);
+        s.retain(|id| id.0 != 3);
+        assert_eq!(selected(&s, &order), [1, 2]);
+        assert_eq!(s.primary(), None);
+        assert_eq!(s.cursor(), Some(MessageId(1)));
+        s.retain(|_| false);
+        assert_eq!(s.cursor(), None);
     }
 
     #[test]

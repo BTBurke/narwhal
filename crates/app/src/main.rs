@@ -3,12 +3,16 @@
 
 mod assets;
 mod band;
+mod commands;
 mod empty;
+mod keymap;
 mod layout_state;
 mod message_list;
+mod palette;
 mod reader;
 mod settings_menu;
 mod shell;
+mod shell_commands;
 mod sidebar;
 mod theme;
 
@@ -19,24 +23,9 @@ use fixtures::GenerateOptions;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
+use crate::keymap::Keymap;
 use crate::layout_state::LayoutState;
-use crate::shell::{
-    CloseMenu, CycleAppearance, Shell, TextLarger, TextReset, TextSmaller, ToggleDensity,
-    ToggleSidebar,
-};
-
-actions!(app, [Quit]);
-
-/// `KeyBinding::new` can't resolve gpui's `secondary-` alias.
-macro_rules! secondary {
-    ($key:literal) => {
-        if cfg!(target_os = "macos") {
-            concat!("cmd-", $key)
-        } else {
-            concat!("ctrl-", $key)
-        }
-    };
-}
+use crate::shell::Shell;
 
 fn main() {
     let started = Instant::now();
@@ -71,43 +60,10 @@ fn main() {
                 ])
                 .expect("bundled fonts load");
             theme::init(layout.appearance, layout.text_scale, cx);
-            cx.bind_keys([
-                KeyBinding::new("escape", CloseMenu, Some("Shell")),
-                KeyBinding::new(secondary!("="), TextLarger, Some("Shell")),
-                KeyBinding::new(secondary!("+"), TextLarger, Some("Shell")),
-                KeyBinding::new(secondary!("-"), TextSmaller, Some("Shell")),
-                KeyBinding::new(secondary!("0"), TextReset, Some("Shell")),
-                KeyBinding::new(secondary!("shift-l"), CycleAppearance, Some("Shell")),
-                // `KeyBinding::new` can't resolve gpui's `secondary-` alias.
-                KeyBinding::new(
-                    if cfg!(target_os = "macos") {
-                        "cmd-\\"
-                    } else {
-                        "ctrl-\\"
-                    },
-                    ToggleSidebar,
-                    Some("Shell"),
-                ),
-                KeyBinding::new(
-                    if cfg!(target_os = "macos") {
-                        "cmd-shift-d"
-                    } else {
-                        "ctrl-shift-d"
-                    },
-                    ToggleDensity,
-                    Some("Shell"),
-                ),
-                KeyBinding::new(
-                    if cfg!(target_os = "macos") {
-                        "cmd-q"
-                    } else {
-                        "ctrl-q"
-                    },
-                    Quit,
-                    None,
-                ),
-            ]);
-            cx.on_action(|_: &Quit, cx| cx.quit());
+            let keymap = Rc::new(Keymap::load());
+            for err in keymap.install(None, cx) {
+                eprintln!("keys.conf: {err}");
+            }
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -135,7 +91,7 @@ fn main() {
                 ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Shell::new(store, layout, window, cx))
+                cx.new(|cx| Shell::new(store, layout, keymap, window, cx))
             })
             .expect("failed to open window");
             cx.activate(true);

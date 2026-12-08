@@ -48,6 +48,16 @@ fn hidden(store: &MailStore, mailbox: &Mailbox, collapsed: &HashSet<MailboxId>) 
 }
 
 impl Shell {
+    /// Folders the sidebar shows, top to bottom.
+    pub(crate) fn visible_folders(&self) -> Vec<MailboxId> {
+        self.store
+            .mailboxes()
+            .iter()
+            .filter(|m| !hidden(&self.store, m, &self.collapsed))
+            .map(|m| m.id)
+            .collect()
+    }
+
     pub(crate) fn render_sidebar(
         &mut self,
         _window: &mut Window,

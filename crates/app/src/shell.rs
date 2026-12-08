@@ -23,39 +23,34 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::band::Band;
+use crate::keymap::Keymap;
 use crate::layout_state::{
     LIST_MAX, LIST_MIN, LayoutState, READER_MIN, SIDEBAR_MAX, SIDEBAR_MIN, px_f32,
 };
 use crate::message_list::options::RowOptions;
 use crate::message_list::selection::{ClickKind, Selection};
 use crate::message_list::{Entry, ListKey};
-use crate::theme::{
-    ActiveTokens as _, AppTheme, AppearanceSetting, TEXT_SCALE_STEP, TextRole as _,
-};
+use crate::palette::PaletteMode;
+use crate::theme::{ActiveTokens as _, AppearanceSetting, TextRole as _};
 
-actions!(
-    shell,
-    [
-        ToggleSidebar,
-        ToggleDensity,
-        TextLarger,
-        TextSmaller,
-        TextReset,
-        CycleAppearance,
-        CloseMenu
-    ]
-);
+/// The three panes, each with its own focus and key context.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Folders,
+    List,
+    Reader,
+}
 
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 
 pub struct Shell {
     pub(crate) store: Rc<MailStore>,
-    layout: LayoutState,
+    pub(crate) layout: LayoutState,
     panes: Entity<ResizableState>,
     pub(crate) folder: Option<MailboxId>,
     pub(crate) selection: Selection,
     /// Narrow mode only: the sidebar is open over the list.
-    sidebar_overlay: bool,
+    pub(crate) sidebar_overlay: bool,
     /// The view settings menu in the status bar is open.
     pub(crate) settings_open: bool,
     pub(crate) list_state: ListState,
@@ -65,7 +60,25 @@ pub struct Shell {
     pub(crate) collapsed: HashSet<MailboxId>,
     pub(crate) reader_scroll: ScrollHandle,
     pub(crate) body: Option<(MessageId, SharedString)>,
+    /// Bumped when the store changes, so the list rebuilds its entries.
+    pub(crate) list_revision: u64,
+    /// A message to scroll into view on the next frame.
+    pub(crate) reveal: Option<MessageId>,
+    pub(crate) keymap: Rc<Keymap>,
+    pub(crate) palette: Entity<gpui_kit::component::command::CommandState>,
+    pub(crate) palette_mode: Option<PaletteMode>,
+    /// The pane to focus again when the palette closes.
+    pub(crate) palette_return: Option<Pane>,
+    /// A short message in the status bar (a failed command, a reload).
+    pub(crate) notice: Option<SharedString>,
+    pub(crate) notice_task: Option<Task<()>>,
+    /// While a pipeline runs: the folder and position of the cursor when it
+    /// started, so the next message can be selected after a move.
+    pub(crate) settle_from: Option<(Option<MailboxId>, usize)>,
     focus: FocusHandle,
+    pub(crate) folders_focus: FocusHandle,
+    pub(crate) list_focus: FocusHandle,
+    pub(crate) reader_focus: FocusHandle,
     save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -74,6 +87,7 @@ impl Shell {
     pub fn new(
         store: Rc<MailStore>,
         layout: LayoutState,
+        keymap: Rc<Keymap>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -110,9 +124,18 @@ impl Shell {
         ];
 
         let focus = cx.focus_handle();
-        window.focus(&focus, cx);
+        let list_focus = cx.focus_handle();
+        window.focus(&list_focus, cx);
+        let palette = Self::new_palette(window, cx);
+        let errors = keymap.errors.clone();
+        // The window itself holds focus after a click outside the panes
+        // (the title bar, the status bar); hand it to the list so the pane
+        // keys keep working.
+        let redirect = cx.on_focus(&focus, window, |this: &mut Self, window, cx| {
+            this.list_focus.focus(window, cx);
+        });
 
-        Self {
+        let mut this = Self {
             store,
             layout,
             panes,
@@ -126,10 +149,49 @@ impl Shell {
             collapsed: HashSet::new(),
             reader_scroll: ScrollHandle::new(),
             body: None,
+            list_revision: 0,
+            reveal: None,
+            keymap,
+            palette,
+            palette_mode: None,
+            palette_return: None,
+            notice: None,
+            notice_task: None,
+            settle_from: None,
             focus,
+            folders_focus: cx.focus_handle(),
+            list_focus,
+            reader_focus: cx.focus_handle(),
             save_task: None,
-            _subscriptions: subscriptions,
+            _subscriptions: subscriptions.into_iter().chain([redirect]).collect(),
+        };
+        if let Some(first) = errors.first() {
+            for e in &errors {
+                eprintln!("keys.conf: {e}");
+            }
+            this.notice = Some(format!("Key bindings: {first}").into());
         }
+        this
+    }
+
+    pub(crate) fn pane_focus(&self, pane: Pane) -> &FocusHandle {
+        match pane {
+            Pane::Folders => &self.folders_focus,
+            Pane::List => &self.list_focus,
+            Pane::Reader => &self.reader_focus,
+        }
+    }
+
+    /// The pane that has focus, or holds it (the palette is not a pane).
+    pub(crate) fn focused_pane(&self, window: &Window, cx: &App) -> Option<Pane> {
+        [Pane::Folders, Pane::List, Pane::Reader]
+            .into_iter()
+            .find(|&p| self.pane_focus(p).contains_focused(window, cx))
+    }
+
+    /// The store changed under the list.
+    pub(crate) fn store_changed(&mut self) {
+        self.list_revision += 1;
     }
 
     /// Width the panes can use: the window minus the client-side frame.
@@ -203,12 +265,11 @@ impl Shell {
         self.sidebar_docked(window) || self.sidebar_overlay
     }
 
-    pub(crate) fn toggle_sidebar(
-        &mut self,
-        _: &ToggleSidebar,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Focus can't stay in a pane that is going away.
+        if self.sidebar_open(window) && self.focused_pane(window, cx) == Some(Pane::Folders) {
+            self.list_focus.focus(window, cx);
+        }
         if self.is_narrow(window) {
             self.sidebar_overlay = !self.sidebar_overlay;
         } else {
@@ -219,6 +280,7 @@ impl Shell {
     }
 
     pub(crate) fn select_folder(&mut self, id: MailboxId, cx: &mut Context<Self>) {
+        self.settle_from = None;
         self.sidebar_overlay = false;
         if self.folder != Some(id) {
             self.folder = Some(id);
@@ -240,40 +302,16 @@ impl Shell {
         self.layout.rows
     }
 
-    pub(crate) fn toggle_density(
-        &mut self,
-        _: &ToggleDensity,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn toggle_density(&mut self, cx: &mut Context<Self>) {
         self.layout.rows.density = self.layout.rows.density.toggled();
         self.schedule_save(cx);
         cx.notify();
     }
 
-    fn set_text_scale(&mut self, percent: u16, cx: &mut Context<Self>) {
+    pub(crate) fn set_text_scale(&mut self, percent: u16, cx: &mut Context<Self>) {
         self.layout.text_scale = crate::theme::set_text_scale(percent, cx);
         self.schedule_save(cx);
         cx.notify();
-    }
-
-    fn text_larger(&mut self, _: &TextLarger, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_text_scale(self.layout.text_scale + TEXT_SCALE_STEP, cx);
-    }
-
-    fn text_smaller(&mut self, _: &TextSmaller, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_text_scale(self.layout.text_scale.saturating_sub(TEXT_SCALE_STEP), cx);
-    }
-
-    fn text_reset(&mut self, _: &TextReset, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_text_scale(100, cx);
-    }
-
-    fn cycle_appearance(&mut self, _: &CycleAppearance, _: &mut Window, cx: &mut Context<Self>) {
-        let theme = cx.global::<AppTheme>();
-        let next = theme.setting().next(theme.os());
-        crate::theme::set_appearance(next, cx);
-        self.set_appearance_setting(next, cx);
     }
 
     /// Remembers an appearance the theme module has already applied.
@@ -285,10 +323,6 @@ impl Shell {
         self.layout.appearance = value;
         self.schedule_save(cx);
         cx.notify();
-    }
-
-    fn close_menu(&mut self, _: &CloseMenu, _: &mut Window, cx: &mut Context<Self>) {
-        self.close_settings(cx);
     }
 
     pub(crate) fn click_message(&mut self, id: MessageId, kind: ClickKind, cx: &mut Context<Self>) {
@@ -433,6 +467,7 @@ impl Shell {
                 n => format!("{} unread · {total}", group_thousands(n)),
             }
         });
+        let status = self.notice.clone().map(String::from).or(status);
         let title = self.folder.map(|id| self.store.mailbox(id).name.clone());
         let hover = sb.control_hover;
         let control = move |id: &'static str| {
@@ -489,6 +524,11 @@ impl Shell {
         let docked = self.sidebar_docked(window);
         let list_max = self.list_max(window);
         self.restore_list_width(list_max, window, cx);
+        let focused = self.focused_pane(window, cx);
+        let accent = cx.tokens().colors.border.focus;
+        let sidebar = self.render_sidebar(window, cx).into_any_element();
+        let list = self.render_message_list(window, cx);
+        let reader = self.render_reader(window, cx).into_any_element();
         let k = &cx.tokens().components;
         let (sidebar_bg, sidebar_border, border) =
             (k.sidebar.background, k.sidebar.border, k.reader.border);
@@ -507,7 +547,7 @@ impl Shell {
                             .bg(sidebar_bg)
                             .border_r_1()
                             .border_color(sidebar_border)
-                            .child(self.render_sidebar(window, cx)),
+                            .child(self.pane_frame(Pane::Folders, focused, accent, sidebar)),
                     ),
             )
             .child(
@@ -515,7 +555,7 @@ impl Shell {
                     .size(px(self.layout.list_width))
                     .size_range(px(LIST_MIN)..px(list_max))
                     .fixed()
-                    .child(self.render_message_list(window, cx)),
+                    .child(self.pane_frame(Pane::List, focused, accent, list)),
             )
             .child(
                 resizable_panel()
@@ -525,7 +565,7 @@ impl Shell {
                             .size_full()
                             .border_l_1()
                             .border_color(border)
-                            .child(self.render_reader(window, cx)),
+                            .child(self.pane_frame(Pane::Reader, focused, accent, reader)),
                     ),
             )
     }
@@ -535,6 +575,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let focused = self.focused_pane(window, cx);
+        let accent = cx.tokens().colors.border.focus;
+        let sidebar = self.render_sidebar(window, cx).into_any_element();
         let t = cx.tokens();
         let (bg, border, scrim) = (
             t.components.sidebar.background,
@@ -569,8 +612,42 @@ impl Shell {
                     .border_r_1()
                     .border_color(border)
                     .shadow_lg()
-                    .child(self.render_sidebar(window, cx)),
+                    .child(self.pane_frame(Pane::Folders, focused, accent, sidebar)),
             )
+    }
+}
+
+impl Shell {
+    /// A pane's focus and key context, and the line that shows it has focus.
+    fn pane_frame(
+        &self,
+        pane: Pane,
+        focused: Option<Pane>,
+        accent: Hsla,
+        child: impl IntoElement,
+    ) -> Div {
+        let context = match pane {
+            Pane::Folders => "Folders",
+            Pane::List => "List",
+            Pane::Reader => "Reader",
+        };
+        div()
+            .relative()
+            .size_full()
+            .track_focus(self.pane_focus(pane))
+            .key_context(context)
+            .child(child)
+            .when(focused == Some(pane), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.))
+                        .bg(accent),
+                )
+            })
     }
 }
 
@@ -598,13 +675,7 @@ impl Render for Shell {
             .id("shell")
             .key_context("Shell")
             .track_focus(&self.focus)
-            .on_action(cx.listener(Self::toggle_sidebar))
-            .on_action(cx.listener(Self::toggle_density))
-            .on_action(cx.listener(Self::text_larger))
-            .on_action(cx.listener(Self::text_smaller))
-            .on_action(cx.listener(Self::text_reset))
-            .on_action(cx.listener(Self::cycle_appearance))
-            .on_action(cx.listener(Self::close_menu))
+            .on_action(cx.listener(Self::run_action))
             .relative()
             .size_full()
             .bg(bg)
@@ -616,6 +687,7 @@ impl Render for Shell {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .key_context("Panes")
                     .child(self.render_panes(window, cx))
                     .when(overlay, |this| {
                         this.child(self.render_sidebar_overlay(window, cx))
@@ -623,10 +695,11 @@ impl Render for Shell {
             )
             .child(self.render_status_bar(cx))
             .children(self.render_settings_menu(window, cx))
+            .children(self.render_palette(cx))
     }
 }
 
-fn folder_path(store: &MailStore, id: MailboxId) -> Vec<String> {
+pub(crate) fn folder_path(store: &MailStore, id: MailboxId) -> Vec<String> {
     let mut path = Vec::new();
     let mut current = Some(id);
     while let Some(id) = current {

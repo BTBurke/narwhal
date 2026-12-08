@@ -12,19 +12,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::message_list::options::Density;
-use crate::shell::{Shell, ToggleDensity, ToggleSidebar};
+use crate::shell::Shell;
 use crate::theme::{ActiveTokens as _, AppTheme, AppearanceSetting, TextRole as _};
 
 const WIDTH: f32 = 248.;
-
-/// How a shortcut is written on this platform.
-fn shortcut(key: &str) -> SharedString {
-    if cfg!(target_os = "macos") {
-        format!("⌘⇧{key}").into()
-    } else {
-        format!("Ctrl+Shift+{key}").into()
-    }
-}
 
 type PickFn = Box<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
 
@@ -67,15 +58,25 @@ impl Shell {
         let setting = cx.global::<AppTheme>().setting();
         let density = self.row_options().density;
         let sidebar_open = self.sidebar_open(window);
+        let density_keys = self.keymap.shortcut("toggle-density");
+        let sidebar_keys = self.keymap.shortcut("toggle-sidebar");
+        let theme_keys = |value: AppearanceSetting| {
+            let arg = match value {
+                AppearanceSetting::System => "system",
+                AppearanceSetting::Light => "light",
+                AppearanceSetting::Dark => "dark",
+            };
+            self.keymap.shortcut(&format!("set-theme {arg}"))
+        };
 
         let density_choice = |id, label, value: Density| Choice {
             id,
             label,
             selected: density == value,
-            shortcut: (density != value).then(|| shortcut("D")),
-            on_pick: Box::new(move |this: &mut Shell, window, cx| {
+            shortcut: (density != value).then(|| density_keys.clone()).flatten(),
+            on_pick: Box::new(move |this: &mut Shell, _, cx| {
                 if this.row_options().density != value {
-                    this.toggle_density(&ToggleDensity, window, cx);
+                    this.toggle_density(cx);
                 }
             }),
         };
@@ -83,23 +84,19 @@ impl Shell {
             id,
             label,
             selected: setting == value,
-            shortcut: None,
+            shortcut: theme_keys(value),
             on_pick: Box::new(move |this: &mut Shell, _, cx| this.set_appearance(value, cx)),
         };
         let sidebar_choice = |id, label, open: bool| Choice {
             id,
             label,
             selected: sidebar_open == open,
-            shortcut: (sidebar_open != open).then(|| {
-                SharedString::from(if cfg!(target_os = "macos") {
-                    "⌘\\"
-                } else {
-                    "Ctrl+\\"
-                })
-            }),
+            shortcut: (sidebar_open != open)
+                .then(|| sidebar_keys.clone())
+                .flatten(),
             on_pick: Box::new(move |this: &mut Shell, window, cx| {
                 if this.sidebar_open(window) != open {
-                    this.toggle_sidebar(&ToggleSidebar, window, cx);
+                    this.toggle_sidebar(window, cx);
                 }
             }),
         };
@@ -225,7 +222,7 @@ impl Shell {
 }
 
 impl Shell {
-    fn set_appearance(&mut self, value: AppearanceSetting, cx: &mut Context<Self>) {
+    pub(crate) fn set_appearance(&mut self, value: AppearanceSetting, cx: &mut Context<Self>) {
         crate::theme::set_appearance(value, cx);
         self.set_appearance_setting(value, cx);
     }
