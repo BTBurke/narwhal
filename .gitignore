@@ -15,3 +15,4 @@ node_modules/
 
 # Impeccable brand working files (comps, traces, previews)
 /.impeccable/brand/
+testdata/
