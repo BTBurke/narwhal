@@ -1,12 +1,13 @@
 //! The reading pane: a header (subject, sender, recipients, date) over the
 //! body. Markdown goes through `TextView`; plain text keeps its line breaks.
 
-use fixtures::{BodyFormat, ContactId, MailStore};
+use fixtures::{BodyFormat, ContactId, MailStore, MessageId};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, text::TextView, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::tz::TimeZone;
+use serde::{Deserialize, Serialize};
 
 use crate::empty::empty_state;
 use crate::message_list::data::{hue_from, initials};
@@ -92,179 +93,24 @@ impl Shell {
                 .into_any_element();
         };
 
-        // Bodies are generated on demand; keep the open one between frames.
-        // Real messages are parsed by `render_mail_body` instead.
-        let body: SharedString = if self.store.message(id).format == BodyFormat::Rfc822 {
-            SharedString::default()
-        } else {
-            if self.body.as_ref().is_none_or(|(cached, _)| *cached != id) {
-                self.body = Some((id, self.store.body(id).into()));
-            }
-            self.body.as_ref().expect("just filled").1.clone()
-        };
-        let mail_body = (self.store.message(id).format == BodyFormat::Rfc822)
-            .then(|| self.render_mail_body(id, _window, cx));
+        if self.store.message(id).format == BodyFormat::Rfc822 {
+            return self.render_mail(id, cx);
+        }
 
-        let store = &self.store;
-        let m = store.message(id);
-        let from = store.contact(m.from);
+        // Bodies are generated on demand; keep the open one between frames.
+        if self.body.as_ref().is_none_or(|(cached, _)| *cached != id) {
+            self.body = Some((id, self.store.body(id).into()));
+        }
+        let body = self.body.as_ref().expect("just filled").1.clone();
+
+        let m = self.store.message(id);
+        let header = render_header(&HeaderData::new(&self.store, id), cx);
         let t = cx.tokens();
         let rd = t.components.reader.clone();
         let ty = t.typography.reader.clone();
-        let tone = t.avatar;
-        let hover = t.colors.state.hover;
-        let radius = t.shape.radius_md;
-        let date = m
-            .received_at
-            .to_zoned_datetime(TimeZone::system())
-            .strftime("%a %-d %b %Y, %H:%M")
-            .to_string();
-        let hue = match &from.atproto {
-            Some(at) => f32::from(at.avatar_hue) / 360.,
-            None => hue_from(&from.email),
-        };
-
-        let label =
-            |text: &'static str| div().w(px(28.)).flex_none().text_color(rd.meta).child(text);
-        // Reply and the rest aren't built yet; the buttons hold their place.
-        let action = |id: &'static str, icon: IconName, tip: &'static str| {
-            div()
-                .id(id)
-                .size(px(32.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(radius)
-                .text_color(rd.sender)
-                .hover(move |s| s.bg(hover))
-                .child(Icon::new(icon))
-                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-        };
-        let header = v_flex()
-            .gap_4()
-            .child(
-                h_flex()
-                    .gap_4()
-                    .items_start()
-                    .pb_4()
-                    .border_b_1()
-                    .border_color(rd.rule)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_role(&ty.subject)
-                            .text_color(rd.subject)
-                            .child(m.subject.clone()),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .gap_1()
-                            .child(action("reply", IconName::Reply, "Reply (not built yet)"))
-                            .child(action(
-                                "reply-all",
-                                IconName::ReplyAll,
-                                "Reply all (not built yet)",
-                            ))
-                            .child(action(
-                                "forward",
-                                IconName::Forward,
-                                "Forward (not built yet)",
-                            ))
-                            .child(action("more", IconName::Ellipsis, "More (not built yet)")),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_start()
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(48.))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(hsla(
-                                hue,
-                                f32::from(tone.saturation) / 100.,
-                                f32::from(tone.lightness) / 100.,
-                                1.,
-                            ))
-                            .text_color(tone.text)
-                            .text_size(ty.sender.size)
-                            .font_weight(ty.sender.weight)
-                            .child(initials(&from.name)),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(
-                                // Name, handle and date share a line; the
-                                // date never wraps and the handle gives way
-                                // first.
-                                h_flex()
-                                    .gap_2()
-                                    .items_baseline()
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_role(&ty.sender)
-                                            .text_color(rd.sender)
-                                            .child(from.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_role(&ty.meta)
-                                            .map(|d| match from.atproto.as_ref() {
-                                                Some(at) => d
-                                                    .text_color(rd.identity)
-                                                    .child(format!("@{}", at.handle)),
-                                                None => {
-                                                    d.text_color(rd.meta).child(from.email.clone())
-                                                }
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_role(&ty.meta)
-                                            .text_color(rd.meta)
-                                            .child(date),
-                                    ),
-                            )
-                            .child(
-                                h_flex().text_role(&ty.meta).child(label("To")).child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(people(store, &m.to)),
-                                ),
-                            )
-                            .when(!m.cc.is_empty(), |list| {
-                                list.child(
-                                    h_flex().text_role(&ty.meta).child(label("Cc")).child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .child(people(store, &m.cc)),
-                                    ),
-                                )
-                            }),
-                    ),
-            );
 
         let body = match m.format {
-            BodyFormat::Rfc822 => mail_body.expect("rendered above"),
+            BodyFormat::Rfc822 => unreachable!("handled above"),
             BodyFormat::Markdown => div()
                 .text_role(&ty.body)
                 .text_color(rd.body)
@@ -303,85 +149,18 @@ impl Shell {
                     .into_any_element()
             }
         };
-        let attachments = m.attachments.iter().enumerate().map(|(ix, a)| {
-            h_flex()
-                .id(("attachment", ix))
-                .gap_3()
-                .px_4()
-                .py_3()
-                .rounded(radius)
-                .border_1()
-                .border_color(rd.attachment_border)
-                .child(
-                    Icon::new(IconName::FileText)
-                        .size(px(22.))
-                        .text_color(rd.meta),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_role(&ty.sender)
-                                .font_weight(ty.body.weight)
-                                .text_color(rd.body)
-                                .child(a.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_role(&ty.meta)
-                                .text_color(rd.meta)
-                                .child(human_size(a.size)),
-                        ),
-                )
-                .child(action(
-                    "download",
-                    IconName::Download,
-                    "Download (not built yet)",
-                ))
-        });
-        let fill = m.format == BodyFormat::Rfc822 && self.virtual_body();
+        let attachments = m
+            .attachments
+            .iter()
+            .map(AttachmentData::from)
+            .enumerate()
+            .map(|(ix, a)| attachment_card(ix, &a, cx));
         let body = v_flex()
             .gap_6()
-            .when(fill, |col| col.size_full())
             .child(body)
             .children(attachments)
             .into_any_element();
-        let measure = ty.body.size * MEASURE_EM + px(64.);
-
-        if m.format == BodyFormat::Rfc822 && self.virtual_body() {
-            // The body scrolls itself; the header stays above it.
-            return v_flex()
-                .id("reader")
-                .size_full()
-                .bg(cx.tokens().components.reader.background)
-                .font_family(crate::theme::font(
-                    &cx.tokens().typography.fonts.reading,
-                    cx,
-                ))
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(measure)
-                        .px_8()
-                        .pt_6()
-                        .pb_4()
-                        .child(header),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .max_w(measure)
-                        .px_8()
-                        .child(body),
-                )
-                .children(crate::reader_timing::marker())
-                .into_any_element();
-        }
+        let measure = reader_measure(cx);
 
         div()
             .id("reader")
@@ -406,4 +185,265 @@ impl Shell {
             .children(crate::reader_timing::marker())
             .into_any_element()
     }
+}
+
+/// The reading column: body text at a comfortable measure plus padding.
+pub(crate) fn reader_measure(cx: &App) -> Pixels {
+    cx.tokens().typography.reader.body.size * MEASURE_EM + px(64.)
+}
+
+/// What the message header shows, as plain data, so a real message can
+/// carry it into its `TextView` and scroll it away with the body.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct HeaderData {
+    subject: String,
+    from_name: String,
+    /// The sender's ATproto handle, or their address.
+    from_detail: String,
+    identity: bool,
+    date: String,
+    to: String,
+    cc: Option<String>,
+    hue: f32,
+    initials: String,
+}
+
+impl HeaderData {
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    pub fn new(store: &MailStore, id: MessageId) -> Self {
+        let m = store.message(id);
+        let from = store.contact(m.from);
+        Self {
+            subject: m.subject.clone(),
+            from_name: from.name.clone(),
+            from_detail: match &from.atproto {
+                Some(at) => format!("@{}", at.handle),
+                None => from.email.clone(),
+            },
+            identity: from.atproto.is_some(),
+            date: m
+                .received_at
+                .to_zoned_datetime(TimeZone::system())
+                .strftime("%a %-d %b %Y, %H:%M")
+                .to_string(),
+            to: people(store, &m.to),
+            cc: (!m.cc.is_empty()).then(|| people(store, &m.cc)),
+            hue: match &from.atproto {
+                Some(at) => f32::from(at.avatar_hue) / 360.,
+                None => hue_from(&from.email),
+            },
+            initials: initials(&from.name),
+        }
+    }
+}
+
+/// A header button. Reply and the rest aren't built yet; they hold their
+/// place.
+fn action(id: &'static str, icon: IconName, tip: &'static str, cx: &App) -> Stateful<Div> {
+    let t = cx.tokens();
+    let hover = t.colors.state.hover;
+    div()
+        .id(id)
+        .size(px(32.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(t.shape.radius_md)
+        .text_color(t.components.reader.sender)
+        .hover(move |s| s.bg(hover))
+        .child(Icon::new(icon))
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+}
+
+pub(crate) fn render_header(h: &HeaderData, cx: &App) -> AnyElement {
+    let t = cx.tokens();
+    let rd = t.components.reader.clone();
+    let ty = t.typography.reader.clone();
+    let tone = t.avatar;
+    let label = |text: &'static str| div().w(px(28.)).flex_none().text_color(rd.meta).child(text);
+    v_flex()
+        .gap_4()
+        .child(
+            h_flex()
+                .gap_4()
+                .items_start()
+                .pb_4()
+                .border_b_1()
+                .border_color(rd.rule)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_role(&ty.subject)
+                        .text_color(rd.subject)
+                        .child(h.subject.clone()),
+                )
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1()
+                        .child(action(
+                            "reply",
+                            IconName::Reply,
+                            "Reply (not built yet)",
+                            cx,
+                        ))
+                        .child(action(
+                            "reply-all",
+                            IconName::ReplyAll,
+                            "Reply all (not built yet)",
+                            cx,
+                        ))
+                        .child(action(
+                            "forward",
+                            IconName::Forward,
+                            "Forward (not built yet)",
+                            cx,
+                        ))
+                        .child(action(
+                            "more",
+                            IconName::Ellipsis,
+                            "More (not built yet)",
+                            cx,
+                        )),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap_3()
+                .items_start()
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(48.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(hsla(
+                            h.hue,
+                            f32::from(tone.saturation) / 100.,
+                            f32::from(tone.lightness) / 100.,
+                            1.,
+                        ))
+                        .text_color(tone.text)
+                        .text_size(ty.sender.size)
+                        .font_weight(ty.sender.weight)
+                        .child(h.initials.clone()),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            // Name, handle and date share a line; the date
+                            // never wraps and the handle gives way first.
+                            h_flex()
+                                .gap_2()
+                                .items_baseline()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_role(&ty.sender)
+                                        .text_color(rd.sender)
+                                        .child(h.from_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_role(&ty.meta)
+                                        .text_color(if h.identity { rd.identity } else { rd.meta })
+                                        .child(h.from_detail.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_role(&ty.meta)
+                                        .text_color(rd.meta)
+                                        .child(h.date.clone()),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .text_role(&ty.meta)
+                                .child(label("To"))
+                                .child(div().flex_1().min_w_0().truncate().child(h.to.clone())),
+                        )
+                        .when_some(h.cc.clone(), |list, cc| {
+                            list.child(
+                                h_flex()
+                                    .text_role(&ty.meta)
+                                    .child(label("Cc"))
+                                    .child(div().flex_1().min_w_0().truncate().child(cc)),
+                            )
+                        }),
+                ),
+        )
+        .into_any_element()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct AttachmentData {
+    name: String,
+    size: u64,
+}
+
+impl From<&fixtures::Attachment> for AttachmentData {
+    fn from(a: &fixtures::Attachment) -> Self {
+        Self {
+            name: a.name.clone(),
+            size: a.size,
+        }
+    }
+}
+
+pub(crate) fn attachment_card(ix: usize, a: &AttachmentData, cx: &App) -> AnyElement {
+    let t = cx.tokens();
+    let rd = t.components.reader.clone();
+    let ty = t.typography.reader.clone();
+    h_flex()
+        .id(("attachment", ix))
+        .gap_3()
+        .px_4()
+        .py_3()
+        .rounded(t.shape.radius_md)
+        .border_1()
+        .border_color(rd.attachment_border)
+        .child(
+            Icon::new(IconName::FileText)
+                .size(px(22.))
+                .text_color(rd.meta),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_role(&ty.sender)
+                        .font_weight(ty.body.weight)
+                        .text_color(rd.body)
+                        .child(a.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_role(&ty.meta)
+                        .text_color(rd.meta)
+                        .child(human_size(a.size)),
+                ),
+        )
+        .child(action(
+            "download",
+            IconName::Download,
+            "Download (not built yet)",
+            cx,
+        ))
+        .into_any_element()
 }

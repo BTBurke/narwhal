@@ -295,6 +295,23 @@ fn split_space(s: &str) -> (&str, &str, &str) {
     (&s[..core_start], &s[core_start..core_end], &s[core_end..])
 }
 
+/// Plain text as Markdown: blank lines separate paragraphs, line breaks
+/// stay line breaks, and nothing in the text is read as syntax.
+pub fn plain_to_markdown(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .split("\n\n")
+        .map(|para| {
+            let lines: Vec<String> = para
+                .lines()
+                .map(|l| escape_line_starts(&escape(l.trim_end(), false)))
+                .collect();
+            lines.join("\\\n")
+        })
+        .filter(|p| !p.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// Escape Markdown punctuation in text.
 fn escape(text: &str, in_table: bool) -> String {
     let mut out = String::with_capacity(text.len());
@@ -433,6 +450,14 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("\"Fee\""), "{out}");
+    }
+
+    #[test]
+    fn plain_text() {
+        assert_eq!(
+            plain_to_markdown("Hi *all*\r\n- not a list\r\n\r\nBye"),
+            "Hi \\*all\\*\\\n\\- not a list\n\nBye"
+        );
     }
 
     #[test]

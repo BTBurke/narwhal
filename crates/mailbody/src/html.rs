@@ -782,6 +782,52 @@ fn data_table(table: &Handle, ctx: &Ctx) -> Vec<Block> {
 
 /// Tidy the converted document: merge receipt rows that were separate
 /// tables, drop repeated images and rules at the edges.
+/// Longest paragraph, in characters, that still counts as one short line.
+const SHORT_LINE: usize = 60;
+
+fn short_line(inlines: &[Inline]) -> bool {
+    let mut chars = 0;
+    for i in inlines {
+        match i {
+            Inline::Text { text, .. } => chars += text.chars().count(),
+            Inline::Break | Inline::Image(_) => return false,
+        }
+    }
+    chars <= SHORT_LINE
+}
+
+/// Runs of short one-line paragraphs (a list of social links, a date over
+/// a time, a label over its value) read as one group: join them into one
+/// paragraph with line breaks instead of a blank line between each.
+pub fn group_short_lines(blocks: &mut Vec<Block>) {
+    let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
+    // Whether the last block in `out` is a group still open to more lines.
+    let mut open = false;
+    for b in blocks.drain(..) {
+        match b {
+            Block::Paragraph(inlines) if short_line(&inlines) => {
+                if open && let Some(Block::Paragraph(group)) = out.last_mut() {
+                    group.push(Inline::Break);
+                    group.extend(inlines);
+                } else {
+                    out.push(Block::Paragraph(inlines));
+                }
+                open = true;
+            }
+            mut other => {
+                match &mut other {
+                    Block::Quote(inner) => group_short_lines(inner),
+                    Block::List { items, .. } => items.iter_mut().for_each(group_short_lines),
+                    _ => {}
+                }
+                out.push(other);
+                open = false;
+            }
+        }
+    }
+    *blocks = out;
+}
+
 pub fn tidy(blocks: &mut Vec<Block>) {
     let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
     for b in blocks.drain(..) {
@@ -860,6 +906,24 @@ mod tests {
     fn big_bold_text_is_heading() {
         let b = to_blocks(r#"<div style="font-size:28px;font-weight:700">Winter sale</div>"#);
         assert!(matches!(b[0], Block::Heading(2, _)));
+    }
+
+    #[test]
+    fn short_lines_group() {
+        let mut b = to_blocks(
+            "<p>Facebook</p><p>LinkedIn</p><h2>Next</h2><p>Dec 6</p><p>9:55 AM</p><p>A paragraph long enough that it would wrap onto a second line at the measure.</p><p>Alone</p>",
+        );
+        group_short_lines(&mut b);
+        assert_eq!(
+            text(&b),
+            [
+                "Facebook\nLinkedIn",
+                "Next",
+                "Dec 6\n9:55 AM",
+                "A paragraph long enough that it would wrap onto a second line at the measure.",
+                "Alone"
+            ]
+        );
     }
 
     #[test]

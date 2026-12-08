@@ -14,25 +14,104 @@ use gpui_kit::base::markdown_ast::Node;
 use gpui_kit::component::{Icon, h_flex, text::TextView, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use mailbody::{IMAGE_FENCE, ImageBlock, Reader, ReaderBody, TABLE_FENCE, TableCell};
+use std::rc::Rc;
+
+use mailbody::{IMAGE_FENCE, ImageBlock, ReaderBody, TABLE_FENCE, TableCell};
+use serde::{Deserialize, Serialize};
+
+use crate::reader::{AttachmentData, HeaderData, attachment_card, reader_measure, render_header};
 
 use crate::theme::{ActiveTokens as _, TextRole as _};
 
-/// A parsed message, kept while it is open.
+/// Info strings of the blocks the app adds around the message's own
+/// Markdown: the header (with the view-online banner) and attachments.
+const HEADER_FENCE: &str = "mail-header";
+const ATTACHMENTS_FENCE: &str = "mail-attachments";
+/// Room below the last line, inside the scrolling list.
+const END_FENCE: &str = "mail-end";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BannerData {
+    view_online: Option<String>,
+    remote_images: usize,
+    mostly_images: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct HeaderBlock {
+    header: HeaderData,
+    banner: BannerData,
+}
+
+/// A parsed message, kept while it is open: the Markdown the reader shows,
+/// header and attachments included so they scroll with the body.
 pub(crate) struct OpenMail {
-    pub reader: Reader,
     pub markdown: SharedString,
 }
 
+fn fence(info: &str, data: &impl Serialize) -> String {
+    let json = serde_json::to_string(data).expect("plain data serializes");
+    format!("```{info}\n{json}\n```")
+}
+
 impl OpenMail {
-    pub fn parse(raw: &[u8]) -> Self {
+    fn parse(raw: &[u8], header: HeaderData, attachments: Vec<AttachmentData>) -> Self {
         let (_, reader) = mailbody::reader_from_raw(raw);
-        let markdown = match &reader.body {
-            ReaderBody::Markdown(md) => md.clone().into(),
-            _ => SharedString::default(),
+        let banner = BannerData {
+            view_online: reader.view_online.clone(),
+            remote_images: reader.stats.remote_images,
+            mostly_images: reader.stats.mostly_images(),
         };
-        Self { reader, markdown }
+        let body = match &reader.body {
+            ReaderBody::Markdown(md) => md.clone(),
+            ReaderBody::Plain(text) => mailbody::markdown::plain_to_markdown(text),
+            ReaderBody::Empty => "*This message has no text.*".to_owned(),
+        };
+        let mut parts = vec![fence(HEADER_FENCE, &HeaderBlock { header, banner }), body];
+        if !attachments.is_empty() {
+            parts.push(fence(ATTACHMENTS_FENCE, &attachments));
+        }
+        parts.push(fence(END_FENCE, &()));
+        Self {
+            markdown: parts.join("\n\n").into(),
+        }
     }
+}
+
+fn render_header_block(
+    node: &gpui_kit::base::MarkdownNode,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(block) = node.data::<HeaderBlock>() else {
+        return div().into_any_element();
+    };
+    v_flex()
+        .pt_6()
+        .pb_2()
+        .gap_5()
+        .child(render_header(&block.header, cx))
+        .children(banner(&block.banner, cx))
+        .into_any_element()
+}
+
+fn render_attachments(
+    node: &gpui_kit::base::MarkdownNode,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(list) = node.data::<Vec<AttachmentData>>() else {
+        return div().into_any_element();
+    };
+    v_flex()
+        .pt_2()
+        .gap_3()
+        .children(
+            list.iter()
+                .enumerate()
+                .map(|(ix, a)| attachment_card(ix, a, cx)),
+        )
+        .into_any_element()
 }
 
 /// The host of a URL, for showing where a link goes.
@@ -72,6 +151,17 @@ fn parse_fence(
     };
     match code.lang.as_deref() {
         Some(IMAGE_FENCE) => image_node(&code.value),
+        // Copying across the header gives the subject, not the JSON.
+        Some(HEADER_FENCE) => {
+            let block: HeaderBlock = serde_json::from_str(&code.value).ok()?;
+            let text = block.header.subject().to_owned();
+            Some(gpui_kit::base::MarkdownNode::new(HEADER_FENCE, block).text(text))
+        }
+        Some(END_FENCE) => Some(gpui_kit::base::MarkdownNode::new(END_FENCE, ()).text("")),
+        Some(ATTACHMENTS_FENCE) => {
+            let list: Vec<AttachmentData> = serde_json::from_str(&code.value).ok()?;
+            Some(gpui_kit::base::MarkdownNode::new(ATTACHMENTS_FENCE, list).text(""))
+        }
         Some(TABLE_FENCE) => {
             let rows: Vec<Vec<TableCell>> = serde_json::from_str(&code.value).ok()?;
             let text = rows
@@ -238,130 +328,126 @@ fn render_table(node: &gpui_kit::base::MarkdownNode, _: &mut Window, cx: &mut Ap
 
 impl crate::shell::Shell {
     /// The open real message, parsed once and kept while it stays open.
-    pub(crate) fn open_mail(&mut self, id: MessageId) -> Option<std::rc::Rc<OpenMail>> {
+    fn open_mail(&mut self, id: MessageId) -> Option<Rc<OpenMail>> {
         if self.mail.as_ref().is_none_or(|(cached, _)| *cached != id) {
             let raw = self.store.raw(id)?;
-            self.mail = Some((id, std::rc::Rc::new(OpenMail::parse(&raw))));
+            let header = HeaderData::new(&self.store, id);
+            let attachments = self
+                .store
+                .message(id)
+                .attachments
+                .iter()
+                .map(AttachmentData::from)
+                .collect();
+            self.mail = Some((id, Rc::new(OpenMail::parse(&raw, header, attachments))));
         }
         self.mail.as_ref().map(|(_, m)| m.clone())
     }
 
-    /// Real mail scrolls through the TextView's own virtualised list, with
-    /// the header held above it: laying out a whole newsletter every frame
-    /// ran at 35-40 fps in release, the list at 55-60. `MAIL_READER_LIST=0`
-    /// brings back the single scrolling page for comparison.
-    pub(crate) fn virtual_body(&self) -> bool {
-        static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-            std::env::var_os("MAIL_READER_LIST").is_none_or(|v| v != "0")
-        });
-        *ON
-    }
-
-    pub(crate) fn render_mail_body(
-        &mut self,
-        id: MessageId,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let virtual_body = self.virtual_body();
+    /// The reading pane for a real message. The whole message, header
+    /// included, is one `TextView` in its virtualised list mode: laying out
+    /// a long newsletter in full every frame ran at 35-40 fps in release,
+    /// the list at 55-60.
+    pub(crate) fn render_mail(&mut self, id: MessageId, cx: &mut Context<Self>) -> AnyElement {
         let Some(mail) = self.open_mail(id) else {
             return div().into_any_element();
         };
         let t = cx.tokens();
         let rd = t.components.reader.clone();
         let ty = t.typography.reader.clone();
-
-        let banner = banner(&mail.reader, cx);
-        let body = match &mail.reader.body {
-            ReaderBody::Markdown(_) => TextView::markdown(("mail", id.0), mail.markdown.clone())
-                .selectable(true)
-                // Mail HTML is untrusted; the converter escapes it, and this
-                // keeps anything that slips through as text.
-                .markdown_extensions(gpui_kit::base::MarkdownExtensions::default().raw_html(false))
-                .link_tooltip(|url, window, cx| url_tooltip(url, window, cx))
-                .markdown_block_parser(parse_fence)
-                .markdown_block_renderer(IMAGE_FENCE, render_images)
-                .markdown_block_renderer(TABLE_FENCE, render_table)
-                .scrollable(virtual_body)
-                .when(virtual_body, |view| view.pr_4())
-                .into_any_element(),
-            ReaderBody::Plain(text) => div().child(text.clone()).into_any_element(),
-            ReaderBody::Empty => div()
-                .text_color(rd.meta)
-                .child("This message has no text.")
-                .into_any_element(),
-        };
+        let body = TextView::markdown(("mail", id.0), mail.markdown.clone())
+            .selectable(true)
+            // Mail HTML is untrusted; the converter escapes it, and this
+            // keeps anything that slips through as text.
+            .markdown_extensions(gpui_kit::base::MarkdownExtensions::default().raw_html(false))
+            .link_tooltip(|url, window, cx| url_tooltip(url, window, cx))
+            .markdown_block_parser(parse_fence)
+            .markdown_block_renderer(HEADER_FENCE, render_header_block)
+            .markdown_block_renderer(IMAGE_FENCE, render_images)
+            .markdown_block_renderer(TABLE_FENCE, render_table)
+            .markdown_block_renderer(ATTACHMENTS_FENCE, render_attachments)
+            .markdown_block_renderer(END_FENCE, |_, _, _| div().h_6())
+            .scrollable(true)
+            // The scrollbar overlays the list, which clips its rows short
+            // of their laid-out width; keep text clear of it.
+            .pr_4();
         v_flex()
-            .gap_5()
-            .when(virtual_body, |col| col.size_full())
-            .children(banner)
+            .id("reader")
+            .size_full()
+            .bg(rd.background)
+            .font_family(crate::theme::font(
+                &cx.tokens().typography.fonts.reading,
+                cx,
+            ))
             .child(
                 div()
-                    .when(virtual_body, |d| d.flex_1().min_h_0())
+                    .size_full()
+                    .max_w(reader_measure(cx))
+                    .pl_8()
+                    .pr_4()
                     .text_role(&ty.body)
                     .text_color(rd.body)
                     .child(body),
             )
+            .children(crate::reader_timing::marker())
             .into_any_element()
     }
 }
 
 /// Above the body: the sender's hosted copy, and how many images are off.
-fn banner(reader: &Reader, cx: &App) -> Option<AnyElement> {
+fn banner(b: &BannerData, cx: &App) -> Option<AnyElement> {
     let t = cx.tokens();
     let rd = t.components.reader.clone();
     let ty = t.typography.reader.clone();
     let radius = t.shape.radius_md;
     let hover = t.colors.state.hover;
-    let stats = reader.stats;
-    let images = match stats.remote_images {
+    let images = match b.remote_images {
         0 => None,
         1 => Some("1 image not loaded".to_owned()),
         n => Some(format!("{n} images not loaded")),
     };
 
-    let (title, detail): (SharedString, Option<String>) =
-        match (&reader.view_online, stats.mostly_images()) {
-            (Some(url), true) => (
-                "This email is mostly images. Open it in your browser to see it as sent.".into(),
-                Some(
-                    [Some(host(url).to_owned()), images]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                ),
+    let (title, detail): (SharedString, Option<String>) = match (&b.view_online, b.mostly_images) {
+        (Some(url), true) => (
+            "This email is mostly images. Open it in your browser to see it as sent.".into(),
+            Some(
+                [Some(host(url).to_owned()), images]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · "),
             ),
-            (Some(url), false) => (
-                "View in browser".into(),
-                Some(
-                    [Some(host(url).to_owned()), images]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                ),
+        ),
+        (Some(url), false) => (
+            "View in browser".into(),
+            Some(
+                [Some(host(url).to_owned()), images]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · "),
             ),
-            (None, true) => (
-                "This email is mostly images, and remote images are off.".into(),
-                images,
-            ),
-            (None, false) => {
-                // Only a count: one quiet line.
-                return images.map(|text| {
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .text_role(&ty.meta)
-                        .text_color(rd.meta)
-                        .child(Icon::new(IconName::Images).size(px(16.)))
-                        .child(text)
-                        .into_any_element()
-                });
-            }
-        };
+        ),
+        (None, true) => (
+            "This email is mostly images, and remote images are off.".into(),
+            images,
+        ),
+        (None, false) => {
+            // Only a count: one quiet line.
+            return images.map(|text| {
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .text_role(&ty.meta)
+                    .text_color(rd.meta)
+                    .child(Icon::new(IconName::Images).size(px(16.)))
+                    .child(text)
+                    .into_any_element()
+            });
+        }
+    };
 
-    let mostly = stats.mostly_images();
+    let mostly = b.mostly_images;
     let card = h_flex()
         .id("view-online")
         .gap_3()
@@ -406,7 +492,7 @@ fn banner(reader: &Reader, cx: &App) -> Option<AnyElement> {
                     )
                 }),
         );
-    Some(match reader.view_online.clone() {
+    Some(match b.view_online.clone() {
         Some(url) => {
             let tip = url.clone();
             card.cursor_pointer()

@@ -78,6 +78,10 @@ pub fn reader(message: &Message) -> Reader {
     let mut blocks = html::to_blocks(&html);
     resolve_cid(&mut blocks, message);
     let view_online = take_view_online(&mut blocks);
+    html::group_short_lines(&mut blocks);
+    while matches!(blocks.first(), Some(Block::Rule)) {
+        blocks.remove(0);
+    }
     let stats = stats(&blocks);
     let words: Vec<String> = blocks
         .iter()
