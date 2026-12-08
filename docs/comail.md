@@ -169,6 +169,54 @@ and rebases what's still pending on top of the confirmed state.
 
 The only race left is two writers acting within the same round trip, which converges.
 
+## Nothing is ever deleted
+
+comail's grant is `read` + `create` only (`docs/architecture.md`: "no wildcard, update, delete, or
+space management permission"). A deleted message is a tombstone revision: its `message` records,
+revisions, claims and blob stay in the PDS, readable by anyone who can read the space. comail holds
+back compaction on purpose (`docs/personal-contacts-spaces.md`, "Erasure and compaction"): without a
+compare-and-swap on the space `applyWrites`, deleting superseded revisions can race a writer that
+still names them as parents, and a missing parent makes comail's reader reject the mailbox. Full
+erasure is comail's account-level GDPR process. Limits fail closed instead: 4,096 revisions per
+message, 100,000 records for the IMAP allocator.
+
+So: our UI must not promise that "Delete forever" or "Empty Trash" erases content, and we must not
+purge records ourselves (a concurrent writer or comail's IMAP identity records could still reference
+them). Every change is two permanent records, so bulk actions cost write budget for good.
+
+## Local storage and sync
+
+Verification and reduction both work without keeping history locally.
+
+**Commit hash (LtHash, proposal 0016 "Commit digest").** The state is a 2,048-byte buffer of 1,024
+little-endian `u16` lanes (wrapping). Each record is one element: the bytes of
+`{collection}/{rkey}/{record_cid}`, expanded to 2,048 bytes with BLAKE3 in XOF mode, added on create
+and subtracted on delete. The commit's `data` is `sha256(state)`; the empty state is all zeroes.
+`listRepoOps` entries carry `cid` (after) and `prev` (before), so applying an op is "subtract
+`path/prev` if set, add `path/cid` if set". Keep only the 2 KB state and the cursor; no record bodies,
+no key-to-CID map.
+
+**Reduction.** Per message, keep:
+
+- **tombstoned:** a marker for its logical id, so late revisions for it are ignored (a tombstone can't
+  be undone). Drop its versions, revisions and claims.
+- **live:** the reduced state, and per field (`version`, `mailboxIds`, `deletePending`, each keyword)
+  the (revision, operation id) that last set it. A new revision overwrites a field when its
+  (revision, operation id) is higher: a last-writer-wins register per field, identical to replaying
+  the graph in order. Plus the heads, and each revision's height (to check a late revision whose
+  parents are older), about 40 bytes per revision.
+- superseded draft versions: drop.
+
+Local storage then grows with live mail, not history.
+
+**Bootstrap cost.** A fresh device downloads the whole repo as STAR (`getRepo`; records, no blobs):
+every record ever written, deleted spam included. A spam message delivered, filed to Junk and deleted
+leaves about 7 records of a few hundred bytes, so 10,000 of them is ~25-30 MB to download, verify and
+fold away. The same happens when our cursor falls behind a truncated op log. The proposal's healing
+path (`listRecords` with `excludeValues`, then fetch what differs) only helps a mostly-current device.
+Cheaper long-term needs comail: purging tombstoned messages, and rejecting spam at SMTP so it never
+becomes records.
+
 ## Open
 
 - **Concurrent writers.** Each message and folder has its own graph and every write is a create, so
