@@ -107,12 +107,40 @@ RFC 3339 `createdAt`, folders that exist, no live fields after a tombstone, revi
 Our writer must check every batch against a reimplementation of these rules before sending it, and
 tests must cover it with recorded fixtures.
 
+## Sending
+
+Observed 2026-12-08. comail's webmail sends with `POST https://inbox.comail.at/api/mail/submissions`,
+a cookie-authenticated REST route of comail's private Inbox server (not JMAP, no public API). On the
+PDS that produces:
+
+1. **Sent copy** (Inbox server): `message` with `sourceKey: "webmail-send:<operation id>"`,
+   `initialMailbox: "Sent"`, logical id from that source key; root revision in Sent with `$seen`.
+   Its `requestDigest` is the native-create form: `comail-authority-v3-create-request-v1\0` +
+   canonical: user DID, source key, mailbox ids `[sent folder id]`, keywords `["$seen"]`, raw bytes.
+2. **`submissionIntent`** (Inbox server), a few seconds later: `sender`, `recipients`, `fingerprint`
+   (the Sent copy's delivery fingerprint), `logicalMessageId`, `operationId` (same id as the source
+   key), `notBefore` (about 3 s ahead; probably the undo-send window), optional `dsnNotify`.
+3. **`submissionAttempt`** (relay): `decision: "send"`, claim token, recipients.
+4. **`submissionResult`** (relay): per-recipient status and SMTP code.
+
+These records use a third encoding: fields as 4-byte big-endian length + bytes, lists as 4-byte
+count + fields.
+
+- intent key: `submission-` + SHA-256(`comail-pds-submission-intent-v1\0`, user DID, operation id)
+- attempt/result key: `decision-` + SHA-256(`comail-pds-submission-decision-v1\0`, user DID,
+  operation id, attempt as 4-byte big-endian)
+- intent `requestDigest`: SHA-256(`comail-pds-submission-request-v1\0`, user DID, operation id,
+  logical id, fingerprint, sender, recipients (list), notBefore, dsnNotify (list))
+
+All verified against two real sends. Untested: whether the relay acts on an intent that comail's
+Inbox server didn't write.
+
 ## Open
 
 - **Concurrent writers.** The graph is built for several writers, but comail notes single-writer
   assumptions for folder deletion and IMAP UID allocation. Avoid folder deletion; ask whether a
   third-party writer next to the broker is supported.
-- **Sending.** `submissionIntent` records queue mail for comail's relay. Whether a third-party client
-  may write them (and what `fingerprint` / `requestDigest` must be) is untested.
+- **Sending.** Whether the relay sends an intent written by a third-party client is untested (see
+  [Sending](#sending)).
 - **Stability.** All of this is alpha. Pin to the record versions seen, refuse unknown ones, and keep
   in touch with comail's developer.
