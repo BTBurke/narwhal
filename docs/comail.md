@@ -137,16 +137,37 @@ count + fields.
 
 All verified against two real sends.
 
-**Writing the records is not enough to send.** Tested 2026-12-08: a correct Sent copy and intent
-written directly appeared in the webmail's Sent folder, but the relay never claimed it (comail's own
-intents are claimed within ~4 s of `notBefore`). The relay doesn't watch the PDS. comail's Inbox
-server registers each send through the broker's `/v3/submissions/*` routes, authorised by tokens
-only Inbox and the relay hold, and the relay claims what it's handed. comail publishes no SMTP
-submission, IMAP or JMAP endpoint (no SRV records, no `/.well-known/jmap`).
+**A client can send by writing the records.** Tested 2026-12-08: a Sent copy and intent written
+directly were delivered, DKIM-signed by comail (four signatures, RSA and Ed25519, `d=comail.at`),
+DMARC aligned, with our headers and body unchanged. But the relay doesn't watch the PDS: comail's
+Inbox server hands it each webmail send through the broker's token-protected `/v3/submissions/*`
+routes (claimed ~4 s after `notBefore`), and anything else waits for a periodic sweep. Ours was
+claimed 18 minutes after `notBefore`; delivery after the claim took 3 s. Latency to raise with comail.
 
-So a third-party client can't send through comail today. Options: ask comail for a client-facing
-submission path (e.g. the relay claiming intents it learns of from space notifications, or an
-OAuth-authenticated submission API), or send through another provider.
+Outgoing mail carries `X-Atmos-Member-Did` and a `Feedback-ID` containing the sender's DID, so
+recipients can link the address to the atproto identity.
+
+comail publishes no SMTP submission, IMAP or JMAP endpoint (no SRV records, no `/.well-known/jmap`).
+
+## Writing safely
+
+The pattern is a sync engine's (Replicache-style): the client keeps local intents, pushes them, syncs,
+and rebases what's still pending on top of the confirmed state.
+
+1. **Queue intents, not revisions.** "Move X to Archive", "set `$seen` on Y". Apply them to the local
+   view immediately (optimistic), and keep them until confirmed.
+2. **Catch up before writing.** `getLatestCommit` gives the repo's `rev` and `data` (SHA-256 of its
+   LtHash state). If they match ours, we're current. Otherwise `listRepoOps` since our `rev`, apply the
+   ops, and check our LtHash equals `data`: proof the view is complete.
+3. **Build on current heads.** Re-reduce the message; the revision lists every head as a parent,
+   `revision` = max + 1, and carries only the fields the intent changes.
+4. **Check after writing.** `com.atproto.space.applyWrites` has no `swapCommit` (unlike
+   `com.atproto.repo.applyWrites`) and returns no commit `rev`, so a write can't be made conditional.
+   Afterwards, `listRepoOps` from the `rev` we built on: if ops other than ours are in between,
+   re-reduce, and if the intent no longer holds, write one corrective revision. Retry once, not in a
+   loop.
+
+The only race left is two writers acting within the same round trip, which converges.
 
 ## Open
 
@@ -156,6 +177,6 @@ OAuth-authenticated submission API), or send through another provider.
   tombstoning a folder while another writer moves a message into it leaves a live message in a deleted
   folder, which comail's reducer rejects (`live folder`). Never delete folders from our client. IMAP UID
   allocation is comail's; don't write `imapIdentity`.
-- **Sending.** Needs a client-facing path from comail (see [Sending](#sending)).
+- **Sending latency.** Intents from other clients wait for the relay's sweep (18 minutes once). Ask comail for a faster path.
 - **Stability.** All of this is alpha. Pin to the record versions seen, refuse unknown ones, and keep
   in touch with comail's developer.
