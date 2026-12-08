@@ -64,3 +64,8 @@ orca:
 # Browse the accessible tree in a GUI
 accerciser:
     {{in_shell}} accerciser
+
+# Print the reader view (Markdown) of .eml files; add --summary for stats only
+[positional-arguments]
+eml *ARGS:
+    {{in_shell}} cargo run -q -p mailbody --example dump -- "$@"

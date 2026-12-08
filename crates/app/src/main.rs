@@ -4,12 +4,15 @@
 mod assets;
 mod band;
 mod commands;
+mod eml;
 mod empty;
 mod keymap;
 mod layout_state;
+mod mail_body;
 mod message_list;
 mod palette;
 mod reader;
+mod reader_timing;
 mod settings_menu;
 mod shell;
 mod shell_commands;
@@ -29,12 +32,24 @@ use crate::shell::Shell;
 
 fn main() {
     let started = Instant::now();
-    let store = Rc::new(fixtures::generate(&GenerateOptions::default()));
+    let mut store = fixtures::generate(&GenerateOptions::default());
     eprintln!(
         "synthetic mail: {} messages in {:?}",
         store.messages().len(),
         started.elapsed()
     );
+    if let Some(dir) = eml::dir_from_args() {
+        let started = Instant::now();
+        let messages = eml::load(&dir);
+        eprintln!(
+            "eml: {} messages from {} in {:?}",
+            messages.len(),
+            dir.display(),
+            started.elapsed()
+        );
+        store.import("Test mail", messages);
+    }
+    let store = Rc::new(store);
     let layout = LayoutState::load();
 
     gpui_kit::application()

@@ -60,6 +60,8 @@ pub struct Shell {
     pub(crate) collapsed: HashSet<MailboxId>,
     pub(crate) reader_scroll: ScrollHandle,
     pub(crate) body: Option<(MessageId, SharedString)>,
+    /// The open real message, parsed (see [`crate::mail_body`]).
+    pub(crate) mail: Option<(MessageId, Rc<crate::mail_body::OpenMail>)>,
     /// Bumped when the store changes, so the list rebuilds its entries.
     pub(crate) list_revision: u64,
     /// A message to scroll into view on the next frame.
@@ -123,6 +125,7 @@ impl Shell {
             cx.on_release(|this, _| this.layout.save()),
         ];
 
+        crate::reader_timing::watch_frames(window);
         let focus = cx.focus_handle();
         let list_focus = cx.focus_handle();
         window.focus(&list_focus, cx);
@@ -149,6 +152,7 @@ impl Shell {
             collapsed: HashSet::new(),
             reader_scroll: ScrollHandle::new(),
             body: None,
+            mail: None,
             list_revision: 0,
             reveal: None,
             keymap,

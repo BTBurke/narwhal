@@ -12,9 +12,11 @@
 mod body;
 mod corpus;
 mod generate;
+mod import;
 mod model;
 
 pub use generate::{DEFAULT_NOW, GenerateOptions, generate};
+pub use import::{ImportedMessage, RawMessage};
 pub use model::*;
 
 use rand::seq::IndexedRandom;

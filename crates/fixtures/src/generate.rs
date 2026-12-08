@@ -363,7 +363,7 @@ impl Generator {
                 let (name, mime_type) = *pick(&mut self.rng, ATTACHMENTS);
                 Attachment {
                     name: name.to_owned(),
-                    mime_type,
+                    mime_type: mime_type.to_owned(),
                     size: self.rng.random_range(2_000..12_000_000),
                 }
             })

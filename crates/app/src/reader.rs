@@ -71,6 +71,7 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        crate::reader_timing::start();
         let selected = self.selection.len();
         if selected > 1 {
             return empty_state(
@@ -92,10 +93,17 @@ impl Shell {
         };
 
         // Bodies are generated on demand; keep the open one between frames.
-        if self.body.as_ref().is_none_or(|(cached, _)| *cached != id) {
-            self.body = Some((id, self.store.body(id).into()));
-        }
-        let body = self.body.as_ref().expect("just filled").1.clone();
+        // Real messages are parsed by `render_mail_body` instead.
+        let body: SharedString = if self.store.message(id).format == BodyFormat::Rfc822 {
+            SharedString::default()
+        } else {
+            if self.body.as_ref().is_none_or(|(cached, _)| *cached != id) {
+                self.body = Some((id, self.store.body(id).into()));
+            }
+            self.body.as_ref().expect("just filled").1.clone()
+        };
+        let mail_body = (self.store.message(id).format == BodyFormat::Rfc822)
+            .then(|| self.render_mail_body(id, _window, cx));
 
         let store = &self.store;
         let m = store.message(id);
@@ -256,6 +264,7 @@ impl Shell {
             );
 
         let body = match m.format {
+            BodyFormat::Rfc822 => mail_body.expect("rendered above"),
             BodyFormat::Markdown => div()
                 .text_role(&ty.body)
                 .text_color(rd.body)
@@ -333,12 +342,46 @@ impl Shell {
                     "Download (not built yet)",
                 ))
         });
+        let fill = m.format == BodyFormat::Rfc822 && self.virtual_body();
         let body = v_flex()
             .gap_6()
+            .when(fill, |col| col.size_full())
             .child(body)
             .children(attachments)
             .into_any_element();
         let measure = ty.body.size * MEASURE_EM + px(64.);
+
+        if m.format == BodyFormat::Rfc822 && self.virtual_body() {
+            // The body scrolls itself; the header stays above it.
+            return v_flex()
+                .id("reader")
+                .size_full()
+                .bg(cx.tokens().components.reader.background)
+                .font_family(crate::theme::font(
+                    &cx.tokens().typography.fonts.reading,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(measure)
+                        .px_8()
+                        .pt_6()
+                        .pb_4()
+                        .child(header),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .max_w(measure)
+                        .px_8()
+                        .child(body),
+                )
+                .children(crate::reader_timing::marker())
+                .into_any_element();
+        }
 
         div()
             .id("reader")
@@ -360,6 +403,7 @@ impl Shell {
                     .child(header)
                     .child(body),
             )
+            .children(crate::reader_timing::marker())
             .into_any_element()
     }
 }

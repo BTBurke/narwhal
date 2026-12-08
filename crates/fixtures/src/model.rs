@@ -111,12 +111,14 @@ pub struct Flags {
 pub enum BodyFormat {
     Plain,
     Markdown,
+    /// A real message: [`MailStore::raw`] has its bytes.
+    Rfc822,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {
     pub name: String,
-    pub mime_type: &'static str,
+    pub mime_type: String,
     pub size: u64,
 }
 
@@ -154,12 +156,14 @@ pub struct Thread {
 pub struct MailStore {
     now: Timestamp,
     me: ContactId,
-    mailboxes: Vec<Mailbox>,
-    contacts: Vec<Contact>,
-    threads: Vec<Thread>,
-    messages: Vec<Message>,
+    pub(crate) mailboxes: Vec<Mailbox>,
+    pub(crate) contacts: Vec<Contact>,
+    pub(crate) threads: Vec<Thread>,
+    pub(crate) messages: Vec<Message>,
     /// Per mailbox (by index), newest first.
-    by_mailbox: Vec<Vec<MessageId>>,
+    pub(crate) by_mailbox: Vec<Vec<MessageId>>,
+    /// Bytes of imported messages.
+    pub(crate) raw: std::collections::BTreeMap<MessageId, crate::import::RawMessage>,
 }
 
 impl MailStore {
@@ -194,6 +198,7 @@ impl MailStore {
             threads,
             messages,
             by_mailbox,
+            raw: Default::default(),
         }
     }
 
@@ -345,7 +350,7 @@ impl MailStore {
     }
 
     /// Put `id` into its folder's index and counts, in order.
-    fn link(&mut self, id: MessageId) {
+    pub(crate) fn link(&mut self, id: MessageId) {
         let m = self.message(id);
         let (mailbox, seen, key) = (m.mailbox, m.flags.seen, self.order(id));
         let ids = &self.by_mailbox[mailbox.index()];

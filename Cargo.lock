@@ -1425,6 +1425,7 @@ dependencies = [
  "fixtures",
  "gpui-kit",
  "jiff",
+ "mailbody",
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",
@@ -4003,6 +4004,19 @@ name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
+
+[[package]]
+name = "mailbody"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "encoding_rs",
+ "html5ever",
+ "jiff",
+ "markup5ever_rcdom",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "malloc_buf"
