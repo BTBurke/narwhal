@@ -1,0 +1,118 @@
+# comail's mailbox format
+
+Status: learned 2026-12-08 from a test account, comail's published lexicons and its open-source
+broker. Everything here is ALPHA on comail's side and versioned (`-v1`, validation `v10`); expect
+changes.
+
+Sources:
+
+- Lexicons: `email.atmos.*`, published by `did:plc:yu6rmwoemqfnmsdkljyvmuhg` (comail.at) as
+  `com.atproto.lexicon.schema` records (`_lexicon.atmos.email` TXT points there).
+- Broker: [comail-atproto/space-host](https://github.com/comail-atproto/space-host) (Go, **AGPL-3.0**),
+  especially `docs/architecture.md`, `docs/mailbox-operations.md`,
+  `docs/authority-v3-request-digests.md`, `internal/mailbox/model.go`,
+  `internal/mailboxstate/revision.go` and `folder_revision.go`. We implement from this description,
+  not by copying its code.
+- comail's webmail/JMAP side ("Inbox", Bulwark UI, optional Stalwart copy) is a private repo.
+
+## Where the mail lives
+
+One permissioned space per user, owned by the user: `at:space/<user DID>/email.atmos.mailbox/primary`
+(policy `com.atproto.memberspace.policy`, nothing public). All records sit in **the user's own repo**
+in that space. comail's broker writes them *as the user*, with an OAuth grant it holds; there is no
+separate comail repo. The account also has `email.atmos.contacts/personal` and
+`email.atmos.calendar/primary` spaces.
+
+A password session (`createSession`) can read and write the space on today's PDS (legacy sessions are
+still accepted while spaces are alpha). Fine for spikes; the app uses OAuth (`docs/signing-in.md`).
+
+## Collections
+
+| Collection | Key | What it is |
+|---|---|---|
+| `message` | `sha256-<delivery fingerprint>` | Immutable. Points at the RFC 5322 blob (`message/rfc822`, CRLF) with its SHA-256 and size. A draft save writes a new one. |
+| `messageStateRevision` | `state-<hash>` | Immutable node in one message's state graph: `parents`, `revision` (height), and field assignments (`version`, `mailboxIds`, `keywords`, `deletePending`, `tombstone`). |
+| `messageStateOperation` | `operation-<hash>` | Claim created in the same batch as each revision: `operationId` → `revisionRkey`, plus `requestDigest`. |
+| `folderRevision` / `folderOperation` | `folder-state-<hash>` / `folder-operation-<hash>` | The same pattern for folders: `folderId`, `name`, `role`, `parents`, `tombstone`. |
+| `submissionIntent` / `Attempt` / `Result` | `submission-…`, `decision-…` | Outgoing mail queued for comail's relay and its SMTP outcome. |
+| `imapIdentity` | consecutive | IMAP UIDVALIDITY/UIDs (broker-owned; not seen yet on the test account). |
+
+Keywords are JMAP's (`$seen`, `$flagged`, `$draft`, ...). Seven standard folders exist from the start
+(Inbox, Archive, Drafts, Sent, Junk, Trash, Important); they can't be renamed or deleted.
+
+## Keys and ids
+
+All are SHA-256, lowercase hex, over a domain string ending in `\0`, then fields. Two encodings are
+used, and which one matters:
+
+- **`\0`-joined:** raw bytes separated by a `0` byte.
+- **canonical:** text and byte strings as unsigned LEB128 length + bytes; arrays as LEB128 count +
+  items; integers as LEB128; booleans as one byte.
+
+| Id | Domain | Fields |
+|---|---|---|
+| delivery fingerprint (`message` key) | `comail-habitat-delivery-v2` | `\0`-joined: user DID, source key, raw bytes |
+| logical message id | `comail-logical-message-v1` | `\0`-joined: user DID, source key. **Inbound mail has no source key: logical id = fingerprint.** Drafts/sent use a source key (`webmail-draft:<uuid>`), so every saved version shares one logical id. |
+| standard folder id | `comail-standard-folder-v1` | canonical: user DID, role → `folder-<hex>` |
+| state revision key | `comail-message-state-revision-rkey-v1` | `\0`-joined: user DID, then the revision's canonical bytes (below) |
+| operation key | `comail-message-state-operation-v1` | `\0`-joined: user DID, logical id, operation id |
+| folder revision / operation keys | `comail-folder-state-revision-rkey-v1` / `comail-folder-state-operation-v1` | as for messages; custom-folder first-create uses `comail-folder-initial-name-operation-v1/v2` |
+
+Revision canonical bytes (`comail-message-state-revision-canonical-v1\0`): `$type`, logical id,
+operation id, parents (array), revision (int), version (text, "" if absent), mailboxIds (byte `0` if
+absent, else `1` + array), keywords (count, then name + boolean each), deletePending (byte `0` absent,
+`1` false, `2` true), tombstone (bool), merge (bool), createdAt (text, exactly as stored).
+
+`requestDigest` (spec: `docs/authority-v3-request-digests.md`): comail recomputes it only on its
+own retries; validation checks just its format. For inbound mail it is
+`comail-authority-v3-store-request-v1\0` + canonical: user DID, source key `""`, one folder
+(`"role:inbox"`, `"Inbox"`, `"inbox"`), keywords `[]`, raw bytes.
+
+`testdata/comail/verify_keys.py` (gitignored) recomputes all of the above against a dump; 56 of 56
+matched.
+
+## Rebuilding state
+
+Per logical message, take all its revisions (`Reduce` in `revision.go`):
+
+- Exactly one root: `parents: []`, `revision: 1`, with `version` and `mailboxIds`.
+- Every other revision: parents sorted and unique, each with a lower revision, and
+  `revision = max(parent) + 1`.
+- Each revision has a matching operation claim; no operation id twice.
+- Apply revisions in order of (revision, operation id by UTF-8 bytes). A field present in a revision
+  overwrites it (`version`, `mailboxIds`); each keyword assignment sets that keyword; `tombstone` is
+  sticky and nothing may follow it causally.
+- Current heads = revisions nobody names as a parent.
+
+The selected `version` names the `message` record whose blob is the current body. Superseded draft
+versions and tombstoned messages are not shown. Folders reduce the same way.
+
+## Writing
+
+Tested 2026-12-08: one inbound message written directly to the PDS (blob upload, then one
+`com.atproto.space.applyWrites` with `validate: false` creating `message`, its root revision in Inbox
+and the claim) **appeared in comail's webmail**. comail's UI follows writes made by others.
+
+A state change (move, flag, delete) is one batch of a new revision plus its claim:
+
+- `parents` = all current heads (sorted), `revision` = max parent revision + 1;
+- a fresh operation id (comail uses UUIDs);
+- the fields being set. comail's webmail writes the full state each time (`version`, `mailboxIds`,
+  `keywords`, `deletePending`), which is also the safest form for us;
+- `merge: true` with no fields only to join several heads without changing anything.
+
+Rules that would break comail's reads if we got them wrong (its validator rejects the whole
+mailbox, "SnapshotFailed"): no unknown or null fields, exact record keys, sorted unique arrays,
+RFC 3339 `createdAt`, folders that exist, no live fields after a tombstone, revision heights exact.
+Our writer must check every batch against a reimplementation of these rules before sending it, and
+tests must cover it with recorded fixtures.
+
+## Open
+
+- **Concurrent writers.** The graph is built for several writers, but comail notes single-writer
+  assumptions for folder deletion and IMAP UID allocation. Avoid folder deletion; ask whether a
+  third-party writer next to the broker is supported.
+- **Sending.** `submissionIntent` records queue mail for comail's relay. Whether a third-party client
+  may write them (and what `fingerprint` / `requestDigest` must be) is untested.
+- **Stability.** All of this is alpha. Pin to the record versions seen, refuse unknown ones, and keep
+  in touch with comail's developer.
