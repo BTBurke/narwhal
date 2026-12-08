@@ -272,4 +272,89 @@ impl MailStore {
     pub fn body(&self, id: MessageId) -> String {
         crate::body::render(self, self.message(id))
     }
+
+    /// False once [`Self::destroy`] has removed it.
+    pub fn exists(&self, id: MessageId) -> bool {
+        self.messages_in(self.message(id).mailbox)
+            .binary_search_by(|probe| self.order(*probe).cmp(&self.order(id)))
+            .is_ok()
+    }
+
+    /// Sort key for a folder: newest first, then by id.
+    fn order(&self, id: MessageId) -> (std::cmp::Reverse<Timestamp>, MessageId) {
+        (std::cmp::Reverse(self.message(id).received_at), id)
+    }
+
+    /// Mark read or unread. Returns whether anything changed.
+    pub fn set_seen(&mut self, id: MessageId, seen: bool) -> bool {
+        let message = &mut self.messages[id.index()];
+        if message.flags.seen == seen {
+            return false;
+        }
+        message.flags.seen = seen;
+        let mailbox = &mut self.mailboxes[message.mailbox.index()];
+        if seen {
+            mailbox.unread -= 1;
+        } else {
+            mailbox.unread += 1;
+        }
+        true
+    }
+
+    /// Star or unstar. Returns whether anything changed.
+    pub fn set_flagged(&mut self, id: MessageId, flagged: bool) -> bool {
+        let flags = &mut self.messages[id.index()].flags;
+        std::mem::replace(&mut flags.flagged, flagged) != flagged
+    }
+
+    /// Move to another folder. Returns whether it moved.
+    pub fn move_to(&mut self, id: MessageId, to: MailboxId) -> bool {
+        let from = self.message(id).mailbox;
+        if from == to || !self.exists(id) {
+            return false;
+        }
+        self.unlink(id);
+        self.messages[id.index()].mailbox = to;
+        self.link(id);
+        true
+    }
+
+    /// Delete for good: it leaves every folder and [`Self::exists`] turns
+    /// false. Its record stays, so ids held elsewhere still resolve. Returns
+    /// whether it was there to delete.
+    pub fn destroy(&mut self, id: MessageId) -> bool {
+        if !self.exists(id) {
+            return false;
+        }
+        self.unlink(id);
+        true
+    }
+
+    /// Take `id` out of its folder's index and counts.
+    fn unlink(&mut self, id: MessageId) {
+        let m = self.message(id);
+        let (mailbox, seen, key) = (m.mailbox, m.flags.seen, self.order(id));
+        let ids = &self.by_mailbox[mailbox.index()];
+        let ix = ids
+            .binary_search_by(|probe| self.order(*probe).cmp(&key))
+            .expect("message is in its folder");
+        self.by_mailbox[mailbox.index()].remove(ix);
+        let mailbox = &mut self.mailboxes[mailbox.index()];
+        mailbox.total -= 1;
+        mailbox.unread -= u32::from(!seen);
+    }
+
+    /// Put `id` into its folder's index and counts, in order.
+    fn link(&mut self, id: MessageId) {
+        let m = self.message(id);
+        let (mailbox, seen, key) = (m.mailbox, m.flags.seen, self.order(id));
+        let ids = &self.by_mailbox[mailbox.index()];
+        let ix = ids
+            .binary_search_by(|probe| self.order(*probe).cmp(&key))
+            .unwrap_err();
+        self.by_mailbox[mailbox.index()].insert(ix, id);
+        let mailbox = &mut self.mailboxes[mailbox.index()];
+        mailbox.total += 1;
+        mailbox.unread += u32::from(!seen);
+    }
 }
