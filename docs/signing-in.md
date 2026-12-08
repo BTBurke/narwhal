@@ -96,6 +96,20 @@ Our server sets its own grant lifetimes. Devices are listed and can be revoked, 
 lapse (6-12 months unrefreshed) is reasonable. That is what makes "never sign in again" true, not
 the PDS's limits.
 
+Built (issue 3, `crates/server/src/authz.rs`):
+
+- Endpoints: `/.well-known/oauth-authorization-server`, `/oauth/par` (required), `/oauth/authorize`,
+  `/oauth/token`, `/oauth/revoke`. Client id `atmosphere-mail-desktop`, the only one accepted; redirect
+  must be `http://127.0.0.1:PORT/callback` or `http://[::1]:PORT/callback`.
+- The app must send the account's handle as `login_hint`: `/oauth/authorize` goes straight to that
+  PDS (no page of our own).
+- DPoP nonces are keyed hashes of the 5-minute window (current and previous accepted), sent on every
+  response; proof `jti`s are remembered for their acceptance window.
+- Access tokens 15 minutes; refresh tokens rotate and lapse after 180 days unused. A rotated refresh
+  token presented again ends the grant (it leaked). Tokens are stored as SHA-256 hashes.
+- One grant per device sign-in, tied to its own PDS session; revoking a token ends its grant.
+- `GET /xrpc/com.atproto.server.getSession` (DPoP-authenticated) answers the signed-in DID.
+
 ### 2. Our server → user's PDS
 
 Our server is a confidential client of the user's PDS (`private_key_jwt`, ES256, keys in its

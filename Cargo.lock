@@ -4788,6 +4788,7 @@ dependencies = [
  "atproto-identity",
  "atproto-oauth",
  "axum",
+ "base64 0.22.1",
  "chacha20poly1305",
  "chrono",
  "getrandom 0.4.4",

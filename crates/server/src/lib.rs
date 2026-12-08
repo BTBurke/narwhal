@@ -3,6 +3,7 @@
 //! webhooks and makes writes. Mail is cached only on the device; the app opens
 //! every connection.
 
+pub mod authz;
 pub mod config;
 pub mod keys;
 pub mod store;
@@ -12,13 +13,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::Router;
-use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{Form, Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde::Deserialize;
 
+pub use authz::Authz;
 pub use config::Config;
 pub use store::Store;
 pub use upstream::Upstream;
@@ -31,8 +33,11 @@ pub const BINDING_COOKIE: &str = "__Host-mail-signin";
 pub struct AppState {
     pub config: Config,
     pub store: Store,
-    /// Present when the server has a public URL (and so an OAuth client id).
+    /// Our client side with each user's PDS; present when the server has a
+    /// public URL (and so an OAuth client id).
     pub upstream: Option<Arc<Upstream>>,
+    /// The app's authorization server; present with `upstream`.
+    pub authz: Option<Arc<Authz>>,
 }
 
 impl AppState {
@@ -41,10 +46,15 @@ impl AppState {
             Some(url) => Some(Arc::new(Upstream::new(url, &config.dns, store.clone())?)),
             None => None,
         };
+        let authz = config
+            .public_url
+            .as_ref()
+            .map(|url| Arc::new(Authz::new(url, store.clone())));
         Ok(AppState {
             config,
             store,
             upstream,
+            authz,
         })
     }
 }
@@ -52,15 +62,28 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     let mut router = Router::new()
         .route("/health", get(health))
+        // Our client side with the user's PDS.
         .route("/oauth-client-metadata.json", get(client_metadata))
         .route("/oauth/jwks.json", get(jwks))
-        .route("/oauth/callback", get(callback));
+        .route("/oauth/callback", get(callback))
+        // The app's authorization server.
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(authz_metadata),
+        )
+        .route("/oauth/par", post(par))
+        .route("/oauth/authorize", get(authorize))
+        .route("/oauth/token", post(token))
+        .route("/oauth/revoke", post(revoke))
+        // Resource routes for the app.
+        .route("/xrpc/com.atproto.server.getSession", get(get_session));
     if state.config.dev {
         router = router
             .route("/dev/login", get(dev_login))
             .route("/dev/sessions/{id}/spaces", get(dev_spaces));
     }
     router
+        .layer(middleware::from_fn_with_state(state.clone(), dpop_nonce))
         .layer(middleware::from_fn(log_request))
         .with_state(state)
 }
@@ -82,13 +105,19 @@ impl IntoResponse for Refused {
     }
 }
 
+fn oauth_off() -> Refused {
+    Refused(
+        StatusCode::NOT_FOUND,
+        "OAuth is off: MAIL_SERVER_PUBLIC_URL is unset".into(),
+    )
+}
+
 fn upstream(state: &AppState) -> Result<&Upstream, Refused> {
-    state.upstream.as_deref().ok_or_else(|| {
-        Refused(
-            StatusCode::NOT_FOUND,
-            "OAuth is off: MAIL_SERVER_PUBLIC_URL is unset".into(),
-        )
-    })
+    state.upstream.as_deref().ok_or_else(oauth_off)
+}
+
+fn authz(state: &AppState) -> Result<&Authz, Refused> {
+    state.authz.as_deref().ok_or_else(oauth_off)
 }
 
 async fn client_metadata(State(state): State<AppState>) -> Result<Response, Refused> {
@@ -119,6 +148,8 @@ struct CallbackQuery {
     error: Option<String>,
 }
 
+/// The PDS sends the browser back here. The binding cookie must be the one
+/// set when this browser began the sign-in.
 async fn callback(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -138,7 +169,7 @@ async fn callback(
         ));
     };
     let binding = cookie(&headers, BINDING_COOKIE);
-    let session = upstream
+    let (session, app_request) = upstream
         .finish(
             &oauth_state,
             binding.as_deref(),
@@ -150,7 +181,15 @@ async fn callback(
             tracing::warn!(error = %format!("{e:#}"), "sign-in callback refused");
             Refused(StatusCode::BAD_REQUEST, format!("sign-in failed: {e}"))
         })?;
-    // Until the app signs in through us (issue 3), say who signed in.
+    if let Some(request) = app_request {
+        // The app's sign-in: hand it a one-time code on its loopback URI.
+        let url = authz(&state)?
+            .issue_code(&request, &session)
+            .await
+            .map_err(|e| Refused(StatusCode::BAD_REQUEST, e.description))?;
+        return Ok((clear_binding_cookie(), Redirect::to(&url)).into_response());
+    }
+    // A sign-in started from /dev/login: say who signed in.
     let page = format!(
         "<!doctype html><meta charset=utf-8><title>Signed in</title>\
          <p>Signed in as <code>{}</code>.<p>Session <code>{}</code>",
@@ -158,6 +197,110 @@ async fn callback(
         html_escape(&session.id)
     );
     Ok((clear_binding_cookie(), Html(page)).into_response())
+}
+
+async fn authz_metadata(State(state): State<AppState>) -> Result<Response, Refused> {
+    Ok(axum::Json(authz(&state)?.metadata()).into_response())
+}
+
+async fn par(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<authz::ParForm>,
+) -> Result<Response, Response> {
+    let authz = authz(&state).map_err(IntoResponse::into_response)?;
+    let body = authz
+        .push(&headers, form)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(body),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct AuthorizeQuery {
+    client_id: String,
+    request_uri: String,
+}
+
+/// The browser arrives from the app: start the user's PDS sign-in, carrying
+/// the app's request, bound to this browser by cookie.
+async fn authorize(
+    State(state): State<AppState>,
+    Query(query): Query<AuthorizeQuery>,
+) -> Result<Response, Refused> {
+    let pending = authz(&state)?
+        .pending(&query.client_id, &query.request_uri)
+        .await
+        .map_err(|e| Refused(StatusCode::BAD_REQUEST, e.description))?;
+    let Some(handle) = pending.login_hint else {
+        return Err(Refused(
+            StatusCode::BAD_REQUEST,
+            "the app must send the account's handle as login_hint".into(),
+        ));
+    };
+    let begun = upstream(&state)?
+        .begin(&handle, Some(&pending.id))
+        .await
+        .map_err(|e| {
+            tracing::warn!(error = %format!("{e:#}"), "sign-in not started");
+            Refused(
+                StatusCode::BAD_REQUEST,
+                format!("can't start the sign-in: {e:#}"),
+            )
+        })?;
+    Ok((
+        [(header::SET_COOKIE, binding_cookie(&begun.binding))],
+        Redirect::to(&begun.authorization_url),
+    )
+        .into_response())
+}
+
+async fn token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<authz::TokenForm>,
+) -> Result<Response, Response> {
+    let authz = authz(&state).map_err(IntoResponse::into_response)?;
+    let body = authz
+        .token(&headers, form)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(body)).into_response())
+}
+
+#[derive(Deserialize)]
+struct RevokeForm {
+    token: String,
+}
+
+async fn revoke(
+    State(state): State<AppState>,
+    Form(form): Form<RevokeForm>,
+) -> Result<Response, Response> {
+    let authz = authz(&state).map_err(IntoResponse::into_response)?;
+    authz
+        .revoke(&form.token)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    Ok(StatusCode::OK.into_response())
+}
+
+/// Who the app is signed in as.
+async fn get_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let authz = authz(&state).map_err(IntoResponse::into_response)?;
+    let grant = authz
+        .authenticate(&headers, "GET", "/xrpc/com.atproto.server.getSession")
+        .await
+        .map_err(IntoResponse::into_response)?;
+    Ok(axum::Json(serde_json::json!({ "did": grant.did })).into_response())
 }
 
 #[derive(Deserialize)]
@@ -169,19 +312,18 @@ async fn dev_login(
     State(state): State<AppState>,
     Query(query): Query<LoginQuery>,
 ) -> Result<Response, Refused> {
-    let begun = upstream(&state)?.begin(&query.handle).await.map_err(|e| {
-        tracing::warn!(error = %format!("{e:#}"), "sign-in not started");
-        Refused(
-            StatusCode::BAD_REQUEST,
-            format!("can't start the sign-in: {e:#}"),
-        )
-    })?;
-    let cookie = format!(
-        "{BINDING_COOKIE}={}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600",
-        begun.binding
-    );
+    let begun = upstream(&state)?
+        .begin(&query.handle, None)
+        .await
+        .map_err(|e| {
+            tracing::warn!(error = %format!("{e:#}"), "sign-in not started");
+            Refused(
+                StatusCode::BAD_REQUEST,
+                format!("can't start the sign-in: {e:#}"),
+            )
+        })?;
     Ok((
-        [(header::SET_COOKIE, cookie)],
+        [(header::SET_COOKIE, binding_cookie(&begun.binding))],
         Redirect::to(&begun.authorization_url),
     )
         .into_response())
@@ -196,6 +338,10 @@ async fn dev_spaces(
         .await
         .map_err(|e| Refused(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
     Ok(axum::Json(spaces).into_response())
+}
+
+fn binding_cookie(binding: &str) -> String {
+    format!("{BINDING_COOKIE}={binding}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600")
 }
 
 fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -221,6 +367,18 @@ fn html_escape(text: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+/// Every response carries the current DPoP nonce, so the app never needs a
+/// round trip just to learn it.
+async fn dpop_nonce(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    if let Some(authz) = &state.authz
+        && let Ok(value) = HeaderValue::from_str(&authz.nonce())
+    {
+        response.headers_mut().entry("DPoP-Nonce").or_insert(value);
+    }
+    response
 }
 
 /// One line per request: method, path, status, time. Never the query string

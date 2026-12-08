@@ -40,6 +40,47 @@ const MIGRATIONS: &[&str] = &[
          refreshed_at INTEGER NOT NULL
      ) STRICT;
      CREATE INDEX upstream_sessions_did ON upstream_sessions (did);",
+    // 3: the app's sign-ins (authz): pushed requests, one-time codes, and
+    // grants with their tokens (stored as hashes). A PDS sign-in started for
+    // an app request remembers which one.
+    "ALTER TABLE oauth_requests ADD COLUMN app_request TEXT;
+     CREATE TABLE app_requests (
+         id TEXT PRIMARY KEY,
+         redirect_uri TEXT NOT NULL,
+         state TEXT,
+         code_challenge TEXT NOT NULL,
+         scope TEXT NOT NULL,
+         login_hint TEXT,
+         dpop_jkt TEXT NOT NULL,
+         expires_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE TABLE app_codes (
+         code_hash TEXT PRIMARY KEY,
+         redirect_uri TEXT NOT NULL,
+         code_challenge TEXT NOT NULL,
+         scope TEXT NOT NULL,
+         dpop_jkt TEXT NOT NULL,
+         session_id TEXT NOT NULL,
+         did TEXT NOT NULL,
+         expires_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE TABLE grants (
+         id TEXT PRIMARY KEY,
+         did TEXT NOT NULL,
+         session_id TEXT NOT NULL REFERENCES upstream_sessions (id) ON DELETE CASCADE,
+         dpop_jkt TEXT NOT NULL,
+         scope TEXT NOT NULL,
+         created_at INTEGER NOT NULL,
+         last_used_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE TABLE grant_tokens (
+         hash TEXT PRIMARY KEY,
+         grant_id TEXT NOT NULL REFERENCES grants (id) ON DELETE CASCADE,
+         kind TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
+         expires_at INTEGER NOT NULL,
+         used INTEGER NOT NULL DEFAULT 0
+     ) STRICT;
+     CREATE INDEX grant_tokens_grant ON grant_tokens (grant_id);",
 ];
 
 #[derive(Clone)]

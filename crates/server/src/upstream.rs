@@ -195,7 +195,7 @@ impl Upstream {
 
     /// Start a sign-in for `handle` (or a DID): resolve it, discover its
     /// authorization server, push the request, and remember it.
-    pub async fn begin(&self, handle: &str) -> anyhow::Result<Begun> {
+    pub async fn begin(&self, handle: &str, app_request: Option<&str>) -> anyhow::Result<Begun> {
         let document = self
             .resolver
             .resolve(handle)
@@ -245,14 +245,15 @@ impl Upstream {
             authorization_server.issuer.clone(),
             sealed,
             now() + lifetime.as_secs() as i64,
+            app_request.map(str::to_owned),
         );
         self.store
             .with_db(move |db| {
                 db.execute("DELETE FROM oauth_requests WHERE expires_at < ?1", [now()])?;
                 db.execute(
-                    "INSERT INTO oauth_requests (state, binding_hash, did, pds, issuer, secrets, expires_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    rusqlite::params![row.0, row.1, row.2, row.3, row.4, row.5, row.6],
+                    "INSERT INTO oauth_requests (state, binding_hash, did, pds, issuer, secrets, expires_at, app_request)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    rusqlite::params![row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7],
                 )?;
                 Ok(())
             })
@@ -280,7 +281,7 @@ impl Upstream {
         binding: Option<&str>,
         code: &str,
         issuer: Option<&str>,
-    ) -> anyhow::Result<SessionInfo> {
+    ) -> anyhow::Result<(SessionInfo, Option<String>)> {
         let state_owned = state.to_owned();
         let row = self
             .store
@@ -288,7 +289,7 @@ impl Upstream {
                 let tx = db.transaction()?;
                 let row = tx
                     .query_row(
-                        "SELECT binding_hash, did, pds, issuer, secrets, expires_at FROM oauth_requests WHERE state = ?1",
+                        "SELECT binding_hash, did, pds, issuer, secrets, expires_at, app_request FROM oauth_requests WHERE state = ?1",
                         [&state_owned],
                         |r| {
                             Ok((
@@ -298,6 +299,7 @@ impl Upstream {
                                 r.get::<_, String>(3)?,
                                 r.get::<_, Vec<u8>>(4)?,
                                 r.get::<_, i64>(5)?,
+                                r.get::<_, Option<String>>(6)?,
                             ))
                         },
                     )
@@ -307,7 +309,8 @@ impl Upstream {
                 Ok(row)
             })
             .await?;
-        let Some((binding_hash, did, pds, request_issuer, sealed, expires_at)) = row else {
+        let Some((binding_hash, did, pds, request_issuer, sealed, expires_at, app_request)) = row
+        else {
             bail!("unknown or already used sign-in");
         };
         if binding.map(sha256_hex).as_deref() != Some(binding_hash.as_str()) {
@@ -384,7 +387,7 @@ impl Upstream {
             })
             .await?;
         tracing::info!(session = %session.id, did = %session.did, "signed in to the PDS");
-        Ok(session)
+        Ok((session, app_request))
     }
 
     pub async fn session(&self, id: &str) -> anyhow::Result<Option<SessionInfo>> {
