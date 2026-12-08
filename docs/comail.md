@@ -97,8 +97,11 @@ A state change (move, flag, delete) is one batch of a new revision plus its clai
 
 - `parents` = all current heads (sorted), `revision` = max parent revision + 1;
 - a fresh operation id (comail uses UUIDs);
-- the fields being set. comail's webmail writes the full state each time (`version`, `mailboxIds`,
-  `keywords`, `deletePending`), which is also the safest form for us;
+- only the fields being changed: a move sets `mailboxIds`, a flag sets that one keyword. Concurrent
+  revisions on the same message tie at the same height and are ordered by operation id (random
+  UUIDs), each overwriting the fields it carries. comail's webmail writes the full state (`version`,
+  `mailboxIds`, `keywords`, `deletePending`), so its concurrent "mark read" can undo our move
+  (silently, about half the time); a minimal assignment from us never undoes its changes;
 - `merge: true` with no fields only to join several heads without changing anything.
 
 Rules that would break comail's reads if we got them wrong (its validator rejects the whole
@@ -147,9 +150,12 @@ OAuth-authenticated submission API), or send through another provider.
 
 ## Open
 
-- **Concurrent writers.** The graph is built for several writers, but comail notes single-writer
-  assumptions for folder deletion and IMAP UID allocation. Avoid folder deletion; ask whether a
-  third-party writer next to the broker is supported.
+- **Concurrent writers.** Each message and folder has its own graph and every write is a create, so
+  writes to different messages never conflict (no repo-level compare-and-swap either). Same-message
+  races resolve deterministically, with the field-level last-writer effect above. What can break:
+  tombstoning a folder while another writer moves a message into it leaves a live message in a deleted
+  folder, which comail's reducer rejects (`live folder`). Never delete folders from our client. IMAP UID
+  allocation is comail's; don't write `imapIdentity`.
 - **Sending.** Needs a client-facing path from comail (see [Sending](#sending)).
 - **Stability.** All of this is alpha. Pin to the record versions seen, refuse unknown ones, and keep
   in touch with comail's developer.
