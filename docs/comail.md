@@ -132,15 +132,24 @@ count + fields.
 - intent `requestDigest`: SHA-256(`comail-pds-submission-request-v1\0`, user DID, operation id,
   logical id, fingerprint, sender, recipients (list), notBefore, dsnNotify (list))
 
-All verified against two real sends. Untested: whether the relay acts on an intent that comail's
-Inbox server didn't write.
+All verified against two real sends.
+
+**Writing the records is not enough to send.** Tested 2026-12-08: a correct Sent copy and intent
+written directly appeared in the webmail's Sent folder, but the relay never claimed it (comail's own
+intents are claimed within ~4 s of `notBefore`). The relay doesn't watch the PDS. comail's Inbox
+server registers each send through the broker's `/v3/submissions/*` routes, authorised by tokens
+only Inbox and the relay hold, and the relay claims what it's handed. comail publishes no SMTP
+submission, IMAP or JMAP endpoint (no SRV records, no `/.well-known/jmap`).
+
+So a third-party client can't send through comail today. Options: ask comail for a client-facing
+submission path (e.g. the relay claiming intents it learns of from space notifications, or an
+OAuth-authenticated submission API), or send through another provider.
 
 ## Open
 
 - **Concurrent writers.** The graph is built for several writers, but comail notes single-writer
   assumptions for folder deletion and IMAP UID allocation. Avoid folder deletion; ask whether a
   third-party writer next to the broker is supported.
-- **Sending.** Whether the relay sends an intent written by a third-party client is untested (see
-  [Sending](#sending)).
+- **Sending.** Needs a client-facing path from comail (see [Sending](#sending)).
 - **Stability.** All of this is alpha. Pin to the record versions seen, refuse unknown ones, and keep
   in touch with comail's developer.
