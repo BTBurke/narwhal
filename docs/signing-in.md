@@ -36,20 +36,42 @@ its access tokens to the app.
   └──(3) authorizeSpaceSync + reads, with the app's own key ──▶ space host / repo host
 ```
 
-One server-side state per user (a Durable Object, or a row on a VPS; see [Hosting](#hosting)):
+The server is a small Rust service on a VPS ([Hosting](#hosting)). For each user it:
 
-- holds the user's OAuth session with their PDS (one per device, see below), and refreshes it before
-  it lapses, on a timer, whether or not the app is running;
-- registers for the space's webhooks and receives them while the app is closed;
+- holds the user's OAuth session with their PDS (one per device, see below), and keeps it fresh
+  whether or not the app is running;
+- registers for the space's webhooks and passes them on to the user's connected devices;
 - makes every write (moves, deletes, folder events, settings), since space writes go through the
   user's PDS with OAuth only;
-- hands the app delegation tokens so it reads the space directly (below);
-- later: push notifications, the Stalwart app-password bridge, edge caching, the image proxy
-  ([Hosting](#hosting) on why these matter).
+- hands the app delegation tokens so it reads the space directly (below).
 
-Trust: mail written through the server passes through it. That's accepted: the app itself sees all
-mail anyway. What it does change is the cost of a breach (every user's tokens in one place, not one
-laptop), so the server is built to be hardened, and keeps tokens only as hashes where it can.
+## Mail stays on the device
+
+The server handles as little of the user's mail as the protocol allows:
+
+- **The app opens every connection.** The server never calls the app; it answers requests and
+  sends notices down a websocket the app opened.
+- **Mail is cached only on the device.** The server keeps no copy of messages, mailbox state or
+  projections, and logs no content.
+- **Reads bypass it.** The app reads the space from the repo host with its own credential.
+
+What does pass through:
+
+| Path | What the server sees |
+|---|---|
+| Sign-in, token refresh | tokens |
+| Delegation tokens | one 60 s token per device every 10-60 minutes (when the space credential expires) |
+| Webhook notices | "space X changed at revision R", no content |
+| Writes | move/delete/folder events; blob uploads for whatever the app writes (drafts, sent copies) |
+
+Writes can't avoid it: they need the OAuth session, and the session is bound to the server's DPoP
+key. Event records are small metadata. Bodies pass through only if the app writes them into the
+space, and the server relays them without storing or logging them.
+
+Trust: the app sees all mail anyway, so a server we also run changes little in practice. What it
+does change is the cost of a breach (every user's tokens in one place, not one laptop), so the
+server is built to be hardened: tokens it issues are kept only as hashes, upstream refresh tokens
+are encrypted at rest.
 
 ## Two OAuth flows
 
@@ -81,7 +103,7 @@ published metadata, rotated). It asks for the scopes the app needs: `atproto` pl
 for the mail and settings spaces. Unlike the group host, which asks for identity only and keeps
 nothing, it keeps this session; that is the reason the server exists.
 
-One upstream session per device, all kept in the user's state. Revoking a device ends its session at
+One upstream session per device, all kept on our server under the user's DID. Revoking a device ends its session at
 the PDS too, and the PDS's list of sessions matches the user's devices.
 
 ### The combined sign-in
@@ -145,33 +167,71 @@ or websocket. A reader registers a webhook in `authorizeSpaceSync` (`notify`: en
 and the space host calls `notifySpaceUpdate` on it.
 
 A desktop app that is often closed and behind NAT can't receive those, so our server does: it makes
-its own `authorizeSpaceSync` call to register, separate from the app's read credentials. On a
-notification it tells a connected app over its websocket (or, later, sends a push).
+its own `authorizeSpaceSync` call to register, separate from the app's read credentials. The app
+keeps a websocket open to the server while it runs; on a notification the server sends that user's
+connected devices a notice ("space X is at revision R") and they fetch the change themselves with
+`listRepoOps`. With no device connected the notice is dropped: the app catches up from its cursor
+when it next connects.
 
 ## Hosting
 
-The deciding question is what else the server does.
+A Rust service on a small VPS, in this workspace (`crates/server`), sharing types with the app. One
+language, one toolchain, and the group host's `atproto*` crates and its stack (tokio, axum, SQLite)
+work as they are.
 
-**Only sign-in, delegation tokens, writes and webhooks.** Location barely matters: each is a small
-request, and the bulk of reading goes straight to the repo host. This could be Rust (reusing the
-group host's OAuth server and DPoP code) on one or more small VPSes, with SQLite.
+Cloudflare (a Durable Object per user) was the alternative. It only pays off if the server also
+caches at the edge for speed (images, mailbox snapshots), and keeping mail on the device rules that
+out. Nothing the user waits on goes through the server often:
 
-**Also caching for speed.** The client's goal is to feel fast, and an edge server close to the user
-can cache things: remote images (fetched from the edge, kept longer than the local cache; see
-2ec5d29), the latest projection of a mailbox for a fast first paint on a new machine, sender avatars
-and the like. Then Cloudflare is the better fit: a Durable Object per user, its WebSocket hibernation
-API so it sleeps while the app is connected but idle, alarms for the token refresh, and requests
-(webhooks, app calls) waking it. Cost stays low because it is asleep nearly all the time.
+- reads go to the repo host directly;
+- a notice a few hundred milliseconds late isn't noticeable;
+- writes are applied locally first and sent in the background, which the app does anyway to work
+  offline.
 
-Leaning towards Cloudflare for that reason, decided once we know what is worth caching.
+So place the VPS near the PDS and space hosts, not near users: every write makes the server→PDS hop.
+
+### Capacity
+
+An idle websocket is a socket and small buffers, roughly 20-50 KB with tokio and rustls, so 20,000
+connected devices is about 0.5-1 GB of RAM and almost no CPU. A ping every 30 s keeps NAT routers
+from dropping the connection. To plan for:
+
+- **File descriptors:** raise `LimitNOFILE` in the systemd unit; the default 1024 is the first
+  ceiling.
+- **Reconnect storms:** after a deploy or restart every client reconnects at once, and TLS handshakes
+  are the real CPU cost. Clients retry with jittered backoff.
+- **More than one machine:** shard users by DID, so a user's webhooks and websockets land on the same
+  machine. Not needed for a long time.
+
+### State
+
+SQLite: devices, grants (issued tokens as hashes), upstream sessions (refresh tokens encrypted with a
+key from the environment), webhook registrations. Backed up continuously to object storage (e.g.
+Litestream). Upstream tokens are refreshed when used, plus a daily sweep for sessions close to
+expiry; with 180-day refresh tokens no per-user timer is needed.
+
+### When the server is down
+
+The app degrades, it doesn't stop:
+
+- reads keep working until the current space credential expires (at most 60 minutes);
+- writes queue locally;
+- live notices stop; the app polls `listRepoOps` while its credential is valid;
+- missing upstream refreshes for hours or days is harmless.
+
+So one VPS, a standby and good backups is a fair start.
+
+### Not on this server
+
+The remote image proxy (2ec5d29) would pass image content and tracking URLs through us, against
+"mail stays on the device". If it happens, it is a separate opt-in service the sign-in server
+doesn't depend on.
 
 ## Open questions
 
-- **Wasm:** the group host's crates (`atproto`, `atproto-client`, `atproto-server`, from the
-  `knotless.dev` registry, MIT/Apache) would give us the OAuth server and DPoP checks. Do they build
-  for wasm32 (a Rust Worker)? The host itself runs on tokio, rusqlite and reqwest. The alternative
-  on Workers is TypeScript with Bluesky's `@atproto/oauth-provider`, which the group host's checks
-  follow.
+- **Crates:** the group host's `atproto`, `atproto-client` and `atproto-server` (MIT/Apache) would
+  give us the OAuth server and DPoP checks. They come from a separate registry (`knotless.dev`), not
+  crates.io: check how stable and maintained they are before depending on them.
 - **App side:** can the desktop app use `atproto-client` for OAuth against our server and the spaces
   read flow?
 - **Space policy:** does the mail space check which app reads it (client attestation)? If so, our
