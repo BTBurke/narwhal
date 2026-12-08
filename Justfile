@@ -3,6 +3,12 @@
 
 in_shell := if env("DEVENV_ROOT", "") == "" { "devenv shell --" } else { "" }
 
+# Tests, checks and clippy build crates under cargo's "test" profile. Sharing
+# a target dir with `dev`/`release` makes them share build-script output
+# (freetype-sys, fontconfig-sys), so every switch reruns those scripts and
+# rebuilds gpui on top (~20 min here). They get their own dir instead.
+check_dir := justfile_directory() / "target" / "check"
+
 # List recipes
 default:
     @just --list
@@ -25,15 +31,15 @@ build:
 
 # Type-check without producing binaries
 check:
-    {{in_shell}} cargo check --workspace --all-targets
+    {{in_shell}} env CARGO_TARGET_DIR={{check_dir}} cargo check --workspace --all-targets
 
 # Run the tests
 test:
-    {{in_shell}} cargo test --workspace
+    {{in_shell}} env CARGO_TARGET_DIR={{check_dir}} cargo test --workspace
 
 # Clippy (warnings are errors) and a formatting check
 lint:
-    {{in_shell}} cargo clippy --workspace --all-targets -- -D warnings
+    {{in_shell}} env CARGO_TARGET_DIR={{check_dir}} cargo clippy --workspace --all-targets -- -D warnings
     {{in_shell}} cargo fmt --all --check
 
 # Format the code
