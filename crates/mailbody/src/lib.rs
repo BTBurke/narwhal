@@ -24,6 +24,9 @@ pub struct Reader {
     pub plain: Option<String>,
     /// The start of the text, for the message list.
     pub snippet: String,
+    /// Every remote image the reader view shows a placeholder for, in
+    /// order, once each: what "Load images" fetches.
+    pub remote_urls: Vec<String>,
     pub stats: Stats,
 }
 
@@ -72,6 +75,7 @@ pub fn reader(message: &Message) -> Reader {
             },
             view_online: None,
             plain: None,
+            remote_urls: Vec::new(),
             stats: Stats::default(),
         };
     };
@@ -83,6 +87,15 @@ pub fn reader(message: &Message) -> Reader {
         blocks.remove(0);
     }
     let stats = stats(&blocks);
+    let mut remote_urls: Vec<String> = Vec::new();
+    each_block(&mut blocks, &mut |b| {
+        if let Block::Image(img) = b
+            && !img.src.starts_with("data:")
+            && !remote_urls.contains(&img.src)
+        {
+            remote_urls.push(img.src.clone());
+        }
+    });
     let words: Vec<String> = blocks
         .iter()
         .filter_map(|b| match b {
@@ -100,6 +113,7 @@ pub fn reader(message: &Message) -> Reader {
         body: ReaderBody::Markdown(markdown::to_markdown(&blocks)),
         view_online,
         plain,
+        remote_urls,
         stats,
     }
 }

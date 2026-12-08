@@ -13,6 +13,7 @@ mod message_list;
 mod palette;
 mod reader;
 mod reader_timing;
+mod remote_images;
 mod settings_menu;
 mod shell;
 mod shell_commands;

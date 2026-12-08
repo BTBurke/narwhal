@@ -2,9 +2,11 @@
 //! `mailbody`, shown in one `TextView` so selection runs across the whole
 //! message and links open in the system browser.
 //!
-//! Remote images are never fetched here. They arrive as fenced blocks
-//! (`mailbody::IMAGE_FENCE`) and render as quiet placeholders with their
-//! alt text; a banner above the body offers the sender's hosted copy.
+//! Remote images arrive as fenced blocks (`mailbody::IMAGE_FENCE`) and
+//! render as quiet placeholders with their alt text until the reader
+//! presses "Load images"; then [`crate::remote_images`] fetches them and the
+//! same blocks show the pictures. A banner above the body offers the
+//! sender's hosted copy.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
@@ -20,6 +22,7 @@ use mailbody::{IMAGE_FENCE, ImageBlock, ReaderBody, TABLE_FENCE, TableCell};
 use serde::{Deserialize, Serialize};
 
 use crate::reader::{AttachmentData, HeaderData, attachment_card, reader_measure, render_header};
+use crate::remote_images::{self, ImageState};
 
 use crate::theme::{ActiveTokens as _, TextRole as _};
 
@@ -33,7 +36,8 @@ const END_FENCE: &str = "mail-end";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct BannerData {
     view_online: Option<String>,
-    remote_images: usize,
+    /// Remote images, once each: what "Load images" fetches.
+    images: Vec<String>,
     mostly_images: bool,
 }
 
@@ -46,7 +50,11 @@ struct HeaderBlock {
 /// A parsed message, kept while it is open: the Markdown the reader shows,
 /// header and attachments included so they scroll with the body.
 pub(crate) struct OpenMail {
-    pub markdown: SharedString,
+    /// Held here rather than by the element, so the layout can be measured
+    /// again when images arrive.
+    state: Entity<gpui_kit::base::TextViewState>,
+    /// [`remote_images::generation`] the layout was last measured at.
+    images_seen: std::cell::Cell<u64>,
 }
 
 fn fence(info: &str, data: &impl Serialize) -> String {
@@ -55,11 +63,11 @@ fn fence(info: &str, data: &impl Serialize) -> String {
 }
 
 impl OpenMail {
-    fn parse(raw: &[u8], header: HeaderData, attachments: Vec<AttachmentData>) -> Self {
+    fn markdown(raw: &[u8], header: HeaderData, attachments: Vec<AttachmentData>) -> String {
         let (_, reader) = mailbody::reader_from_raw(raw);
         let banner = BannerData {
             view_online: reader.view_online.clone(),
-            remote_images: reader.stats.remote_images,
+            images: reader.remote_urls.clone(),
             mostly_images: reader.stats.mostly_images(),
         };
         let body = match &reader.body {
@@ -72,9 +80,7 @@ impl OpenMail {
             parts.push(fence(ATTACHMENTS_FENCE, &attachments));
         }
         parts.push(fence(END_FENCE, &()));
-        Self {
-            markdown: parts.join("\n\n").into(),
-        }
+        parts.join("\n\n")
     }
 }
 
@@ -198,12 +204,130 @@ fn element_id(prefix: &str, key: &str) -> ElementId {
     ElementId::Name(format!("{prefix}-{:x}", h.finish()).into())
 }
 
-/// A run of blocked remote images. Images with alt text or a link get a
-/// row each (a linked one opens its link); the rest are counted.
+/// A run of remote images: the pictures once "Load images" has asked for
+/// them, otherwise placeholders.
 fn render_images(node: &gpui_kit::base::MarkdownNode, _: &mut Window, cx: &mut App) -> AnyElement {
     let Some(images) = node.data::<Vec<ImageBlock>>() else {
         return div().into_any_element();
     };
+    if images
+        .iter()
+        .any(|i| remote_images::state(&i.src, cx).is_some())
+    {
+        return v_flex()
+            .gap_3()
+            .my_1()
+            .children(
+                images
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, img)| loaded_image(ix, img, cx)),
+            )
+            .into_any_element();
+    }
+    blocked_images(images, cx)
+}
+
+/// One requested image: the picture, a box of its final size while it
+/// loads, or the placeholder row if it failed.
+fn loaded_image(ix: usize, block: &ImageBlock, cx: &App) -> AnyElement {
+    let t = cx.tokens();
+    let muted = t.colors.surface.muted;
+    let radius = t.shape.radius_md;
+    // The size the sender laid the image out at, in CSS px; the column
+    // width caps it.
+    let declared = match (block.width, block.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+        _ => None,
+    };
+    let sized = |w: u32, h: u32| {
+        div()
+            .id(element_id("mail-pic", &format!("{ix}{}", block.src)))
+            // A definite width capped by the column, not a percentage: the
+            // list measures items without a definite width, and a
+            // percentage there gave the box the height of a full-width one.
+            .w(px(w as f32))
+            .max_w_full()
+            .aspect_ratio(w as f32 / h as f32)
+    };
+    let el = match remote_images::state(&block.src, cx) {
+        Some(ImageState::Loaded {
+            image,
+            width,
+            height,
+        }) => {
+            let (w, h) = match (declared, block.width) {
+                (Some(size), _) => size,
+                // Width only: keep the image's own proportions.
+                (None, Some(w)) if *width > 0 => (
+                    w,
+                    (u64::from(w) * u64::from(*height) / u64::from(*width)).max(1) as u32,
+                ),
+                _ => (*width, (*height).max(1)),
+            };
+            // No element id, so an animated GIF shows its first frame: gpui
+            // animates by redrawing the whole window every frame while one
+            // is visible (~47% CPU in a debug build for a two-frame GIF).
+            sized(w.max(1), h).child(img(image.clone()).size_full())
+        }
+        Some(ImageState::Loading) => match declared {
+            Some((w, h)) => sized(w, h).rounded(radius).bg(muted),
+            None => return placeholder_row(ix, block, "Loading image…", cx),
+        },
+        Some(ImageState::Failed) | None => {
+            return placeholder_row(ix, block, "Image couldn't be loaded", cx);
+        }
+    };
+    match block.link.clone() {
+        Some(link) => {
+            let tip = link.clone();
+            el.cursor_pointer()
+                .tooltip(move |window, cx| url_tooltip(&tip, window, cx))
+                .on_click(move |_, _, cx| cx.open_url(&link))
+                .into_any_element()
+        }
+        None => el.into_any_element(),
+    }
+}
+
+/// A one-line stand-in: the alt text (or `fallback`), linked if the
+/// image was.
+fn placeholder_row(ix: usize, img: &ImageBlock, fallback: &str, cx: &App) -> AnyElement {
+    let t = cx.tokens();
+    let rd = t.components.reader.clone();
+    let ty = t.typography.reader.clone();
+    let hover = t.colors.state.hover;
+    let label: SharedString = if img.alt.trim().is_empty() {
+        fallback.to_owned().into()
+    } else {
+        img.alt.trim().to_owned().into()
+    };
+    h_flex()
+        .id(element_id("mail-img", &format!("{ix}{}", img.src)))
+        .gap_2()
+        .items_center()
+        .px_3()
+        .py_1p5()
+        .rounded(t.shape.radius_md)
+        .bg(t.colors.surface.muted)
+        .text_role(&ty.meta)
+        .text_color(rd.meta)
+        .child(Icon::new(IconName::Image).size(px(16.)).flex_none())
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .when_some(img.link.clone(), |row, link| {
+            let tip = link.clone();
+            row.cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(Icon::new(IconName::ExternalLink).size(px(14.)).flex_none())
+                .tooltip(move |window, cx| url_tooltip(&tip, window, cx))
+                .on_click(move |_, _, cx| cx.open_url(&link))
+        })
+        .into_any_element()
+}
+
+/// Blocked images. Images with alt text or a link get a row each (a
+/// linked one opens its link); the rest are counted.
+fn blocked_images(images: &[ImageBlock], cx: &App) -> AnyElement {
     let t = cx.tokens();
     let rd = t.components.reader.clone();
     let ty = t.typography.reader.clone();
@@ -328,7 +452,7 @@ fn render_table(node: &gpui_kit::base::MarkdownNode, _: &mut Window, cx: &mut Ap
 
 impl crate::shell::Shell {
     /// The open real message, parsed once and kept while it stays open.
-    fn open_mail(&mut self, id: MessageId) -> Option<Rc<OpenMail>> {
+    fn open_mail(&mut self, id: MessageId, cx: &mut Context<Self>) -> Option<Rc<OpenMail>> {
         if self.mail.as_ref().is_none_or(|(cached, _)| *cached != id) {
             let raw = self.store.raw(id)?;
             let header = HeaderData::new(&self.store, id);
@@ -339,7 +463,15 @@ impl crate::shell::Shell {
                 .iter()
                 .map(AttachmentData::from)
                 .collect();
-            self.mail = Some((id, Rc::new(OpenMail::parse(&raw, header, attachments))));
+            let markdown = OpenMail::markdown(&raw, header, attachments);
+            let state = cx.new(|cx| gpui_kit::base::TextViewState::markdown(&markdown, cx));
+            self.mail = Some((
+                id,
+                Rc::new(OpenMail {
+                    state,
+                    images_seen: std::cell::Cell::new(remote_images::generation(cx)),
+                }),
+            ));
         }
         self.mail.as_ref().map(|(_, m)| m.clone())
     }
@@ -349,13 +481,20 @@ impl crate::shell::Shell {
     /// a long newsletter in full every frame ran at 35-40 fps in release,
     /// the list at 55-60.
     pub(crate) fn render_mail(&mut self, id: MessageId, cx: &mut Context<Self>) -> AnyElement {
-        let Some(mail) = self.open_mail(id) else {
+        let Some(mail) = self.open_mail(id, cx) else {
             return div().into_any_element();
         };
+        // An image arrived (or started loading): its block changed height,
+        // which the list only learns by measuring again.
+        let generation = remote_images::generation(cx);
+        if mail.images_seen.replace(generation) != generation {
+            mail.state
+                .update(cx, |state, cx| state.invalidate_inline_layout(cx));
+        }
         let t = cx.tokens();
         let rd = t.components.reader.clone();
         let ty = t.typography.reader.clone();
-        let body = TextView::markdown(("mail", id.0), mail.markdown.clone())
+        let body = TextView::new(&mail.state)
             .selectable(true)
             // Mail HTML is untrusted; the converter escapes it, and this
             // keeps anything that slips through as text.
@@ -394,59 +533,36 @@ impl crate::shell::Shell {
     }
 }
 
-/// Above the body: the sender's hosted copy, and how many images are off.
+/// Above the body: the sender's hosted copy, then the images line.
 fn banner(b: &BannerData, cx: &App) -> Option<AnyElement> {
+    let card = view_online_card(b, cx);
+    let images = images_line(&b.images, cx);
+    if card.is_none() && images.is_none() {
+        return None;
+    }
+    Some(
+        v_flex()
+            .gap_3()
+            .children(card)
+            .children(images)
+            .into_any_element(),
+    )
+}
+
+fn view_online_card(b: &BannerData, cx: &App) -> Option<AnyElement> {
     let t = cx.tokens();
     let rd = t.components.reader.clone();
     let ty = t.typography.reader.clone();
-    let radius = t.shape.radius_md;
     let hover = t.colors.state.hover;
-    let images = match b.remote_images {
-        0 => None,
-        1 => Some("1 image not loaded".to_owned()),
-        n => Some(format!("{n} images not loaded")),
-    };
-
     let (title, detail): (SharedString, Option<String>) = match (&b.view_online, b.mostly_images) {
         (Some(url), true) => (
             "This email is mostly images. Open it in your browser to see it as sent.".into(),
-            Some(
-                [Some(host(url).to_owned()), images]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · "),
-            ),
+            Some(host(url).to_owned()),
         ),
-        (Some(url), false) => (
-            "View in browser".into(),
-            Some(
-                [Some(host(url).to_owned()), images]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · "),
-            ),
-        ),
-        (None, true) => (
-            "This email is mostly images, and remote images are off.".into(),
-            images,
-        ),
-        (None, false) => {
-            // Only a count: one quiet line.
-            return images.map(|text| {
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .text_role(&ty.meta)
-                    .text_color(rd.meta)
-                    .child(Icon::new(IconName::Images).size(px(16.)))
-                    .child(text)
-                    .into_any_element()
-            });
-        }
+        (Some(url), false) => ("View in browser".into(), Some(host(url).to_owned())),
+        (None, true) => ("This email is mostly images.".into(), None),
+        (None, false) => return None,
     };
-
     let mostly = b.mostly_images;
     let card = h_flex()
         .id("view-online")
@@ -454,7 +570,7 @@ fn banner(b: &BannerData, cx: &App) -> Option<AnyElement> {
         .items_center()
         .px_4()
         .py_3()
-        .rounded(radius)
+        .rounded(t.shape.radius_md)
         .border_1()
         .border_color(rd.attachment_border)
         .child(
@@ -509,6 +625,71 @@ fn banner(b: &BannerData, cx: &App) -> Option<AnyElement> {
         }
         None => card.into_any_element(),
     })
+}
+
+/// How many remote images there are, with the one choice: load them all.
+/// Shows progress while they load and goes away once they're in.
+fn images_line(urls: &[String], cx: &App) -> Option<AnyElement> {
+    if urls.is_empty() {
+        return None;
+    }
+    let t = cx.tokens();
+    let rd = t.components.reader.clone();
+    let ty = t.typography.reader.clone();
+    let hover = t.colors.state.hover;
+    let total = urls.len();
+    let (asked, done) = remote_images::progress(urls, cx);
+    let failed = urls
+        .iter()
+        .filter(|u| matches!(remote_images::state(u, cx), Some(ImageState::Failed)))
+        .count();
+    let text = if asked == 0 {
+        match total {
+            1 => "1 image not loaded".to_owned(),
+            n => format!("{n} images not loaded"),
+        }
+    } else if done < asked {
+        format!("Loading images… {done} of {asked}")
+    } else if failed > 0 {
+        match failed {
+            1 => "1 image couldn't be loaded".to_owned(),
+            n => format!("{n} images couldn't be loaded"),
+        }
+    } else {
+        return None;
+    };
+    let urls = urls.to_vec();
+    Some(
+        h_flex()
+            .gap_2()
+            .items_center()
+            .text_role(&ty.meta)
+            .text_color(rd.meta)
+            .child(Icon::new(IconName::Images).size(px(16.)))
+            .child(text)
+            .when(asked == 0, |row| {
+                row.child(
+                    div()
+                        .id("load-images")
+                        .ml_2()
+                        .px_3()
+                        .py_0p5()
+                        .rounded(t.shape.radius_md)
+                        .border_1()
+                        .border_color(rd.attachment_border)
+                        .text_color(rd.body)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .child("Load images")
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Fetch this email's images from the sender's servers")
+                                .build(window, cx)
+                        })
+                        .on_click(move |_, _, cx| remote_images::load(urls.clone(), cx)),
+                )
+            })
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]
