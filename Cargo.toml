@@ -23,6 +23,8 @@ rand_chacha = "0.9"
 dirs = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# config.toml; already in the lock file via gpui. Ordered, for messages.
+toml = { version = "1.2", features = ["preserve_order"] }
 
 [profile.dev]
 # Keep our crates fast to rebuild but optimise dependencies, so gpui renders

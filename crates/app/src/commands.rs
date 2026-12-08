@@ -11,7 +11,7 @@
 //!
 //! Keys and palette entries run pipelines through one gpui action, [`Run`],
 //! so gpui's keymap (including sequences like `g i`) does the dispatch. User
-//! commands from the keymap file are pipelines with a name, and can be used
+//! commands from `config.toml` are pipelines with a name, and can be used
 //! as steps in turn; [`parse`] expands them.
 //!
 //! How steps behave is up to `Shell::exec` (`shell_commands.rs`). The one
@@ -139,7 +139,7 @@ define_commands! {
     "App" {
         CommandPalette "command-palette" "Command palette";
         Dismiss "dismiss" "Close menu or palette";
-        ReloadKeymap "reload-keymap" "Reload key bindings";
+        ReloadConfig "reload-config" "Reload settings";
         Quit "quit" "Quit";
     }
 }

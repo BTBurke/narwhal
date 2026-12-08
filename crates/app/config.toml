@@ -1,0 +1,142 @@
+# Default settings.
+#
+# Your own config.toml in the config directory
+# (~/.config/email-client/config.toml on Linux) is read on top of this
+# file, so it only needs what you change. Run `reload-config` from the
+# palette (mod+k) to apply edits without restarting.
+
+version = 1
+
+# Key bindings
+# ------------
+#
+# [keys.<where>] tables bind keys to commands where that thing has focus:
+#
+#   global        anywhere, even while typing in a field: use chords here
+#   mail          any of the mail views below, when not typing
+#   folder-list   the folder list
+#   message-list  the message list
+#   message-view  a message: the reading pane, or its own window
+#   search        the search box
+#   compose       a compose window; its fields are "compose.to",
+#                 "compose.cc", "compose.subject" and "compose.body"
+#
+# A more specific table wins: [keys.message-list] over [keys.mail] over
+# [keys.global]. A key you bind also replaces any default binding of that
+# key in the tables inside yours, so `ctrl+a` in [keys.mail] works in the
+# message list even if a default bound it there.
+#
+# A value is one command, or a list run in order on the selected messages:
+#
+#   "e" = "move-to-archive"
+#   "ctrl+shift+s" = ["report-spam", "permanent-delete"]
+#   "g p" = "go-to-folder Projects/Atmosphere"
+#
+# Messages a step moves away stay selected until the last step, so the
+# second line above deletes the messages it reported. `"x" = "none"`
+# removes a binding.
+#
+# Keys: modifiers are ctrl, alt, shift, super and mod (Cmd on macOS, Ctrl
+# elsewhere), joined with + or -. A capital letter means shift: G is
+# shift+g. A space makes a sequence: "g i" is g, then i. TOML needs quotes
+# around a key with + or a space in it, and a backslash written in single
+# quotes: 'mod+\'.
+#
+# Commands
+# --------
+#
+# [commands.<name>] names a list of commands. It shows in the palette
+# under its title, and works as a step or a key binding like a built-in:
+#
+#   [commands.archive-read]
+#   title = "Mark read and archive"
+#   run = ["mark-read", "move-to-archive"]
+#
+#   [keys.mail]
+#   "a" = "archive-read"
+#
+# The palette lists every command with its name and keys.
+
+[keys.global]
+"mod+k" = "command-palette"
+"mod+shift+p" = "command-palette"
+escape = "dismiss"
+'mod+\' = "toggle-sidebar"
+"mod+shift+d" = "toggle-density"
+"mod+=" = "text-larger"
+"mod++" = "text-larger"
+"mod+-" = "text-smaller"
+"mod+0" = "text-reset"
+"mod+shift+l" = "cycle-theme"
+"mod+q" = "quit"
+"mod+1" = "focus-folders"
+"mod+2" = "focus-list"
+"mod+3" = "focus-reader"
+
+[keys.mail]
+tab = "focus-next-pane"
+"shift+tab" = "focus-previous-pane"
+":" = "command-palette"
+"/" = "focus-search"
+"g i" = "go-to-inbox"
+"g a" = "go-to-archive"
+"g s" = "go-to-sent"
+"g d" = "go-to-drafts"
+"g t" = "go-to-trash"
+"g f" = "go-to-folder"
+e = "move-to-archive"
+s = "toggle-star"
+u = "toggle-read"
+v = "move-to-folder"
+"#" = "move-to-trash"
+delete = "move-to-trash"
+"!" = "report-spam"
+"shift+delete" = "permanent-delete"
+
+[keys.folder-list]
+j = "next-folder"
+down = "next-folder"
+k = "previous-folder"
+up = "previous-folder"
+h = "collapse-folder"
+left = "collapse-folder"
+l = "expand-folder"
+right = "expand-folder"
+space = "toggle-folder"
+enter = "focus-list"
+
+[keys.message-list]
+j = "next-message"
+down = "next-message"
+k = "previous-message"
+up = "previous-message"
+J = "extend-down"
+"shift+down" = "extend-down"
+K = "extend-up"
+"shift+up" = "extend-up"
+x = "toggle-selected"
+"g g" = "first-message"
+home = "first-message"
+G = "last-message"
+end = "last-message"
+enter = "focus-reader"
+l = "focus-reader"
+right = "focus-reader"
+h = "focus-folders"
+left = "focus-folders"
+
+[keys.message-view]
+j = "scroll-down"
+down = "scroll-down"
+k = "scroll-up"
+up = "scroll-up"
+space = "page-down"
+"shift+space" = "page-up"
+pagedown = "page-down"
+pageup = "page-up"
+"g g" = "scroll-to-top"
+G = "scroll-to-bottom"
+n = "next-message"
+p = "previous-message"
+h = "focus-list"
+left = "focus-list"

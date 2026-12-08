@@ -167,9 +167,9 @@ impl Shell {
         };
         if let Some(first) = errors.first() {
             for e in &errors {
-                eprintln!("keys.conf: {e}");
+                eprintln!("config: {e}");
             }
-            this.notice = Some(format!("Key bindings: {first}").into());
+            this.notice = Some(format!("Settings: {first}").into());
         }
         this
     }
@@ -382,16 +382,14 @@ impl Shell {
                     .pl_2()
                     .pr_3()
                     .gap_1()
-                    .child(
-                        h_flex().pl_1().child({
-                            let (w, h) = crate::assets::BRAND_MARK_SIZE;
-                            Icon::empty()
-                                .path(crate::assets::BRAND_MARK)
-                                .w(px(w))
-                                .h(px(h))
-                                .text_color(tb.icon)
-                        }),
-                    ),
+                    .child(h_flex().pl_1().child({
+                        let (w, h) = crate::assets::BRAND_MARK_SIZE;
+                        Icon::empty()
+                            .path(crate::assets::BRAND_MARK)
+                            .w(px(w))
+                            .h(px(h))
+                            .text_color(tb.icon)
+                    })),
             )
             .child(
                 // Search isn't built yet; the field holds its place.
@@ -619,9 +617,9 @@ impl Shell {
         child: impl IntoElement,
     ) -> Div {
         let context = match pane {
-            Pane::Folders => "Folders",
-            Pane::List => "List",
-            Pane::Reader => "Reader",
+            Pane::Folders => "FolderList",
+            Pane::List => "MessageList",
+            Pane::Reader => "MessageView",
         };
         div()
             .relative()
@@ -665,7 +663,7 @@ impl Render for Shell {
 
         v_flex()
             .id("shell")
-            .key_context("Shell")
+            .key_context("Window")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::run_action))
             .relative()
@@ -679,7 +677,7 @@ impl Render for Shell {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .key_context("Panes")
+                    .key_context("Mail")
                     .child(self.render_panes(window, cx))
                     .when(overlay, |this| {
                         this.child(self.render_sidebar_overlay(window, cx))

@@ -62,7 +62,7 @@ fn main() {
             theme::init(layout.appearance, layout.text_scale, cx);
             let keymap = Rc::new(Keymap::load());
             for err in keymap.install(None, cx) {
-                eprintln!("keys.conf: {err}");
+                eprintln!("config: {err}");
             }
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {

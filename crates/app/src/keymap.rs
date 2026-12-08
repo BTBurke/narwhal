@@ -1,12 +1,12 @@
-//! Key bindings and user commands, read from a small text file.
+//! Key bindings and user commands, read from `config.toml`.
 //!
-//! The defaults are `crates/app/keys.conf`, embedded at build time. The
-//! user's `keys.conf` in the config directory (`~/.config/email-client/` on
-//! Linux) is read on top: a key bound again replaces the default, and
-//! `= none` removes it. The file's own comments describe the syntax.
+//! The defaults are `crates/app/config.toml`, embedded at build time, and
+//! its comments describe the format. The user's `config.toml` in the config
+//! directory (`~/.config/email-client/` on Linux) is read on top: a key
+//! bound again replaces the default, and `"none"` removes it.
 //!
-//! A binding runs a pipeline (see [`crate::commands`]) through the
-//! [`Run`] action, in the gpui key context its section names. Mistakes are
+//! A binding runs a pipeline (see [`crate::commands`]) through the [`Run`]
+//! action, in the gpui key context of the place it names. Mistakes are
 //! collected as messages and the rest of the file still applies.
 
 use std::path::PathBuf;
@@ -16,67 +16,70 @@ use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, NoAction, Sh
 
 use crate::commands::{self, Run};
 
-const DEFAULTS: &str = include_str!("../keys.conf");
+const DEFAULTS: &str = include_str!("../config.toml");
 
-/// Where a binding applies: one section of the file, one gpui key context.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Section {
-    /// Anywhere in the window, palette and menus included.
-    Global,
-    /// Any of the three panes.
-    Panes,
-    Folders,
-    List,
-    Reader,
+/// The config format this build reads. A file may leave `version` out.
+const VERSION: i64 = 1;
+
+/// A place keys can be bound: `[keys.<name>]` in the file, and the gpui key
+/// context the element with that focus sets.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Place {
+    pub name: &'static str,
+    /// The gpui key context.
+    pub context: &'static str,
+    /// The place this one sits inside; its bindings apply here too.
+    parent: Option<&'static str>,
 }
 
-impl Section {
-    const ALL: [Self; 5] = [
-        Self::Global,
-        Self::Panes,
-        Self::Folders,
-        Self::List,
-        Self::Reader,
-    ];
+/// Every place, outermost first.
+pub const PLACES: &[Place] = &[
+    place("global", "Window", None),
+    place("mail", "Mail", Some("global")),
+    place("folder-list", "FolderList", Some("mail")),
+    place("message-list", "MessageList", Some("mail")),
+    place("message-view", "MessageView", Some("mail")),
+    place("search", "Search", Some("global")),
+    place("compose", "Compose", Some("global")),
+    place("compose.to", "ComposeTo", Some("compose")),
+    place("compose.cc", "ComposeCc", Some("compose")),
+    place("compose.subject", "ComposeSubject", Some("compose")),
+    place("compose.body", "ComposeBody", Some("compose")),
+];
 
-    fn name(self) -> &'static str {
-        match self {
-            Self::Global => "global",
-            Self::Panes => "panes",
-            Self::Folders => "folders",
-            Self::List => "list",
-            Self::Reader => "reader",
-        }
+const fn place(name: &'static str, context: &'static str, parent: Option<&'static str>) -> Place {
+    Place {
+        name,
+        context,
+        parent,
+    }
+}
+
+impl Place {
+    pub fn named(name: &str) -> Option<&'static Place> {
+        PLACES.iter().find(|p| p.name == name)
     }
 
-    /// Whether keys bound here also apply where `other`'s do: the window
-    /// holds the panes, and the panes hold each pane.
-    fn contains(self, other: Self) -> bool {
-        match self {
-            Self::Global => true,
-            Self::Panes => other != Self::Global,
-            _ => self == other,
+    /// Whether keys bound here also apply in `other`.
+    fn contains(&self, other: &Place) -> bool {
+        let mut at = Some(other);
+        while let Some(p) = at {
+            if p == self {
+                return true;
+            }
+            at = p.parent.and_then(Place::named);
         }
-    }
-
-    /// The key context the shell gives the matching element.
-    pub fn context(self) -> &'static str {
-        match self {
-            Self::Global => "Shell",
-            Self::Panes => "Panes",
-            Self::Folders => "Folders",
-            Self::List => "List",
-            Self::Reader => "Reader",
-        }
+        false
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
-    pub section: Section,
+    pub place: &'static Place,
     /// gpui's spelling: `ctrl-shift-s`, strokes separated by spaces.
     pub keys: String,
-    /// As written, so it names user commands rather than their steps.
+    /// Pipeline text, steps joined with `, `, naming user commands as
+    /// written rather than their steps.
     pub pipeline: String,
     /// From the built-in defaults rather than the user's file.
     pub default: bool,
@@ -85,6 +88,8 @@ pub struct Binding {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserCommand {
     pub name: String,
+    /// For the palette.
+    pub title: String,
     pub pipeline: String,
 }
 
@@ -92,28 +97,20 @@ pub struct UserCommand {
 pub struct Keymap {
     pub bindings: Vec<Binding>,
     pub commands: Vec<UserCommand>,
-    /// Problems found while loading, as `file:line: message`.
+    /// Problems found while loading, each naming the file and the setting.
     pub errors: Vec<String>,
-}
-
-/// What a line of the file sets.
-enum Target {
-    Keys(Section),
-    Commands,
-    /// An unknown section: its lines are reported once, then ignored.
-    Skip,
 }
 
 impl Keymap {
     /// The user's file, if the platform has a config directory.
     pub fn user_path() -> Option<PathBuf> {
-        Some(dirs::config_dir()?.join("email-client").join("keys.conf"))
+        Some(dirs::config_dir()?.join("email-client").join("config.toml"))
     }
 
     /// The defaults with the user's file on top.
     pub fn load() -> Self {
         let mut map = Self::default();
-        map.apply("defaults", DEFAULTS, true);
+        map.apply("built-in config", DEFAULTS, true);
         if let Some(path) = Self::user_path() {
             match std::fs::read_to_string(&path) {
                 Ok(text) => map.apply(&path.display().to_string(), &text, false),
@@ -125,93 +122,172 @@ impl Keymap {
         map
     }
 
-    /// Read one file's lines into the map, replacing what it binds again.
-    ///
-    /// A user binding also takes its keys from defaults in the sections it
-    /// covers: `ctrl+a` in `[panes]` must not lose to a default `ctrl+a` in
-    /// `[list]` just because gpui prefers the more specific context.
+    /// Read one file into the map, replacing what it binds again.
     fn apply(&mut self, source: &str, text: &str, defaults: bool) {
-        let mut target = Target::Keys(Section::Global);
-        for (n, line) in text.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
+        let table: toml::Table = match toml::from_str(text) {
+            Ok(table) => table,
+            Err(err) => {
+                self.errors.push(format!("{source}: {err}"));
+                return;
+            }
+        };
+        let mut err = |msg: String| self.errors.push(format!("{source}: {msg}"));
+        match table.get("version") {
+            None => {}
+            Some(toml::Value::Integer(v)) if *v <= VERSION => {}
+            Some(toml::Value::Integer(v)) => {
+                return err(format!(
+                    "written for config version {v}; this build reads up to {VERSION}"
+                ));
+            }
+            Some(_) => err("`version` should be a number".into()),
+        }
+        let mut keys = None;
+        let mut user_commands = None;
+        for (name, value) in &table {
+            match (name.as_str(), value) {
+                ("version", _) => {}
+                ("keys", toml::Value::Table(t)) => keys = Some(t),
+                ("commands", toml::Value::Table(t)) => user_commands = Some(t),
+                ("keys" | "commands", _) => err(format!("`{name}` should be a table")),
+                _ => err(format!("unknown setting `{name}`")),
+            }
+        }
+        // Commands first, so a binding below can't be checked against a
+        // half-read file; checking happens in `check` anyway.
+        if let Some(t) = user_commands {
+            self.apply_commands(source, t);
+        }
+        if let Some(t) = keys {
+            for (name, value) in t {
+                self.apply_place(source, name, value, defaults);
+            }
+        }
+    }
+
+    fn apply_commands(&mut self, source: &str, table: &toml::Table) {
+        for (name, value) in table {
+            let at = format!("{source}: commands.{name}");
+            if commands::Cmd::by_name(name).is_some() {
+                self.errors
+                    .push(format!("{at}: `{name}` is a built-in command"));
                 continue;
             }
-            let err = |msg: String| format!("{source}:{}: {msg}", n + 1);
-            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-                let name = name.trim();
-                target = match Section::ALL.iter().find(|s| s.name() == name) {
-                    Some(&s) => Target::Keys(s),
-                    None if name == "commands" => Target::Commands,
-                    None => {
-                        self.errors.push(err(format!("unknown section [{name}]")));
-                        Target::Skip
-                    }
-                };
+            if !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                self.errors
+                    .push(format!("{at}: names use letters, digits, - and _"));
                 continue;
             }
-            if matches!(target, Target::Skip) {
-                continue;
-            }
-            let Some((lhs, rhs)) = split_assignment(line) else {
-                self.errors.push(err("expected `keys = commands`".into()));
+            let toml::Value::Table(fields) = value else {
+                self.errors
+                    .push(format!("{at}: should be a table with `run` and `title`"));
                 continue;
             };
-            let unbind = rhs.eq_ignore_ascii_case("none");
-            match target {
-                Target::Skip => {}
-                Target::Commands => {
-                    let name = lhs.to_owned();
-                    if commands::Cmd::by_name(&name).is_some() {
-                        self.errors
-                            .push(err(format!("`{name}` is a built-in command")));
-                        continue;
-                    }
-                    if !name
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                    {
-                        self.errors.push(err(format!(
-                            "command names use letters, digits, - and _: `{name}`"
-                        )));
-                        continue;
-                    }
-                    self.commands.retain(|c| c.name != name);
-                    if !unbind {
-                        self.commands.push(UserCommand {
-                            name,
-                            pipeline: rhs.to_owned(),
-                        });
-                    }
-                }
-                Target::Keys(section) => {
-                    let keys = match normalize_keys(lhs) {
-                        Ok(keys) => keys,
-                        Err(msg) => {
-                            self.errors.push(err(msg));
-                            continue;
+            let mut title = None;
+            let mut run = None;
+            let mut ok = true;
+            for (field, value) in fields {
+                match (field.as_str(), value) {
+                    ("title", toml::Value::String(s)) => title = Some(s.clone()),
+                    ("run", v) => match pipeline_text(v) {
+                        Ok(Some(text)) => run = Some(text),
+                        Ok(None) => {
+                            self.errors
+                                .push(format!("{at}.run: \"none\" isn't a command"));
+                            ok = false;
                         }
-                    };
-                    self.bindings.retain(|b| {
-                        let shadowed = b.section == section
-                            || (!defaults && b.default && section.contains(b.section));
-                        !(b.keys == keys && shadowed)
-                    });
-                    if !unbind {
-                        self.bindings.push(Binding {
-                            section,
-                            keys,
-                            pipeline: rhs.to_owned(),
-                            default: defaults,
-                        });
+                        Err(msg) => {
+                            self.errors.push(format!("{at}.run: {msg}"));
+                            ok = false;
+                        }
+                    },
+                    ("title", _) => {
+                        self.errors.push(format!("{at}.title: should be text"));
+                        ok = false;
+                    }
+                    _ => {
+                        self.errors.push(format!("{at}: unknown field `{field}`"));
+                        ok = false;
                     }
                 }
+            }
+            let Some(pipeline) = run.filter(|_| ok) else {
+                if ok {
+                    self.errors.push(format!("{at}: needs `run`"));
+                }
+                continue;
+            };
+            self.commands.retain(|c| c.name != *name);
+            self.commands.push(UserCommand {
+                name: name.clone(),
+                title: title.unwrap_or_else(|| commands::humanize(name)),
+                pipeline,
+            });
+        }
+    }
+
+    /// `[keys.<name>]`: bindings, and tables for the places inside it
+    /// (`[keys.compose.body]` and `[keys."compose.body"]` both work).
+    fn apply_place(&mut self, source: &str, name: &str, value: &toml::Value, defaults: bool) {
+        let at = format!("{source}: keys.{name}");
+        let Some(place) = Place::named(name) else {
+            let known: Vec<_> = PLACES.iter().map(|p| p.name).collect();
+            self.errors.push(format!(
+                "{at}: no such place; use one of {}",
+                known.join(", ")
+            ));
+            return;
+        };
+        let toml::Value::Table(table) = value else {
+            self.errors
+                .push(format!("{at}: should be a table of key bindings"));
+            return;
+        };
+        for (lhs, value) in table {
+            if let toml::Value::Table(_) = value {
+                self.apply_place(source, &format!("{name}.{lhs}"), value, defaults);
+                continue;
+            }
+            let at = format!("{at}.\"{lhs}\"");
+            let keys = match normalize_keys(lhs) {
+                Ok(keys) => keys,
+                Err(msg) => {
+                    self.errors.push(format!("{at}: {msg}"));
+                    continue;
+                }
+            };
+            let pipeline = match pipeline_text(value) {
+                Ok(p) => p,
+                Err(msg) => {
+                    self.errors.push(format!("{at}: {msg}"));
+                    continue;
+                }
+            };
+            // A user binding also takes its keys from defaults in the places
+            // it covers: `ctrl+a` in [keys.mail] must not lose to a default
+            // `ctrl+a` in [keys.message-list] just because gpui prefers the
+            // more specific context.
+            self.bindings.retain(|b| {
+                let shadowed =
+                    b.place == place || (!defaults && b.default && place.contains(b.place));
+                !(b.keys == keys && shadowed)
+            });
+            if let Some(pipeline) = pipeline {
+                self.bindings.push(Binding {
+                    place,
+                    keys,
+                    pipeline,
+                    default: defaults,
+                });
             }
         }
     }
 
     /// Parse every pipeline once all files are in, so a binding may name a
-    /// user command defined further down; drop the ones that don't parse.
+    /// user command defined anywhere; drop the ones that don't parse.
     fn check(&mut self) {
         let mut errors = Vec::new();
         let ok = |what: &str, pipeline: &str, errors: &mut Vec<String>| match commands::parse(
@@ -227,7 +303,7 @@ impl Keymap {
         let commands: Vec<_> = self
             .commands
             .iter()
-            .filter(|c| ok(&format!("command `{}`", c.name), &c.pipeline, &mut errors))
+            .filter(|c| ok(&format!("commands.{}", c.name), &c.pipeline, &mut errors))
             .cloned()
             .collect();
         let bindings: Vec<_> = self
@@ -235,7 +311,7 @@ impl Keymap {
             .iter()
             .filter(|b| {
                 ok(
-                    &format!("[{}] {}", b.section.name(), b.keys),
+                    &format!("keys.{}.\"{}\"", b.place.name, b.keys),
                     &b.pipeline,
                     &mut errors,
                 )
@@ -256,13 +332,13 @@ impl Keymap {
     }
 
     /// How the first key bound to exactly this pipeline is written, for menus
-    /// and the palette. Bindings anywhere count; global ones are preferred.
+    /// and the palette. Bindings anywhere count; outer places are preferred.
     pub fn shortcut(&self, pipeline: &str) -> Option<SharedString> {
         let want = normalize_pipeline(pipeline);
-        Section::ALL.iter().find_map(|&section| {
+        PLACES.iter().find_map(|place| {
             self.bindings
                 .iter()
-                .find(|b| b.section == section && normalize_pipeline(&b.pipeline) == want)
+                .find(|b| b.place == place && normalize_pipeline(&b.pipeline) == want)
                 .map(|b| format_keys(&b.keys).into())
         })
     }
@@ -274,18 +350,18 @@ impl Keymap {
         let mut out = Vec::new();
         let mut errors = Vec::new();
         let mut bind = |b: &Binding, action: Box<dyn Action>| {
-            let context = KeyBindingContextPredicate::parse(b.section.context())
-                .expect("section contexts parse");
+            let context =
+                KeyBindingContextPredicate::parse(b.place.context).expect("place contexts parse");
             match KeyBinding::load(&b.keys, action, Some(Rc::new(context)), false, None, cx) {
                 Ok(binding) => out.push(binding),
-                Err(err) => errors.push(format!("[{}] {}: {err}", b.section.name(), b.keys)),
+                Err(err) => errors.push(format!("keys.{}.\"{}\": {err}", b.place.name, b.keys)),
             }
         };
         for old in previous.map_or(&[][..], |p| &p.bindings) {
             let kept = self
                 .bindings
                 .iter()
-                .any(|b| b.section == old.section && b.keys == old.keys);
+                .any(|b| b.place == old.place && b.keys == old.keys);
             if !kept {
                 bind(old, Box::new(NoAction));
             }
@@ -298,19 +374,25 @@ impl Keymap {
     }
 }
 
-/// Split `lhs = rhs` at the `=` that separates them, which is not one that
-/// is itself a key (`ctrl+= = text-larger`) or inside quotes.
-fn split_assignment(line: &str) -> Option<(&str, &str)> {
-    let at = if let Some(rest) = line.strip_prefix('"') {
-        let close = rest.find('"')? + 1;
-        close + line[close..].find('=')?
-    } else {
-        line.char_indices()
-            .find(|&(i, c)| c == '=' && i > 0 && !matches!(line.as_bytes()[i - 1], b'+' | b'-'))?
-            .0
-    };
-    let (lhs, rhs) = (line[..at].trim(), line[at + 1..].trim());
-    (!lhs.is_empty() && !rhs.is_empty()).then_some((lhs, rhs))
+/// A binding's or command's value as pipeline text: one step as a string,
+/// or a list of steps. `Ok(None)` is `"none"`, which unbinds.
+fn pipeline_text(value: &toml::Value) -> Result<Option<String>, String> {
+    match value {
+        toml::Value::String(s) if s.trim().eq_ignore_ascii_case("none") => Ok(None),
+        toml::Value::String(s) if s.trim().is_empty() => Err("empty command".into()),
+        toml::Value::String(s) => Ok(Some(s.trim().to_owned())),
+        toml::Value::Array(items) if items.is_empty() => Err("empty list of commands".into()),
+        toml::Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                toml::Value::String(s) if !s.contains(',') => Ok(s.trim().to_owned()),
+                toml::Value::String(_) => Err("put each command in its own string".to_owned()),
+                _ => Err("list items should be command names".to_owned()),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(|steps| Some(steps.join(", "))),
+        _ => Err("should be a command name or a list of them".into()),
+    }
 }
 
 /// `mark-read ,move-to-archive` → `mark-read, move-to-archive`.
@@ -340,12 +422,8 @@ fn split_stroke(stroke: &str) -> (Vec<&str>, &str) {
     (mods, key)
 }
 
-/// `ctrl+shift+s`, `mod+k`, `g i`, `G`, `"#"` → gpui's spelling.
+/// `ctrl+shift+s`, `mod+k`, `g i`, `G` → gpui's spelling.
 pub fn normalize_keys(text: &str) -> Result<String, String> {
-    let text = text
-        .strip_prefix('"')
-        .and_then(|t| t.strip_suffix('"'))
-        .unwrap_or(text);
     let mut strokes = Vec::new();
     for stroke in text.split_whitespace() {
         let (mods, key) = split_stroke(stroke);
@@ -391,18 +469,18 @@ pub fn normalize_keys(text: &str) -> Result<String, String> {
     Ok(strokes.join(" "))
 }
 
-/// gpui's spelling → how the platform writes it: `Ctrl+Shift+S`, `G then I`
-/// becomes `G I`; on macOS `⌘⇧S`.
+/// gpui's spelling → how the platform writes it: `Ctrl+Shift+S`, and a
+/// sequence `G I`; on macOS `⌘⇧S`.
 pub fn format_keys(keys: &str) -> String {
     let mac = cfg!(target_os = "macos");
     keys.split(' ')
         .map(|stroke| {
             let (mods, key) = split_stroke(stroke);
             let has = |m: &str| mods.contains(&m);
-            let mut parts: Vec<&str> = Vec::new();
             let ctrl = has("ctrl") || (!mac && has("secondary"));
             let cmd = has("super") || (mac && has("secondary"));
             if mac {
+                let mut out = String::new();
                 for (on, sym) in [
                     (ctrl, "⌃"),
                     (has("alt"), "⌥"),
@@ -410,23 +488,22 @@ pub fn format_keys(keys: &str) -> String {
                     (cmd, "⌘"),
                 ] {
                     if on {
-                        parts.push(sym);
+                        out.push_str(sym);
                     }
                 }
-                return parts.concat() + &key_label(key);
+                return out + &key_label(key);
             }
-            for (on, name) in [
+            let mut parts: Vec<String> = [
                 (ctrl, "Ctrl"),
                 (has("alt"), "Alt"),
                 (has("shift"), "Shift"),
                 (cmd, "Super"),
-            ] {
-                if on {
-                    parts.push(name);
-                }
-            }
-            let key = key_label(key);
-            parts.push(&key);
+            ]
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, name)| name.to_owned())
+            .collect();
+            parts.push(key_label(key));
             parts.join("+")
         })
         .collect::<Vec<_>>()
@@ -457,6 +534,15 @@ fn key_label(key: &str) -> String {
 mod tests {
     use super::*;
 
+    fn load(files: &[(&str, bool)]) -> Keymap {
+        let mut map = Keymap::default();
+        for (i, (text, defaults)) in files.iter().enumerate() {
+            map.apply(&format!("file{i}"), text, *defaults);
+        }
+        map.check();
+        map
+    }
+
     #[test]
     fn normalizes_key_spellings() {
         assert_eq!(normalize_keys("ctrl+a").unwrap(), "ctrl-a");
@@ -468,8 +554,9 @@ mod tests {
         assert_eq!(normalize_keys("ctrl++").unwrap(), "ctrl-+");
         assert_eq!(normalize_keys("mod+-").unwrap(), "secondary--");
         assert_eq!(normalize_keys("mod+=").unwrap(), "secondary-=");
+        assert_eq!(normalize_keys("mod+\\").unwrap(), "secondary-\\");
         assert_eq!(normalize_keys("-").unwrap(), "-");
-        assert_eq!(normalize_keys("\"#\"").unwrap(), "#");
+        assert_eq!(normalize_keys("#").unwrap(), "#");
         assert_eq!(normalize_keys("shift+Esc").unwrap(), "shift-escape");
         assert!(normalize_keys("hyper+a").is_err());
     }
@@ -487,80 +574,128 @@ mod tests {
     }
 
     #[test]
-    fn splits_assignments_around_key_equals() {
-        assert_eq!(
-            split_assignment("ctrl+a = mark-read, move-to-archive"),
-            Some(("ctrl+a", "mark-read, move-to-archive"))
-        );
-        assert_eq!(
-            split_assignment("mod+= = text-larger"),
-            Some(("mod+=", "text-larger"))
-        );
-        assert_eq!(split_assignment("x=quit"), Some(("x", "quit")));
-        assert_eq!(split_assignment("\"=\" = quit"), Some(("\"=\"", "quit")));
-        assert_eq!(split_assignment("nothing here"), None);
+    fn places_nest() {
+        let p = |n| Place::named(n).unwrap();
+        assert!(p("global").contains(p("compose.body")));
+        assert!(p("mail").contains(p("message-list")));
+        assert!(!p("mail").contains(p("search")));
+        assert!(!p("message-list").contains(p("mail")));
+    }
+
+    #[test]
+    fn reads_strings_lists_and_commands() {
+        let map = load(&[(
+            r#"
+            version = 1
+            [keys.mail]
+            "ctrl+a" = ["mark-read", "move-to-archive"]
+            "ctrl+shift+s" = "spam-delete"
+            "g p" = "go-to-folder Projects/Atmosphere"
+
+            [commands.spam-delete]
+            title = "Report spam and delete"
+            run = ["report-spam", "permanent-delete"]
+            "#,
+            false,
+        )]);
+        assert!(map.errors.is_empty(), "{:?}", map.errors);
+        assert_eq!(map.bindings[0].pipeline, "mark-read, move-to-archive");
+        assert_eq!(map.bindings[1].keys, "ctrl-shift-s");
+        assert_eq!(map.commands[0].title, "Report spam and delete");
+        assert_eq!(map.shortcut("spam-delete").as_deref(), Some("Ctrl+Shift+S"));
+    }
+
+    #[test]
+    fn nested_and_quoted_places_are_the_same() {
+        for text in [
+            "[keys.compose.body]\n\"mod+enter\" = \"quit\"\n",
+            "[keys.\"compose.body\"]\n\"mod+enter\" = \"quit\"\n",
+        ] {
+            let map = load(&[(text, false)]);
+            assert!(map.errors.is_empty(), "{:?}", map.errors);
+            assert_eq!(map.bindings[0].place.name, "compose.body");
+        }
     }
 
     #[test]
     fn later_files_replace_and_unbind() {
-        let mut map = Keymap::default();
-        map.apply(
-            "a",
-            "[list]\nj = next-message\nk = previous-message\n",
-            true,
-        );
-        map.apply(
-            "b",
-            "[list]\nj = mark-read, next-message\nk = none\n[commands]\ntidy = mark-read\n",
-            false,
-        );
-        map.check();
+        let map = load(&[
+            (
+                "[keys.message-list]\nj = \"next-message\"\nk = \"previous-message\"\n",
+                true,
+            ),
+            (
+                "[keys.message-list]\nj = [\"mark-read\", \"next-message\"]\nk = \"none\"\n",
+                false,
+            ),
+        ]);
         assert!(map.errors.is_empty(), "{:?}", map.errors);
         assert_eq!(map.bindings.len(), 1);
         assert_eq!(map.bindings[0].pipeline, "mark-read, next-message");
-        assert_eq!(map.user("tidy"), Some("mark-read"));
     }
 
     #[test]
-    fn user_bindings_shadow_defaults_in_nested_sections() {
-        let mut map = Keymap::default();
-        map.apply(
-            "defaults",
-            "[list]\nctrl+a = select-all\n[reader]\nctrl+a = quit\n",
-            true,
-        );
-        map.apply(
-            "user",
-            "[panes]\nctrl+a = mark-read, move-to-archive\n",
-            false,
-        );
-        map.check();
+    fn user_bindings_shadow_defaults_in_nested_places() {
+        let map = load(&[
+            (
+                "[keys.message-list]\n\"ctrl+a\" = \"select-all\"\n\
+                 [keys.message-view]\n\"ctrl+a\" = \"quit\"\n",
+                true,
+            ),
+            (
+                "[keys.mail]\n\"ctrl+a\" = [\"mark-read\", \"move-to-archive\"]\n",
+                false,
+            ),
+        ]);
         assert_eq!(map.bindings.len(), 1);
-        assert_eq!(map.bindings[0].section, Section::Panes);
-        // A user's own narrower binding still wins over their broader one.
-        map.apply("user", "[list]\nctrl+a = select-all\n", false);
+        assert_eq!(map.bindings[0].place.name, "mail");
+        // The user's own narrower binding still wins over their broader one.
+        let map = load(&[(
+            "[keys.mail]\n\"ctrl+a\" = \"mark-read\"\n\
+             [keys.message-list]\n\"ctrl+a\" = \"select-all\"\n",
+            false,
+        )]);
         assert_eq!(map.bindings.len(), 2);
     }
 
     #[test]
     fn reports_problems_and_keeps_going() {
-        let mut map = Keymap::default();
-        map.apply(
-            "f",
-            "[list]\nj = nope\nk = previous-message\nwhat\n[mystery]\n[commands]\nquit = mark-read\n",
+        let map = load(&[(
+            r#"
+            colour = "blue"
+            [keys.message-list]
+            j = "nope"
+            k = "previous-message"
+            x = ["mark-read, move-to-archive"]
+            [keys.mystery]
+            a = "quit"
+            [commands.quit]
+            run = "mark-read"
+            [commands.tidy]
+            title = "Tidy"
+            runn = "mark-read"
+            "#,
             false,
-        );
-        map.check();
+        )]);
         assert_eq!(map.bindings.len(), 1);
-        assert_eq!(map.errors.len(), 4, "{:?}", map.errors);
+        // colour, j, x, mystery, quit, runn.
+        assert_eq!(map.errors.len(), 6, "{:#?}", map.errors);
+    }
+
+    #[test]
+    fn rejects_newer_versions_and_bad_toml() {
+        let map = load(&[("version = 2\n[keys.mail]\ne = \"quit\"\n", false)]);
+        assert!(map.bindings.is_empty());
+        assert!(map.errors[0].contains("version 2"));
+        let map = load(&[("[keys.mail\n", false)]);
+        assert_eq!(map.errors.len(), 1);
     }
 
     #[test]
     fn defaults_load_cleanly() {
-        let mut map = Keymap::default();
-        map.apply("defaults", DEFAULTS, true);
-        map.check();
+        let map = load(&[(DEFAULTS, true)]);
         assert!(map.errors.is_empty(), "{:?}", map.errors);
         assert!(map.shortcut("command-palette").is_some());
+        assert!(map.shortcut("toggle-sidebar").is_some());
     }
 }

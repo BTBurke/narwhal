@@ -163,7 +163,7 @@ impl Shell {
                     groups.push(CommandGroup::new().label("Your commands").items(
                         self.keymap.commands.iter().map(|c| {
                             self.command_row(
-                                commands::humanize(&c.name).into(),
+                                c.title.clone().into(),
                                 Some(format!("{} · {}", c.name, c.pipeline).into()),
                                 &c.name,
                                 false,

@@ -250,8 +250,8 @@ impl Shell {
                 self.dismiss(window, cx);
                 Ok(Flow::Continue)
             }
-            ReloadKeymap => {
-                self.reload_keymap(cx);
+            ReloadConfig => {
+                self.reload_config(cx);
                 Ok(Flow::Continue)
             }
             Quit => {
@@ -277,13 +277,13 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn reload_keymap(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reload_config(&mut self, cx: &mut Context<Self>) {
         let keymap = Keymap::load();
         let mut errors = keymap.errors.clone();
         errors.extend(keymap.install(Some(&self.keymap), cx));
         self.keymap = Rc::new(keymap);
         match errors.first() {
-            None => self.notify_user("Key bindings reloaded", cx),
+            None => self.notify_user("Settings reloaded", cx),
             Some(first) if errors.len() == 1 => self.notify_user(first.clone(), cx),
             Some(first) => {
                 for e in &errors[1..] {
