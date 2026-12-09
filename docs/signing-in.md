@@ -275,8 +275,12 @@ codes and tokens.
 
 For OAuth the server needs a public HTTPS hostname that stays the same between runs: it is part of the
 client id (`{public_url}/oauth-client-metadata.json`), which the PDS fetches, and a new hostname is a
-new client. `just tunnel NAME` runs a `cloudflared` named tunnel to the dev port (create it once with
-`cloudflared tunnel create NAME` and route a DNS name to it).
+new client. `just tunnel NAME` runs a `cloudflared` named tunnel (in the devenv shell) to the dev port. Set it up
+once: `cloudflared tunnel login` (a browser sign-in that picks the domain; it writes
+`~/.cloudflared/cert.pem`), `cloudflared tunnel create NAME` (writes the tunnel's credentials to
+`~/.cloudflared/`), and `cloudflared tunnel route dns NAME HOST`. No API key is needed. The PDS fetches
+the client metadata and JWKS from that hostname, so no Cloudflare bot protection, challenge or Access
+rule may apply to it.
 
 ### Trying the PDS sign-in
 
@@ -297,9 +301,6 @@ only secret): never enable them on a deployed server.
 
 ## Open questions
 
-- **Tunnel tool:** a stable public hostname is needed for the OAuth client id and webhooks. `just
-  tunnel` assumes a `cloudflared` named tunnel; Tailscale Funnel or an ngrok static domain also work.
-  Not chosen yet.
 - **App side:** `atproto-oauth` is written for confidential clients; the app is a public loopback
   client of our server, so it uses that crate's `pkce`/`dpop`/`jwt` pieces with its own small flow.
 - **Space policy:** answered for comail's mailbox: its policy (`com.atproto.memberspace.policy`, all

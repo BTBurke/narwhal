@@ -40,6 +40,8 @@ in
     pkg-config
     openssl
     zstd
+    # `just tunnel`: the sign-in server's stable public hostname for OAuth.
+    cloudflared
   ] ++ lib.optionals stdenv.isLinux (linuxRuntimeLibs ++ [
     alsa-lib
     clang
