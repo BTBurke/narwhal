@@ -84,7 +84,7 @@ pub fn router(state: AppState) -> Router {
     if state.config.dev {
         router = router
             .route("/dev/login", get(dev_login))
-            .route("/dev/sessions/{id}/spaces", get(dev_spaces));
+            .route("/dev/sessions/{id}/delegation", get(dev_delegation));
     }
     router
         .layer(middleware::from_fn_with_state(state.clone(), dpop_nonce))
@@ -403,15 +403,49 @@ async fn dev_login(
         .into_response())
 }
 
-async fn dev_spaces(
+async fn dev_delegation(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Response, Refused> {
-    let spaces = upstream(&state)?
-        .xrpc_get(&id, "com.atproto.space.listSpaces", &[])
+    let upstream = upstream(&state)?;
+    let bad_gateway = |e: anyhow::Error| Refused(StatusCode::BAD_GATEWAY, format!("{e:#}"));
+    let session = upstream
+        .session(&id)
         .await
-        .map_err(|e| Refused(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
-    Ok(axum::Json(spaces).into_response())
+        .map_err(bad_gateway)?
+        .ok_or_else(|| Refused(StatusCode::NOT_FOUND, "no such session".into()))?;
+    let mailbox = format!("at:space/{}/email.atmos.mailbox/primary", session.did);
+    let reply = upstream
+        .xrpc_get(
+            &id,
+            "com.atproto.space.getDelegationToken",
+            &[("space", &mailbox)],
+        )
+        .await
+        .map_err(bad_gateway)?;
+    // The token's header and claims, not the token: enough to check it.
+    let token = reply["token"].as_str().unwrap_or_default();
+    let part = |i: usize| -> serde_json::Value {
+        use base64::Engine as _;
+        token
+            .split('.')
+            .nth(i)
+            .and_then(|p| {
+                base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(p)
+                    .ok()
+            })
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or(serde_json::Value::Null)
+    };
+    Ok(axum::Json(serde_json::json!({
+        "did": session.did,
+        "granted_scope": session.scope,
+        "space": mailbox,
+        "header": part(0),
+        "claims": part(1),
+    }))
+    .into_response())
 }
 
 fn binding_cookie(binding: &str) -> String {

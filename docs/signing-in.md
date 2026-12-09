@@ -293,8 +293,9 @@ sign-in with a PDS from a browser:
    outside: the PDS fetches both.
 3. Open `https://HOST/dev/login?handle=YOUR.HANDLE`, approve at the PDS, and the callback page shows
    the session id.
-4. `https://HOST/dev/sessions/ID/spaces` calls `com.atproto.space.listSpaces` with that session: the
-   mailbox space listed means the token, DPoP and scope all work.
+4. `https://HOST/dev/sessions/ID/delegation` asks the PDS for a delegation token for that account's
+   mailbox and shows its header and claims: a token means the access token, DPoP and scope all work.
+   (`listSpaces` is not a test: it needs `space:*?authority=*&action=read_self`, which we don't ask for.)
 
 The `/dev` routes exist only with `MAIL_SERVER_DEV=1` and are unauthenticated (the session id is the
 only secret): never enable them on a deployed server.

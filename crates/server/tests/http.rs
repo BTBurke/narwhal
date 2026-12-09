@@ -157,6 +157,10 @@ async fn callback_reports_a_refusal_from_the_pds() {
 async fn dev_routes_only_when_enabled() {
     let (status, _) = get(&state(false), "/dev/login?handle=a.example", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = get(&state(true), "/dev/sessions/x/spaces", None).await;
-    assert_ne!(status, StatusCode::NOT_FOUND);
+    // Routed: the 404 is the handler's own, for an unknown session.
+    let (status, body) = get(&state(true), "/dev/sessions/x/delegation", None).await;
+    assert_eq!(
+        (status, body.as_str()),
+        (StatusCode::NOT_FOUND, "no such session")
+    );
 }
