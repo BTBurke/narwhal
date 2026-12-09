@@ -185,12 +185,9 @@ impl Upstream {
     pub fn jwks(&self) -> anyhow::Result<serde_json::Value> {
         let public = to_public(&self.signing_key)?;
         let jwk = atproto_oauth::jwk::generate(&public)?;
-        let mut jwk = serde_json::to_value(&jwk)?;
-        // A stable key id: the key's thumbprint-like fingerprint.
-        jwk["kid"] = serde_json::Value::String(hex::encode(&Sha256::digest(public.bytes())[..8]));
-        jwk["use"] = "sig".into();
-        jwk["alg"] = "ES256".into();
-        Ok(serde_json::json!({ "keys": [jwk] }))
+        // Keep the crate's `kid` (the key's did:key): its client assertions
+        // carry that `kid`, and the PDS looks the key up by it.
+        Ok(serde_json::json!({ "keys": [serde_json::to_value(&jwk)?] }))
     }
 
     /// Start a sign-in for `handle` (or a DID): resolve it, discover its

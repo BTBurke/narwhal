@@ -76,6 +76,14 @@ async fn jwks_has_only_the_public_key() {
     assert_eq!(key["crv"], "P-256");
     assert!(key["x"].is_string() && key["y"].is_string());
     assert!(key.get("d").is_none(), "private part must not be published");
+    // The PDS finds the key by the `kid` of our client assertions, which
+    // atproto-oauth sets to the signing key's did:key.
+    assert!(
+        key["kid"].as_str().unwrap().starts_with("did:key:z"),
+        "{key}"
+    );
+    assert_eq!(key["alg"], "ES256");
+    assert_eq!(key["use"], "sig");
     // Stable for a given secret.
     let (_, again) = get(&state(false), "/oauth/jwks.json", None).await;
     assert_eq!(body, again);
