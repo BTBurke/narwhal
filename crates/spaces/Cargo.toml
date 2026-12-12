@@ -10,6 +10,7 @@ publish.workspace = true
 anyhow.workspace = true
 atproto-identity = "0.15"
 atproto-space = "0.15"
+base64 = "0.22"
 jiff.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "query"] }
 serde.workspace = true
