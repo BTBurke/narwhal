@@ -1,8 +1,8 @@
 ---
 version: 1
-slug: "crates-app-src-shell-rs"
-primary_target: "crates/app/src/shell.rs"
-related_targets: ["crates/app/src/sidebar.rs","crates/app/src/message_list/mod.rs","crates/app/src/reader.rs","crates/app/src/theme/mod.rs"]
+slug: "crates-narwhal-src-shell-rs"
+primary_target: "crates/narwhal/src/shell.rs"
+related_targets: ["crates/narwhal/src/sidebar.rs","crates/narwhal/src/message_list/mod.rs","crates/narwhal/src/reader.rs","crates/narwhal/src/theme/mod.rs"]
 ---
 
 # Mail window: three-pane shell, light and dark themes

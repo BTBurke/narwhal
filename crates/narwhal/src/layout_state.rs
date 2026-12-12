@@ -63,7 +63,7 @@ impl Default for LayoutState {
 
 impl LayoutState {
     fn path() -> Option<PathBuf> {
-        Some(dirs::config_dir()?.join("email-client").join("layout.json"))
+        Some(dirs::config_dir()?.join("narwhal").join("layout.json"))
     }
 
     pub fn load() -> Self {

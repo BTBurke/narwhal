@@ -1,6 +1,6 @@
 [package]
-name = "email-client"
-description = "Design-spike shell for an Atmosphere email client"
+name = "narwhal"
+description = "Narwhal, a keyboard-driven Atmosphere email client"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

@@ -129,7 +129,7 @@ impl Upstream {
             .redirect(validated_policy())
             .timeout(Duration::from_secs(15))
             .no_proxy()
-            .user_agent(concat!("mail-server/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("narwhal-server/", env!("CARGO_PKG_VERSION")))
             .build()?;
         let resolver = SharedIdentityResolver(Arc::new(InnerIdentityResolver {
             dns_resolver: Arc::new(HickoryDnsResolver::create_resolver(dns)),

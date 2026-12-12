@@ -1,5 +1,5 @@
 [package]
-name = "mail-server"
+name = "narwhal-server"
 description = "The sign-in server: holds each user's atproto OAuth session, relays space webhooks, makes writes"
 edition.workspace = true
 version.workspace = true
@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "mail-server"
+name = "narwhal-server"
 path = "src/main.rs"
 
 [dependencies]

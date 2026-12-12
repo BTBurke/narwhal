@@ -10,8 +10,8 @@ use atproto_oauth::reqwest::Url;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt as _;
-use mail_server::upstream::{SessionInfo, now};
-use mail_server::{AppState, Config, Store, router};
+use narwhal_server::upstream::{SessionInfo, now};
+use narwhal_server::{AppState, Config, Store, router};
 use tower::ServiceExt as _;
 
 const ISSUER: &str = "https://mail.example.com";

@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use mail_server::{AppState, Config, Store, router};
+use narwhal_server::{AppState, Config, Store, router};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -19,7 +19,7 @@ async fn main() -> anyhow::Result<()> {
         public_url = config.public_url.as_deref().unwrap_or("(unset: OAuth off)"),
         data_dir = %config.data_dir.display(),
         dev_routes = config.dev,
-        "mail-server listening"
+        "narwhal-server listening"
     );
     let state = AppState::new(config, store)?;
     if let Some(upstream) = &state.upstream {

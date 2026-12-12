@@ -164,7 +164,7 @@ The system is also data. Every visual value is a token in a theme file that a us
 
 ## Colors
 
-A blue world: navy band, sky-tinted chrome, cloud-white ground, one coral accent for attention. Values below are the resolved built-in themes (`crates/app/themes/light.json`, `dark.json`); the frontmatter lists the light theme first and the dark theme under `night-` names.
+A blue world: navy band, sky-tinted chrome, cloud-white ground, one coral accent for attention. Values below are the resolved built-in themes (`crates/narwhal/themes/light.json`, `dark.json`); the frontmatter lists the light theme first and the dark theme under `night-` names.
 
 ### Primary
 - **Deep Sky Band** (palette `band`): the title band behind the mark, search and account; also the selected-folder pill in the light sidebar (`chromeSelected: "$band"`), so the current folder reads as a piece of the sky. Text on it is white (`bandInk`).
@@ -237,7 +237,7 @@ Gently rounded and small. `shape.radiusSm` 4px for small hit targets (the sideba
 
 ## Components
 
-Our own components read tokens directly from `components.*`; stock gpui-component widgets are restyled by projecting the same tokens onto its theme config (`crates/app/src/theme/component.rs`).
+Our own components read tokens directly from `components.*`; stock gpui-component widgets are restyled by projecting the same tokens onto its theme config (`crates/narwhal/src/theme/component.rs`).
 
 **Replaced with our own:** the title bar (`band.rs` replaces gpui-component `TitleBar`, which painted window controls in the main text colour and had a fixed height; ours keeps drag, double-click to maximise, the Linux window menu and draws themed window controls under client-side decorations), band buttons, the status bar and its controls, the brand mark (our own filled two-leaf paper plane, `assets/icons/mail-mark.svg`), sidebar folders, message rows and their parts, the reader header, reader actions, attachment cards and empty states.
 
@@ -295,7 +295,7 @@ Our own components read tokens directly from `components.*`; stock gpui-componen
 
 ## Theme Authoring
 
-A theme is one JSON file with `name`, `appearance` (`"light"` or `"dark"`) and any of `palette`, `colors`, `components`, `typography`, `density`, `shape`, `avatar`. Each layer is derived from the one before it, then the file's values are laid over. Unknown keys are errors that name the known keys, so typos surface. Run `just theme-dev` to reload `crates/app/themes/*.json` live while the app runs.
+A theme is one JSON file with `name`, `appearance` (`"light"` or `"dark"`) and any of `palette`, `colors`, `components`, `typography`, `density`, `shape`, `avatar`. Each layer is derived from the one before it, then the file's values are laid over. Unknown keys are errors that name the known keys, so typos surface. Run `just theme-dev` to reload `crates/narwhal/themes/*.json` live while the app runs.
 
 1. **Palette only.** Twelve seeds: `ground`, `ink`, `chrome`, `chromeInk`, `band`, `bandInk`, `accent`, `signal`, `identity`, `critical`, `caution`, `positive`. Each defaults from earlier keys (`band` from `chrome`, `signal` and `identity` from `accent`, inks picked for contrast). `{ "name": "Moss", "appearance": "dark", "palette": { "accent": "#7fb069" } }` is a complete, AA-passing theme.
 2. **Semantic overrides.** `colors.surface|text|border|state|mail|status.*` name roles (secondary text, subtle border, selected row, chrome selected). Atmosphere Light sets five: `text.secondary`, `border.subtle`, `state.selected`, `state.chromeHover`, `state.chromeSelected`. Atmosphere Dark sets `text.secondary`, `border.default`, `border.subtle`, `state.selected`, `state.chromeSelected`.

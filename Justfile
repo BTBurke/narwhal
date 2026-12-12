@@ -15,15 +15,15 @@ default:
 
 # Build and run the app locally
 dev *ARGS:
-    {{in_shell}} cargo run -p email-client -- {{ARGS}}
+    {{in_shell}} cargo run -p narwhal -- {{ARGS}}
 
 # Run the app with a comail account's mailbox loaded (dev only: password session)
 comail HANDLE PASSWORD_FILE *ARGS:
-    {{in_shell}} env MAIL_COMAIL_PASSWORD_FILE={{PASSWORD_FILE}} cargo run -p email-client -- --comail {{HANDLE}} {{ARGS}}
+    {{in_shell}} env MAIL_COMAIL_PASSWORD_FILE={{PASSWORD_FILE}} cargo run -p narwhal -- --comail {{HANDLE}} {{ARGS}}
 
 # Run the sign-in server on this workspace's dev port (MAIL_SERVER_PORT)
 server *ARGS:
-    {{in_shell}} cargo run -p mail-server -- {{ARGS}}
+    {{in_shell}} cargo run -p narwhal-server -- {{ARGS}}
 
 # Expose the server at its public hostname through a cloudflared named tunnel
 # (set up once; see docs/signing-in.md "Development")
@@ -32,7 +32,7 @@ tunnel NAME:
 
 # Build and run an optimised build (MAIL_LIST_TIMING=1 logs scroll timing)
 release *ARGS:
-    {{in_shell}} cargo run --release -p email-client -- {{ARGS}}
+    {{in_shell}} cargo run --release -p narwhal -- {{ARGS}}
 
 # Print the synthetic mailbox: folder tree, newest messages, one body
 fixtures FOLDER="Inbox" SEED="24301":
@@ -63,9 +63,9 @@ fmt:
 clean:
     {{in_shell}} cargo clean
 
-# Run with themes read from crates/app/themes, re-applied when a file changes
+# Run with themes read from crates/narwhal/themes, re-applied when a file changes
 theme-dev *ARGS:
-    MAIL_THEME_DIR={{justfile_directory()}}/crates/app/themes {{in_shell}} cargo run -p email-client -- {{ARGS}}
+    MAIL_THEME_DIR={{justfile_directory()}}/crates/narwhal/themes {{in_shell}} cargo run -p narwhal -- {{ARGS}}
 
 # Print what a running app exposes to screen readers (AT-SPI); --pid PID to pick one
 a11y-dump *ARGS:
@@ -73,8 +73,8 @@ a11y-dump *ARGS:
 
 # Pre-release gate: launch a release build, check roles/names per surface
 a11y-check:
-    {{in_shell}} cargo build --release -p email-client
-    {{in_shell}} python3 scripts/a11y-tree.py gate target/release/email-client
+    {{in_shell}} cargo build --release -p narwhal
+    {{in_shell}} python3 scripts/a11y-tree.py gate target/release/narwhal
 
 # Screen-reader pass by ear: Orca (Insert+Space for its settings), quit with Insert+Q
 orca:

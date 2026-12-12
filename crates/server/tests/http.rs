@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt as _;
-use mail_server::upstream::{now, sha256_hex};
-use mail_server::{AppState, BINDING_COOKIE, Config, Store, router};
+use narwhal_server::upstream::{now, sha256_hex};
+use narwhal_server::{AppState, BINDING_COOKIE, Config, Store, router};
 use tower::ServiceExt as _;
 
 fn state(dev: bool) -> AppState {

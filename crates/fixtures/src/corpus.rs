@@ -218,7 +218,7 @@ pub(crate) const REPOS: &[&str] = &[
     "atmosphere/lexicons",
     "atmosphere/pds",
     "garden/planner",
-    "email-client/ui",
+    "narwhal/ui",
 ];
 
 pub(crate) const PR_TITLES: &[&str] = &[

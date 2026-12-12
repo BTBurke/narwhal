@@ -107,13 +107,13 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(window_bounds),
                 window_min_size: Some(size(px(640.), px(420.))),
-                app_id: Some("email-client".into()),
+                app_id: Some("at.narwhal.Narwhal".into()),
                 // Draw our own frame on Linux; compositors that insist on
                 // server-side decorations get the same title bar inside theirs.
                 window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
                 // The bar is ours; the title is for task switchers and docks.
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Mail".into()),
+                    title: Some("Narwhal".into()),
                     // Centred on the 60 px band.
                     traffic_light_position: Some(point(px(16.), px(23.))),
                     ..TitleBar::title_bar_options()

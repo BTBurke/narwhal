@@ -154,7 +154,8 @@ pub struct Grant {
 impl Authz {
     pub fn new(issuer: &str, store: Store) -> Authz {
         let mut hash = Sha256::new();
-        hash.update(b"mail-server dpop nonce key v1\0");
+        // The label is part of the key.
+        hash.update(b"narwhal-server dpop nonce key v1\0");
         hash.update(store.secret());
         Authz {
             issuer: issuer.to_owned(),

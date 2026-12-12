@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn migrations_run_once_and_secret_persists() {
-        let dir = std::env::temp_dir().join(format!("mail-server-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("narwhal-server-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let first = Store::open(&dir).unwrap();
         let again = Store::open(&dir).unwrap();

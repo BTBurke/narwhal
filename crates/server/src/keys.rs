@@ -24,7 +24,8 @@ pub fn client_signing_key(secret: &[u8; 32]) -> anyhow::Result<KeyData> {
     // A 32-byte value is a valid P-256 scalar unless it is zero or at least
     // the group order, about 2^-32 likely; step a counter past those.
     for counter in 0u32.. {
-        let label = format!("mail-server oauth client key v1/{counter}");
+        // The label is part of the key: changing it changes the client key.
+        let label = format!("narwhal-server oauth client key v1/{counter}");
         let key = KeyData::new(KeyType::P256Private, derive(secret, &label).to_vec());
         if to_public(&key).is_ok() {
             return Ok(key);
@@ -42,8 +43,10 @@ pub struct Sealer(XChaCha20Poly1305);
 
 impl Sealer {
     pub fn new(secret: &[u8; 32]) -> Sealer {
+        // The label is part of the key: changing it makes every value
+        // already sealed unreadable.
         Sealer(XChaCha20Poly1305::new(
-            &derive(secret, "mail-server storage key v1").into(),
+            &derive(secret, "narwhal-server storage key v1").into(),
         ))
     }
 

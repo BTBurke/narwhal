@@ -1,8 +1,8 @@
 //! Key bindings and user commands, read from `config.toml`.
 //!
-//! The defaults are `crates/app/config.toml`, embedded at build time, and
+//! The defaults are `crates/narwhal/config.toml`, embedded at build time, and
 //! its comments describe the format. The user's `config.toml` in the config
-//! directory (`~/.config/email-client/` on Linux) is read on top: a key
+//! directory (`~/.config/narwhal/` on Linux) is read on top: a key
 //! bound again replaces the default, and `"none"` removes it.
 //!
 //! A binding runs a pipeline (see [`crate::commands`]) through the [`Run`]
@@ -104,7 +104,7 @@ pub struct Keymap {
 impl Keymap {
     /// The user's file, if the platform has a config directory.
     pub fn user_path() -> Option<PathBuf> {
-        Some(dirs::config_dir()?.join("email-client").join("config.toml"))
+        Some(dirs::config_dir()?.join("narwhal").join("config.toml"))
     }
 
     /// The defaults with the user's file on top.

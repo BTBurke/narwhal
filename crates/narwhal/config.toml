@@ -1,7 +1,7 @@
 # Default settings.
 #
 # Your own config.toml in the config directory
-# (~/.config/email-client/config.toml on Linux) is read on top of this
+# (~/.config/narwhal/config.toml on Linux) is read on top of this
 # file, so it only needs what you change. Run `reload-config` from the
 # palette (mod+k) to apply edits without restarting.
 
