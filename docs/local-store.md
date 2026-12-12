@@ -62,7 +62,7 @@ CREATE TABLE repo (
   did        TEXT NOT NULL,
   space      TEXT NOT NULL,     -- at:space/<did>/email.atmos.mailbox/primary
   rev        TEXT NOT NULL,     -- everything up to and including this rev is in `records`
-  set_hash   BLOB NOT NULL,     -- the 2,048-byte LtHash state of `records` (comail::sync::Cursor)
+  set_hash   BLOB NOT NULL,     -- the 2,048-byte LtHash state of `records` (with `rev`, the sync cursor)
   synced_at  TEXT NOT NULL
 );
 
@@ -116,7 +116,7 @@ CREATE TABLE blobs (
   size       INTEGER NOT NULL,
   bytes      BLOB NOT NULL,
   fetched_at TEXT NOT NULL
-) WITHOUT ROWID;
+);                              -- a rowid table: incremental blob I/O addresses rows by rowid
 CREATE TABLE queue (
   cid        TEXT PRIMARY KEY,
   priority   INTEGER NOT NULL,     -- lower first; see "Downloading bodies"
@@ -139,8 +139,12 @@ id. That is the `records.subject` column, set when a record is stored.
 - **Full rebuild:** `Mailbox::reduce` over all records; replace the derived tables in one transaction.
   Used after a snapshot, after a schema or reducer change, and as a self-check.
 - **After a sync:** collect the subjects the new ops touched, reduce those subjects' records plus all
-  folder records (folders are few, and a message's folders must be live), and replace only their
-  derived rows.
+  folder records (folders are few, and a message's folders must be live), and the messages currently
+  in any folder that changed; replace only their derived rows. A message that named a folder before
+  the folder existed is only picked up by a full rebuild (comail creates folders before moving mail
+  into them, so this takes an unusual history).
+- **Header columns** are filled from the body when it is stored, and a rebuild refills them from the
+  bodies already in `blobs.sqlite`, so neither path blanks them.
 
 Both give the same result because each message's state graph is reduced on its own; only the folder
 check spans messages.
@@ -236,9 +240,13 @@ evicts old bodies from large folders is possible later; an evicted body can alwa
   checks it with, and a `listRepoOps` page must carry a commit and checks it with
   `OpsPage::verify_commit`. Ops keep their inlined value, checked against the op's CID by
   `Op::checked_value`.
-- `crates/mailcache` (planned): the two databases, the schema above, the transactions, the body
-  queue. No gpui, no network: callers hand it verified snapshots, records and bodies. `rusqlite`
-  with `bundled`, as the server uses.
+- `crates/mailcache`: the two databases, the schema above, the transactions, the body queue. No
+  gpui, no network: callers hand it verified snapshots, op pages and bodies. `Cache::replace_all` is
+  full-state recovery; `Cache::begin_sync` gives a `Sync` that takes `listRepoOps` pages and commits
+  in `finish(head commit)` only when the set hash matches (any error or drop rolls back, and
+  `Error::needs_full_recovery` says when to fall back); `rebuild` re-derives offline;
+  `enqueue_bodies` / `next_batch` / `store_body` / `failed` drive downloads (queue priority: Inbox,
+  other standard folders, custom, Junk and Trash; newest first in each; backoff from 30 s to 6 h).
 - The sync worker that ties them together lives in the app.
 
 ## Open questions
