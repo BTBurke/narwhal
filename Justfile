@@ -63,6 +63,30 @@ fmt:
 clean:
     {{in_shell}} cargo clean
 
+# Start a delegate task (spec on stdin) with a copy of this checkout's test build
+# cache, so the task rebuilds only our crates, not gpui. The copy is a btrfs
+# reflink: instant, and no disk used until files diverge. Trial for a devkit option.
+[positional-arguments]
+delegate-start SLUG *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Bring the cache up to date with this checkout first (seconds when warm).
+    {{in_shell}} env CARGO_TARGET_DIR={{check_dir}} cargo test --workspace --no-run --quiet >&2
+    # --no-preflight: start would run the check in the task's still-empty
+    # target (a cold gpui build). The task's first round runs it warm instead.
+    root=$({{in_shell}} delegate start "$@" --no-preflight | tail -n 1)
+    mkdir -p "$root/target"
+    cp -a --reflink=always {{check_dir}} "$root/target/check"
+    # The checkout gives every file a new mtime, so cargo would rebuild all our
+    # crates. A file identical to ours gets our mtime: only crates whose files
+    # really differ rebuild.
+    here={{justfile_directory()}}
+    cd "$root"
+    jj file list --no-pager | while IFS= read -r f; do
+        if [ -f "$here/$f" ] && cmp -s "$f" "$here/$f"; then touch -r "$here/$f" "$f"; fi
+    done
+    echo "$root"
+
 # Run with themes read from crates/narwhal/themes, re-applied when a file changes
 theme-dev *ARGS:
     MAIL_THEME_DIR={{justfile_directory()}}/crates/narwhal/themes {{in_shell}} cargo run -p narwhal -- {{ARGS}}

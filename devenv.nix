@@ -56,9 +56,25 @@ in
   # (devkit `workspace add`) runs its own server without colliding.
   devkit.workspace.slots.enable = true;
 
+  # OpenCode subagents for small, well-specified tasks (devkit `delegate`).
+  # The check is `just test`. A fresh task workspace builds gpui from scratch
+  # (~20 min), so rounds get longer than the default 20m. cargo's registry
+  # isn't one of delegate's shared caches: bind ~/.cargo so crates aren't
+  # downloaded again per task.
+  devkit.delegate = {
+    enable = true;
+    timeout = "60m";
+    sandbox.extraArgs =
+      let cargoHome = "${builtins.getEnv "HOME"}/.cargo";
+      in lib.optionals (builtins.getEnv "HOME" != "") [ "--bind" cargoHome cargoHome ];
+  };
+
   env = {
     # The sign-in server (crates/server, `just server`).
     MAIL_SERVER_PORT = toString (config.devkit.workspace.port 8787);
+    # Recorded data from real accounts: gitignored, so only the main checkout
+    # has it. Workspaces (../narwhal-NAME, delegate tasks) read it from there.
+    MAIL_TESTDATA = "${dirOf config.devenv.root}/narwhal/testdata";
   } // lib.optionalAttrs pkgs.stdenv.isLinux {
     LD_LIBRARY_PATH = lib.makeLibraryPath linuxRuntimeLibs;
     # Lets scripts/a11y-tree.py load Atspi through GObject introspection.

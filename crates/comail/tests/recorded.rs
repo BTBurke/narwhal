@@ -10,7 +10,12 @@ use comail::{Mailbox, Role, validate};
 const DID: &str = "did:plc:xripx34v4btov2oxh6na5z3s";
 
 fn dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/comail")
+    // MAIL_TESTDATA (set by devenv.nix) points jj workspaces, which have no
+    // gitignored files, at the main checkout's copy.
+    std::env::var_os("MAIL_TESTDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata"))
+        .join("comail")
 }
 
 /// Every dump, with its entries.
