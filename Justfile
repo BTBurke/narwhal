@@ -64,12 +64,16 @@ clean:
     {{in_shell}} cargo clean
 
 # Sync the signed-in development account once, then print its record counts
+[positional-arguments]
 mail-sync *ARGS:
-    {{in_shell}} env CARGO_TARGET_DIR={{check_dir}} cargo run -q --bin mailsync -- sync {{ARGS}}
+    {{in_shell}} env CARGO_TARGET_DIR={{check_dir}} cargo test --workspace --no-run --quiet
+    {{check_dir}}/debug/mailsync sync "$@"
 
 # Print the local store's record counts (never names, subjects or addresses)
+[positional-arguments]
 mail-counts *ARGS:
-    {{in_shell}} env CARGO_TARGET_DIR={{check_dir}} cargo run -q --bin mailsync -- counts {{ARGS}}
+    {{in_shell}} env CARGO_TARGET_DIR={{check_dir}} cargo test --workspace --no-run --quiet
+    {{check_dir}}/debug/mailsync counts "$@"
 
 # Start a delegate task (spec on stdin) with a copy of this checkout's test build
 # cache, so the task rebuilds only our crates, not gpui. Where the filesystem
