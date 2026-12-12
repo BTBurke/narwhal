@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context as _, bail};
 use rusqlite::{Connection, OptionalExtension as _};
 
-use crate::upstream::{now, sha256_hex};
+use crate::upstream::{SessionInfo, now, sha256_hex};
 
 /// Schema changes, applied in order. Each runs once; `user_version` records
 /// how many have.
@@ -176,6 +176,56 @@ impl Store {
             )
             .optional()?)
     }
+
+    /// Drop every live-update token for `(did, space)`, when the user's last
+    /// upstream session ends.
+    pub async fn remove_notify_tokens(&self, did: &str, space: &str) -> anyhow::Result<()> {
+        let (did, space) = (did.to_owned(), space.to_owned());
+        self.with_db(move |db| {
+            db.execute(
+                "DELETE FROM space_notify WHERE did = ?1 AND space = ?2",
+                rusqlite::params![did, space],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// One upstream session for `did`, preferring the most recently refreshed.
+    pub async fn session_for_did(&self, did: &str) -> anyhow::Result<Option<SessionInfo>> {
+        let did = did.to_owned();
+        self.with_db(move |db| {
+            Ok(db
+                .query_row(
+                    "SELECT id, did, pds, scope FROM upstream_sessions
+                     WHERE did = ?1 ORDER BY refreshed_at DESC LIMIT 1",
+                    [&did],
+                    session_row,
+                )
+                .optional()?)
+        })
+        .await
+    }
+
+    /// Every upstream session, for restoring webhook registrations after a
+    /// restart.
+    pub async fn sessions(&self) -> anyhow::Result<Vec<SessionInfo>> {
+        self.with_db(|db| {
+            let mut statement = db.prepare("SELECT id, did, pds, scope FROM upstream_sessions")?;
+            let rows = statement.query_map([], session_row)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+    }
+}
+
+fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionInfo> {
+    Ok(SessionInfo {
+        id: row.get(0)?,
+        did: row.get(1)?,
+        pds: row.get(2)?,
+        scope: row.get(3)?,
+    })
 }
 
 fn migrate(db: &mut Connection) -> anyhow::Result<()> {

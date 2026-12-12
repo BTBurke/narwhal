@@ -25,6 +25,9 @@ async fn main() -> anyhow::Result<()> {
     if let Some(upstream) = &state.upstream {
         tracing::info!(client_id = %upstream.client_id(), "OAuth client");
     }
+    if let Some(registrar) = &state.registrar {
+        registrar.spawn();
+    }
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

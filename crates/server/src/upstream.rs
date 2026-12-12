@@ -147,6 +147,12 @@ impl Upstream {
         })
     }
 
+    /// The hardened HTTP client (public addresses only, validated redirects),
+    /// shared with other outbound calls such as space registrations.
+    pub fn http(&self) -> reqwest::Client {
+        self.http.clone()
+    }
+
     pub fn client_id(&self) -> String {
         format!("{}/oauth-client-metadata.json", self.public_url)
     }

@@ -7,6 +7,7 @@ pub mod authz;
 pub mod config;
 pub mod keys;
 pub mod notices;
+pub mod register;
 pub mod store;
 pub mod upstream;
 
@@ -23,6 +24,7 @@ use serde::Deserialize;
 
 pub use authz::Authz;
 pub use config::Config;
+pub use register::Registrar;
 pub use store::Store;
 pub use upstream::Upstream;
 
@@ -41,6 +43,9 @@ pub struct AppState {
     pub authz: Option<Arc<Authz>>,
     /// The app's live-update websockets, by did.
     pub notices: notices::Notices,
+    /// Registers our `notifySpaceUpdate` webhook with each user's space
+    /// authority; present with `public_url`.
+    pub registrar: Option<Registrar>,
 }
 
 impl AppState {
@@ -53,12 +58,19 @@ impl AppState {
             .public_url
             .as_ref()
             .map(|url| Arc::new(Authz::new(url, store.clone())));
+        let registrar = match (&config.public_url, &upstream) {
+            (Some(url), Some(upstream)) => {
+                Some(Registrar::new(url.clone(), store.clone(), upstream.clone()))
+            }
+            _ => None,
+        };
         Ok(AppState {
             config,
             store,
             upstream,
             authz,
             notices: notices::Notices::new(),
+            registrar,
         })
     }
 }
@@ -89,6 +101,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/xrpc/com.atproto.space.notifySpaceUpdate",
             post(notices::notify_space_update),
+        )
+        .route(
+            "/xrpc/com.atproto.space.confirmRegistration",
+            post(notices::confirm_registration),
         );
     if state.config.dev {
         router = router
@@ -194,6 +210,11 @@ async fn callback(
             tracing::warn!(error = %format!("{e:#}"), "sign-in callback refused");
             Refused(StatusCode::BAD_REQUEST, format!("sign-in failed: {e}"))
         })?;
+    // Register this account's webhook off the response path: a failure is
+    // logged and retried, never a failed sign-in.
+    if let Some(registrar) = &state.registrar {
+        registrar.schedule(session.clone());
+    }
     if let Some(request) = app_request {
         // The app's sign-in: hand it a one-time code on its loopback URI.
         let url = authz(&state)?
@@ -339,7 +360,7 @@ async fn get_delegation_token(
         )
         .await
         .map_err(IntoResponse::into_response)?;
-    let mailbox = format!("at:space/{}/email.atmos.mailbox/primary", grant.did);
+    let mailbox = register::mailbox_space(&grant.did);
     if query.space != mailbox {
         return Err(xrpc_error(
             StatusCode::BAD_REQUEST,
@@ -423,7 +444,7 @@ async fn dev_delegation(
         .await
         .map_err(bad_gateway)?
         .ok_or_else(|| Refused(StatusCode::NOT_FOUND, "no such session".into()))?;
-    let mailbox = format!("at:space/{}/email.atmos.mailbox/primary", session.did);
+    let mailbox = register::mailbox_space(&session.did);
     let reply = upstream
         .xrpc_get(
             &id,

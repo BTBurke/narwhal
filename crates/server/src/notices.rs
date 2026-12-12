@@ -129,6 +129,15 @@ pub(crate) async fn notify_space_update(
             "the token is for another space",
         );
     }
+    if body
+        .get("update")
+        .and_then(|update| update.get("$type"))
+        .and_then(|value| value.as_str())
+        == Some("com.atproto.space.notifySpaceUpdate#registrationExpired")
+        && let Some(registrar) = &state.registrar
+    {
+        registrar.wake(&did, &space);
+    }
     let Some(rev) = body
         .get("update")
         .and_then(|update| update.get("spaceRev"))
@@ -148,6 +157,53 @@ pub(crate) async fn notify_space_update(
     .expect("a notice of strings serializes");
     state.notices.send(&did, &notice);
     StatusCode::OK.into_response()
+}
+
+/// `POST /xrpc/com.atproto.space.confirmRegistration`. The space host calls
+/// this once on the endpoint we gave `authorizeSpaceSync`, before storing a
+/// new registration. Echo its challenge only when the token is one we issued
+/// for that space.
+pub(crate) async fn confirm_registration(
+    State(state): State<AppState>,
+    axum::Json(body): axum::Json<serde_json::Value>,
+) -> Response {
+    let (Some(space), Some(token), Some(challenge)) = (
+        body.get("space").and_then(|value| value.as_str()),
+        body.get("token").and_then(|value| value.as_str()),
+        body.get("challenge").and_then(|value| value.as_str()),
+    ) else {
+        return xrpc_error(
+            StatusCode::BAD_REQUEST,
+            "InvalidRequest",
+            "space, token and challenge are required",
+        );
+    };
+    let target = match state.store.notify_target(token) {
+        Ok(target) => target,
+        Err(error) => {
+            tracing::error!(error = %format!("{error:#}"), "notify token lookup");
+            return xrpc_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "InternalServerError",
+                "could not look up the notify token",
+            );
+        }
+    };
+    match target {
+        Some((_, token_space)) if token_space == space => {
+            axum::Json(serde_json::json!({ "challenge": challenge })).into_response()
+        }
+        Some(_) => xrpc_error(
+            StatusCode::BAD_REQUEST,
+            "InvalidRequest",
+            "the token is for another space",
+        ),
+        None => xrpc_error(
+            StatusCode::UNAUTHORIZED,
+            "InvalidToken",
+            "unknown notify token",
+        ),
+    }
 }
 
 #[derive(Serialize)]
