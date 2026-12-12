@@ -64,8 +64,9 @@ clean:
     {{in_shell}} cargo clean
 
 # Start a delegate task (spec on stdin) with a copy of this checkout's test build
-# cache, so the task rebuilds only our crates, not gpui. The copy is a btrfs
-# reflink: instant, and no disk used until files diverge. Trial for a devkit option.
+# cache, so the task rebuilds only our crates, not gpui. Where the filesystem
+# has reflinks (btrfs) the copy is instant and uses no disk until files
+# diverge; elsewhere (a sprite) it's a plain copy, ~3.5 GB. Trial for a devkit option.
 [positional-arguments]
 delegate-start SLUG *ARGS:
     #!/usr/bin/env bash
@@ -76,7 +77,7 @@ delegate-start SLUG *ARGS:
     # target (a cold gpui build). The task's first round runs it warm instead.
     root=$({{in_shell}} delegate start "$@" --no-preflight | tail -n 1)
     mkdir -p "$root/target"
-    cp -a --reflink=always {{check_dir}} "$root/target/check"
+    cp -a --reflink=auto {{check_dir}} "$root/target/check"
     # The checkout gives every file a new mtime, so cargo would rebuild all our
     # crates. A file identical to ours gets our mtime: only crates whose files
     # really differ rebuild.
