@@ -187,6 +187,20 @@ connected devices a notice ("space X is at revision R") and they fetch the chang
 `listRepoOps`. With no device connected the notice is dropped: the app catches up from its cursor
 when it next connects.
 
+How the registration works (lexicons via `atproto-space` 0.15; checked live against pds.rip on
+2026-12-12, `crates/server/src/register.rs`):
+
+- `notify.endpoint` is our **base URL**; the host appends `/xrpc/<method>`.
+- Before storing a new registration the host calls our `confirmRegistration` with
+  `{space, token, challenge}`; we echo the challenge for a token we issued for that space.
+- A registration lives as long as the credential of the `authorizeSpaceSync` call that made it: 10
+  minutes by default, 60 at most. The server renews it before then with the same endpoint and token
+  (a fresh delegation token each time), one registration per user and space, not per device.
+- When one lapses the host sends `notifySpaceUpdate#registrationExpired`; we renew at once.
+- There is no unregister call: the server stops renewing when the user's upstream session ends,
+  and forgets the token, so late deliveries get 401.
+- No client attestation is needed for the user's own mailbox space.
+
 ## Hosting
 
 A Rust service on a small VPS, in this workspace (`crates/server`), sharing types with the app. One

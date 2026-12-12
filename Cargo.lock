@@ -5143,6 +5143,7 @@ dependencies = [
  "anyhow",
  "atproto-identity",
  "atproto-oauth",
+ "atproto-space",
  "axum",
  "base64 0.22.1",
  "chacha20poly1305",
@@ -5162,6 +5163,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

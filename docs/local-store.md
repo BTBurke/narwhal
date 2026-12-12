@@ -246,9 +246,10 @@ evicts old bodies from large folders is possible later; an evicted body can alwa
 - **Record encoding at rest.** JSON is easy to inspect and is what `comail::Record` decodes; storing
   the DRISL bytes as received would let the CID be recomputed locally. Decide before the first
   release, since changing it means a rebuild.
-- **Inlined values on a live host:** the spec says `listRepoOps` inlines values by default (and
-  `excludeValues` turns that off); check pds.rip does, and in what encoding (JSON as the crate's test
-  assumes, or DRISL).
-- **MAC on a live host:** whether pds.rip answers `Accept-Signature` on `getRepo` and
-  `listRepoOps`, and whether it refuses reads that don't ask.
+- **Checked live** against pds.rip on 2026-12-12 (the server's `/dev/sessions/{id}/probe`):
+  `getRepo` and `listRepoOps` answer commit MAC requests and both MACs verify; `listRepoOps` inlines
+  every create's value as JSON, each matching its op's CID; every page carries the commit; a
+  credential lasts 600 s.
 - **The error for an unknown `since`** on a live host, so it is told apart from a transport failure.
+  Not seen yet: the test account's log has never been truncated, and a `since` older than the log
+  returns everything.

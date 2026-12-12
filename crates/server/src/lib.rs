@@ -109,7 +109,8 @@ pub fn router(state: AppState) -> Router {
     if state.config.dev {
         router = router
             .route("/dev/login", get(dev_login))
-            .route("/dev/sessions/{id}/delegation", get(dev_delegation));
+            .route("/dev/sessions/{id}/delegation", get(dev_delegation))
+            .route("/dev/sessions/{id}/probe", get(dev_probe));
     }
     router
         .layer(middleware::from_fn_with_state(state.clone(), dpop_nonce))
@@ -431,6 +432,173 @@ async fn dev_login(
         Redirect::to(&begun.authorization_url),
     )
         .into_response())
+}
+
+/// Development only: read the session's mailbox space as a syncer does
+/// (`docs/local-store.md`, "Syncing") and report what the host does: whether
+/// it answers commit MAC requests, whether `listRepoOps` inlines values and
+/// in what shape, and the error for a `since` it doesn't know. The answer is
+/// booleans, counts and error codes only; the archive and the op pages (real
+/// mail records) go to `{data_dir}/probe/`, which never leaves this machine.
+/// The delegation token and credential stay in this process.
+async fn dev_probe(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, Refused> {
+    let upstream = upstream(&state)?;
+    let failed = |e: anyhow::Error| Refused(StatusCode::BAD_GATEWAY, format!("{e:#}"));
+    let session = upstream
+        .session(&id)
+        .await
+        .map_err(failed)?
+        .ok_or_else(|| Refused(StatusCode::NOT_FOUND, "no such session".into()))?;
+    let did = session.did.clone();
+    let space = register::mailbox_space(&did);
+    let out = state.config.data_dir.join("probe");
+    std::fs::create_dir_all(&out).map_err(|e| failed(e.into()))?;
+
+    let http = upstream.http();
+    let host = url::Url::parse(&session.pds).map_err(|e| failed(e.into()))?;
+    let document_url = match did.strip_prefix("did:web:") {
+        Some(domain) => format!("https://{domain}/.well-known/did.json"),
+        None => format!("https://plc.directory/{did}"),
+    };
+    let document: serde_json::Value = http
+        .get(&document_url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| failed(e.without_url().into()))?
+        .json()
+        .await
+        .map_err(|e| failed(e.into()))?;
+    let kem = spaces::kem_key(&document).map_err(failed)?;
+
+    let client = spaces::Client::new(http);
+    let token = upstream
+        .xrpc_get(
+            &id,
+            "com.atproto.space.getDelegationToken",
+            &[("space", &space)],
+        )
+        .await
+        .map_err(failed)?;
+    let token = token["token"].as_str().unwrap_or_default().to_owned();
+    let credential = client
+        .authorize(
+            &host,
+            spaces::Authorize {
+                space: &space,
+                delegation_token: &token,
+                notify: None,
+            },
+        )
+        .await
+        .map_err(failed)?;
+    let credential_secs = credential
+        .expires_at()
+        .duration_since(jiff::Timestamp::now())
+        .as_secs();
+
+    // Full-state recovery: the archive and its commit MAC.
+    let archive = client
+        .get_repo(&credential, &host, &did, &kem)
+        .await
+        .map_err(failed)?;
+    std::fs::write(out.join("repo.star"), &archive.star).map_err(|e| failed(e.into()))?;
+    let mac_headers_present = archive.verify.response.signature.is_some();
+    let verified =
+        atproto_space::sync::verify_repo_star_full(archive.star.as_slice(), &archive.verify).await;
+    let repo_mac = match &verified {
+        Ok(_) => "verified".to_owned(),
+        Err(e) => e.to_string(),
+    };
+    let (repo_rev, repo_records) =
+        match atproto_space::sync::read_repo_star_full(archive.star.as_slice()).await {
+            Ok(repo) => (repo.commit.rev, repo.records.len()),
+            Err(e) => (format!("unreadable: {e}"), 0),
+        };
+
+    // Incremental sync from the start of the op log, every page.
+    let mut pages = Vec::new();
+    let mut cursor: Option<String> = None;
+    let (mut ops, mut with_value, mut values_checked) = (0, 0, 0);
+    let mut value_errors = Vec::new();
+    let mut last_page_mac = String::new();
+    let listing_error = loop {
+        let page = match client
+            .list_repo_ops(&credential, &host, &did, None, cursor.as_deref(), &kem)
+            .await
+        {
+            Ok(page) => page,
+            Err(e) => break Some(format!("{e:#}")),
+        };
+        for op in &page.ops {
+            ops += 1;
+            if op.value.is_some() {
+                with_value += 1;
+                match op.checked_value() {
+                    Ok(_) => values_checked += 1,
+                    Err(e) if value_errors.len() < 3 => value_errors.push(format!("{e:#}")),
+                    Err(_) => {}
+                }
+            }
+        }
+        pages.push(serde_json::json!({
+            "ops": page.ops.iter().map(|op| serde_json::json!({
+                "op": op.op, "value": op.value,
+            })).collect::<Vec<_>>(),
+            "cursor": page.cursor,
+            "commit": page.commit,
+        }));
+        match page.cursor.clone() {
+            Some(next) if pages.len() < 200 => cursor = Some(next),
+            _ => {
+                last_page_mac = match page.verify_commit(&space, &did) {
+                    Ok(()) => "verified".into(),
+                    Err(e) => format!("{e:#}"),
+                };
+                break None;
+            }
+        }
+    };
+    std::fs::write(
+        out.join("ops.json"),
+        serde_json::to_vec_pretty(&pages).unwrap_or_default(),
+    )
+    .map_err(|e| failed(e.into()))?;
+
+    // A since the host can't know: a well-formed TID far in the past.
+    let unknown_since = match client
+        .list_repo_ops(&credential, &host, &did, Some("2222222222222"), None, &kem)
+        .await
+    {
+        Ok(page) => format!("accepted: {} ops", page.ops.len()),
+        Err(e) => format!("{e:#}"),
+    };
+
+    Ok(axum::Json(serde_json::json!({
+        "did": did,
+        "credential_lifetime_secs": credential_secs,
+        "repo": {
+            "rev": repo_rev,
+            "records": repo_records,
+            "mac_headers_present": mac_headers_present,
+            "mac": repo_mac,
+        },
+        "ops": {
+            "pages": pages.len(),
+            "ops": ops,
+            "with_value": with_value,
+            "values_matching_cid": values_checked,
+            "value_errors": value_errors,
+            "listing_error": listing_error,
+            "last_page_mac": last_page_mac,
+        },
+        "unknown_since": unknown_since,
+        "saved_to": out.display().to_string(),
+    }))
+    .into_response())
 }
 
 async fn dev_delegation(

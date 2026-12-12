@@ -389,7 +389,7 @@ impl Upstream {
                 Ok(())
             })
             .await?;
-        tracing::info!(session = %session.id, did = %session.did, "signed in to the PDS");
+        tracing::info!(did = %session.did, "signed in to the PDS");
         Ok((session, app_request))
     }
 
