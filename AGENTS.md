@@ -17,12 +17,13 @@ A keyboard-driven Atmosphere email client in Rust (gpui), plus its sign-in serve
 Everything runs inside the devenv shell (`just` recipes enter it when needed).
 
 - `just test`, `just lint` (clippy with `-D warnings`, and a format check), `just fmt`.
-- **Never pass `-p` to cargo.** One package resolves different dependency features than the
-  workspace does, so reqwest, hyper, tokio and more rebuild from scratch and the prebuilt cache
-  goes unused. Always use `--workspace` and narrow with target filters:
-  - `CARGO_TARGET_DIR=target/check cargo test --workspace --test NAME`
-  - `CARGO_TARGET_DIR=target/check cargo test --workspace --lib -- FILTER`
-  - `CARGO_TARGET_DIR=target/check cargo clippy --workspace --all-targets -- -D warnings`
+- **Build exactly what `just test` builds: `cargo test --workspace`, no `-p`, no target filters
+  (`--test`, `--lib`, `--bin`).** Cargo resolves dependency features from the packages and targets
+  it builds (dev-dependencies count only for the test targets selected), so `-p PKG` or
+  `--test NAME` gives tokio, reqwest, hyper, rustls and more other features, and they rebuild from
+  scratch: 15+ minutes instead of the prebuilt cache. Narrow what *runs*, not what builds:
+  - `CARGO_TARGET_DIR=target/check cargo test --workspace -- FILTER` (test names containing FILTER)
+  - `just test`, and `just lint` for clippy (its own build, cached after the first run)
 - Tests, checks and clippy use `target/check` (as `just test` does); `just dev`/`just build` use
   `target/debug`. Mixing them rebuilds gpui's build scripts and gpui itself.
 - A build of our crates can take several minutes. Run it in the foreground with a long tool
