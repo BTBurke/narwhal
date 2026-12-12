@@ -1,0 +1,253 @@
+# Mail on the device
+
+Status: design, 2026-12-12. Not built yet: today `crates/narwhal/src/comail_dev.rs` reads a mailbox
+with a password session into memory at every launch. This is what replaces it (issues App 6 and App 7
+under epic 9680321).
+
+The goal: the app opens instantly with the mail it had, catches up in the background, and a fresh
+device shows its Inbox before it has downloaded everything else. Mail lives only on the device
+(`docs/signing-in.md`, "Mail stays on the device"); this doc is how.
+
+Background: comail's records and how they reduce to a mailbox are in `docs/comail.md`; how the app
+gets a credential to read the space is in `docs/signing-in.md`, "Reading a space".
+
+## The shape
+
+```
+ space host ──getRepo (STAR)──────────────▶ records ──reduce──▶ folders, messages ──▶ UI
+            ──listRepoOps (values inline)──▶   │                       ▲
+            ──getBlob──▶ blob queue ──▶ blobs ──── headers ────────────┘
+```
+
+Per account, two SQLite files:
+
+| File | Holds | Size |
+|---|---|---|
+| `state.sqlite` | every record of the mailbox repo, the sync cursor, and what the records reduce to (folders, messages, header summaries) | ~25-30 MB per 10,000 messages (history included, see below) |
+| `blobs.sqlite` | message bodies (RFC 5322 bytes) by CID, and the download queue | the mail itself |
+
+Both live in `<data dir>/narwhal/accounts/<did>/` (`dirs::data_dir()`: `~/.local/share` on Linux,
+`~/Library/Application Support` on macOS), created `0700`. Signing out deletes the account's
+directory.
+
+Why two files: bodies are most of the bytes and never change once written. Kept apart, the state
+file stays small and quick to back up, vacuum or rebuild, and a 15 MB newsletter doesn't go through
+the state file's WAL.
+
+## Keep the records, derive the rest
+
+`state.sqlite` keeps **every record**, not only the reduced state, and the folder and message tables
+are derived from them. Records are the truth; the derived tables can be dropped and rebuilt at any
+time without the network.
+
+This costs history: comail never deletes records (`docs/comail.md`, "Nothing is ever deleted"), so a
+deleted spam message still holds its ~7 records. In return:
+
+- a fix to our reducer, or a change in comail's format (it is alpha and versioned), is a local
+  rebuild, not a new download of the whole repo;
+- the same records the host committed are on disk, so the LtHash can be recomputed and checked
+  against the cursor at any time;
+- writes (Server 9) need the current heads of a message's state graph, which come from its records.
+
+The compact state sketched in `docs/comail.md` ("Local storage and sync": tombstone markers, per-field
+stamps, no history) is the later optimisation if size starts to matter. It isn't needed to start.
+
+## Schema
+
+`state.sqlite` (`PRAGMA journal_mode = WAL`, `user_version` = schema version):
+
+```sql
+-- One row: which repo this is and where sync stands.
+CREATE TABLE repo (
+  did        TEXT NOT NULL,
+  space      TEXT NOT NULL,     -- at:space/<did>/email.atmos.mailbox/primary
+  rev        TEXT NOT NULL,     -- everything up to and including this rev is in `records`
+  set_hash   BLOB NOT NULL,     -- the 2,048-byte LtHash state of `records` (comail::sync::Cursor)
+  synced_at  TEXT NOT NULL
+);
+
+-- Every record of the repo, as the host committed it.
+CREATE TABLE records (
+  collection TEXT NOT NULL,
+  rkey       TEXT NOT NULL,
+  cid        TEXT NOT NULL,
+  subject    TEXT,              -- logical message id or folder id the record belongs to; NULL for others
+  value      TEXT NOT NULL,     -- the record as JSON (decoded from DRISL)
+  PRIMARY KEY (collection, rkey)
+) WITHOUT ROWID;
+CREATE INDEX records_subject ON records (subject);
+
+-- Derived: rebuilt from `records` by comail::Mailbox::reduce.
+CREATE TABLE folders (
+  folder_id  TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  role       TEXT,              -- inbox, archive, ... for the standard folders
+  live       INTEGER NOT NULL
+);
+CREATE TABLE messages (
+  logical_id   TEXT PRIMARY KEY,
+  version_rkey TEXT NOT NULL,   -- the `message` record the current version names
+  blob_cid     TEXT NOT NULL,
+  size         INTEGER NOT NULL,
+  delivered_at TEXT,
+  keywords     TEXT NOT NULL,   -- JSON array: $seen, $flagged, ...
+  live         INTEGER NOT NULL,
+  heads        TEXT NOT NULL,   -- JSON: current heads, for writes
+  -- Filled from the body once it is downloaded (NULL until then).
+  from_name TEXT, from_addr TEXT, subject_line TEXT, snippet TEXT, sent_at TEXT,
+  has_attachments INTEGER
+);
+CREATE TABLE message_folders (
+  logical_id TEXT NOT NULL,
+  folder_id  TEXT NOT NULL,
+  PRIMARY KEY (folder_id, logical_id)
+) WITHOUT ROWID;
+CREATE TABLE problems (           -- records the reducer refused, for diagnostics
+  subject TEXT NOT NULL,
+  error   TEXT NOT NULL
+);
+```
+
+`blobs.sqlite`:
+
+```sql
+CREATE TABLE blobs (
+  cid        TEXT PRIMARY KEY,
+  size       INTEGER NOT NULL,
+  bytes      BLOB NOT NULL,
+  fetched_at TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE queue (
+  cid        TEXT PRIMARY KEY,
+  priority   INTEGER NOT NULL,     -- lower first; see "Downloading bodies"
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  next_try   TEXT,
+  last_error TEXT                  -- the HTTP status or reason, never content
+);
+CREATE INDEX queue_order ON queue (priority, next_try);
+```
+
+Bodies are read and written with SQLite's incremental blob I/O, so a large message is streamed, not
+held whole in memory.
+
+## Reducing incrementally
+
+Every comail record belongs to one **subject**: a message's records (`message`,
+`messageStateRevision`, `messageStateOperation`) to its logical message id, a folder's to its folder
+id. That is the `records.subject` column, set when a record is stored.
+
+- **Full rebuild:** `Mailbox::reduce` over all records; replace the derived tables in one transaction.
+  Used after a snapshot, after a schema or reducer change, and as a self-check.
+- **After a sync:** collect the subjects the new ops touched, reduce those subjects' records plus all
+  folder records (folders are few, and a message's folders must be live), and replace only their
+  derived rows.
+
+Both give the same result because each message's state graph is reduced on its own; only the folder
+check spans messages.
+
+## Syncing
+
+One sync worker per account owns the write connections; the UI reads through its own read-only
+connections (WAL lets them run during writes), so gpui never waits on the network or a write.
+
+**Launch.** Open `state.sqlite` and show folders and messages straight away: no network. Then sync.
+
+Sync follows the spaces proposal's syncer (0016, "Incremental sync" and "Full-state recovery"): a
+local copy of the repo plus a running set hash over it, advanced incrementally and checked against
+the host's commit, with full-state recovery whenever that can't be done. Correctness rests on the
+set hash comparison, not on receiving every op: a missed or corrupted op shows up as a mismatch and
+heals by recovery.
+
+**Full-state recovery** (a newly added account, and whenever incremental sync can't proceed):
+
+1. Get a space credential (`docs/signing-in.md`).
+2. `getRepo`, asking for a commit MAC. Verify the archive: the MAC, the commit names this repo and
+   space, and every record folds to the commit's `data` (`atproto_space::sync::verify_repo_star`,
+   then `comail::snapshot`).
+3. In one transaction: replace `records` with the archive's, removing every record it doesn't hold;
+   set `repo` (rev, set hash); rebuild the derived tables.
+4. Queue the bodies.
+
+A device that already had a state keeps showing it until the new snapshot's transaction commits.
+
+**Incremental sync** (at launch, on a server notice, every minute while disconnected from the server,
+and after our own writes):
+
+1. `listRepoOps` since our `rev`, asking for a commit MAC, following `cursor` to the last page (the
+   one without a cursor). Every page carries the host's current commit; an empty listing is how
+   "already up to date" looks, so there is no separate `getLatestCommit` call.
+2. Each op is `{rev, collection, rkey, cid, prev}`: `cid` null for a delete, `prev` null for a
+   create; ops sharing a `rev` were one atomic batch. Apply each to the local copy (in a transaction
+   not yet committed) and to the running set hash (`comail::sync::Cursor::apply_page`). Its `prev`
+   must be the CID our copy holds for that path (none for a create): anything else means our copy
+   has diverged.
+3. Values: by default each create or update op carries the record's value inline, so one listing is
+   the whole catch-up. Only a path's current value is inlined; an op whose record a later op updates
+   or deletes comes without one. A value is checked against its op (encode to DRISL, compare the CID)
+   before it's stored, since the set hash covers CIDs, not values.
+4. After the last page: verify the response's commit MAC, then compare the commit's `data` with our
+   running set hash and its `rev` with ours (`Cursor::verify`). Match: commit the transaction (records,
+   `repo`, re-reduced subjects). We are exactly up to date.
+
+**Falling back.** Any failure of the protocol or of the data abandons the incremental transaction
+and runs full-state recovery: the host can't find `since` (it keeps only a backfill window, may
+compact or drop its log, and a new host after an account migration starts its log afresh); an op
+that can't be applied or whose `prev` doesn't match our copy; a value that is missing at the end or
+whose CID doesn't match; a page without a commit; a MAC that doesn't verify; a digest or rev that
+doesn't match. Only transport failures (no connection, a timeout, a 5xx, an expired credential,
+which is renewed) retry incremental sync at the next trigger, since recovery would fail the same
+way. A failed sync of either kind leaves the database as it was.
+
+Later, maybe: the proposal's lighter healing for a copy that has only slightly diverged
+(`getLatestCommit`, `listRecords` with `excludeValues` to diff paths and CIDs, then `getRecord` for
+just what differs). Not needed until full recovery is too slow for real mailboxes.
+
+## Downloading bodies
+
+The list needs From, Subject, a snippet and Date, and comail's records don't carry any of them: they
+are only in the body. So bodies are downloaded in the background after every sync, not only when a
+message is opened:
+
+- **Order:** Inbox first, then the other standard folders, then custom folders, Junk and Trash last;
+  within a folder, newest `delivered_at` first. Opening a message moves its body to the front.
+- **Six at a time**, retrying with backoff (`attempts`, `next_try`). The queue survives restarts.
+- **Checked before storing:** size and SHA-256 against the `message` record
+  (`comail::validate::message_bytes`). A mismatch is an error in the queue, never stored.
+- **Headers once:** when a body is stored, parse its headers (`mailbody`) and fill the message's
+  summary columns, so drawing the list never parses a body. Rows whose body hasn't arrived show a
+  placeholder.
+
+A body is immutable (named by its CID), so it is never re-downloaded once stored. A size cap that
+evicts old bodies from large folders is possible later; an evicted body can always be fetched again.
+
+## Privacy
+
+- This is real mail on disk. The account directory is `0700`; there is no encryption at rest beyond
+  the OS's disk encryption for now.
+- Logs carry counts, revs, CIDs and HTTP statuses, never headers, bodies or record values.
+- Nothing here is ever sent to our server.
+
+## Crates
+
+- `crates/comail`: records, reduction, snapshot reading and the sync cursor (exists).
+- `crates/spaces`: the space credential and signed reads (exists). Two gaps against the steps
+  above: it doesn't request or return MACs yet (`Accept-Signature` with a fresh key share per
+  request, `atproto_space::mac` and `kem`), and its `listRepoOps` pages deserialize into
+  `atproto_space::sync::RepoOp`, which (0.15) has no `value` field and drops the inlined value, so it
+  needs its own op type that keeps it.
+- `crates/mailcache` (planned): the two databases, the schema above, the transactions, the body
+  queue. No gpui, no network: callers hand it verified snapshots, records and bodies. `rusqlite`
+  with `bundled`, as the server uses.
+- The sync worker that ties them together lives in the app.
+
+## Open questions
+
+- **Record encoding at rest.** JSON is easy to inspect and is what `comail::Record` decodes; storing
+  the DRISL bytes as received would let the CID be recomputed locally. Decide before the first
+  release, since changing it means a rebuild.
+- **Inlined values on a live host:** the spec says `listRepoOps` inlines values by default (and
+  `excludeValues` turns that off); check pds.rip does, and in what encoding (JSON as the crate's test
+  assumes, or DRISL).
+- **MAC on a live host:** whether pds.rip answers `Accept-Signature` on `getRepo` and
+  `listRepoOps`, and whether it refuses reads that don't ask.
+- **The error for an unknown `since`** on a live host, so it is told apart from a transport failure.

@@ -1,7 +1,9 @@
 # Narwhal: notes for coding agents
 
 A keyboard-driven Atmosphere email client in Rust (gpui), plus its sign-in server. Design docs:
-`docs/signing-in.md` (OAuth, spaces, the server), `docs/comail.md` (comail's mailbox records).
+`docs/signing-in.md` (OAuth, spaces, the server), `docs/comail.md` (comail's mailbox records),
+`docs/local-store.md` (mail on the device: SQLite, sync, body downloads). Read the one for the area
+you're changing, and update it when the design changes.
 
 | Crate | What |
 |---|---|

@@ -186,6 +186,9 @@ them). Every change is two permanent records, so bulk actions cost write budget 
 
 ## Local storage and sync
 
+How the app stores and syncs a mailbox is `docs/local-store.md`; this section is what the format
+allows.
+
 Verification and reduction both work without keeping history locally.
 
 **Commit hash (LtHash, proposal 0016 "Commit digest").** The state is a 2,048-byte buffer of 1,024
