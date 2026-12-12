@@ -59,13 +59,17 @@ impl Cursor {
     /// not after `since` are skipped. Returns how many were applied. An op that
     /// can't be folded is an error and leaves the cursor unchanged (validate
     /// the whole page first).
-    pub fn apply_page(&mut self, since: &str, ops: &[RepoOp]) -> Result<usize, Invalid> {
+    pub fn apply_page<'a>(
+        &mut self,
+        since: &str,
+        ops: impl IntoIterator<Item = &'a RepoOp>,
+    ) -> Result<usize, Invalid> {
         // Fold into a copy and only keep it when the whole page landed: one
         // unfoldable op must leave the cursor exactly as it was.
         let mut set_hash = self.set_hash.clone();
         let mut applied = 0;
         let mut rev = self.rev.clone();
-        for op in ops.iter().filter(|op| op.is_after(since)) {
+        for op in ops.into_iter().filter(|op| op.is_after(since)) {
             op.apply(&mut set_hash)
                 .map_err(|e| Invalid::new(format!("op {}/{}: {e}", op.collection, op.rkey)))?;
             if op.rev > rev {

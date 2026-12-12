@@ -3,10 +3,15 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use atproto_identity::key::{KeyType, generate_key};
-use atproto_space::SpaceUri;
+use atproto_identity::key::{KeyData, KeyType, generate_key, to_public};
 use atproto_space::credential::create_space_credential;
 use atproto_space::http_signature::{SignedRequest, verify_credential_use};
+use atproto_space::kem::decapsulate;
+use atproto_space::mac::{MacProfile, commit_mac_headers, parse_mac_request};
+use atproto_space::sync::{
+    SerializedRecord, read_repo_star_full, serialize_repo, verify_repo_star_full,
+};
+use atproto_space::{Commit, LtHash, SetHash, SpaceUri};
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -21,12 +26,32 @@ const SPACE: &str = "at:space/did:plc:owner/app.bsky.group/default";
 const REPO: &str = "did:plc:owner";
 const AUTHORITY_DID: &str = "did:plc:authority";
 const DELEGATION: &str = "delegation-token";
+/// The synthetic archive's rev: archives need a real TID.
+const ARCHIVE_REV: &str = "3mwcj3b6uak2f";
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Mock(Arc<Mutex<Recorded>>);
+
+impl Default for Mock {
+    fn default() -> Self {
+        let kem = generate_key(KeyType::P256Private).expect("KEM key");
+        Mock(Arc::new(Mutex::new(Recorded {
+            host_kem: Some(kem.clone()),
+            author_kem: Some(kem),
+            star: synthetic_star(),
+            ..Recorded::default()
+        })))
+    }
+}
 
 #[derive(Default)]
 struct Recorded {
+    /// The KEM key the host derives MAC secrets with, and the author's key the
+    /// client is told about: the same key unless a test makes them differ.
+    host_kem: Option<KeyData>,
+    author_kem: Option<KeyData>,
+    page_without_commit: bool,
+    tampered_value: bool,
     kid: Option<String>,
     credential: Option<String>,
     exp: Option<u64>,
@@ -56,6 +81,23 @@ impl Mock {
         let mock = Self::default();
         mock.0.lock().unwrap().fail_repo = true;
         mock
+    }
+
+    /// A host holding another KEM key than the author's published one.
+    fn with_other_host_kem() -> Self {
+        let mock = Self::default();
+        mock.0.lock().unwrap().host_kem =
+            Some(generate_key(KeyType::P256Private).expect("KEM key"));
+        mock
+    }
+
+    fn set(&self, change: impl FnOnce(&mut Recorded)) {
+        change(&mut self.0.lock().unwrap());
+    }
+
+    /// The author's public KEM key, as a client finds it in the DID document.
+    fn author_kem(&self) -> KeyData {
+        to_public(self.0.lock().unwrap().author_kem.as_ref().unwrap()).expect("public key")
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -156,7 +198,16 @@ async fn get_repo(
         )
             .into_response();
     }
-    (StatusCode::OK, Bytes::from(star)).into_response()
+    let commit = read_repo_star_full(star.as_slice())
+        .await
+        .expect("the mock's archive")
+        .commit;
+    (
+        StatusCode::OK,
+        mac_headers(&mock, &headers, &commit),
+        Bytes::from(star),
+    )
+        .into_response()
 }
 
 async fn list_repo_ops(
@@ -172,7 +223,25 @@ async fn list_repo_ops(
     };
     let repo = query.get("repo").cloned().unwrap_or_default();
     let space = query.get("space").cloned().unwrap_or_default();
-    let body = if call == 1 {
+    let (without_commit, tampered) = {
+        let recorded = mock.0.lock().unwrap();
+        (recorded.page_without_commit, recorded.tampered_value)
+    };
+    let commit = Commit {
+        ver: 1,
+        repo,
+        space,
+        rev: "3khead".to_string(),
+        data: vec![0xab, 0xcd, 0xef],
+    };
+    let mut value = second_value();
+    let cid = atproto_dasl::atproto_json::compute_cid(&value)
+        .expect("cid")
+        .to_string();
+    if tampered {
+        value["text"] = json!("not what was committed");
+    }
+    let mut body = if call == 1 {
         json!({
             "ops": [{
                 "rev": "3kfirst",
@@ -188,19 +257,68 @@ async fn list_repo_ops(
                 "rev": "3khead",
                 "collection": "app.bsky.feed.post",
                 "rkey": "second",
-                "cid": "bafysecond",
+                "cid": cid,
                 "prev": "bafyfirst",
+                "value": value,
             }],
-            "commit": {
-                "ver": 1,
-                "repo": repo,
-                "space": space,
-                "rev": "3khead",
-                "data": { "$bytes": "q83v" },
-            },
         })
     };
-    (StatusCode::OK, Json(body)).into_response()
+    if !without_commit {
+        body["commit"] = serde_json::to_value(&commit).expect("commit");
+    }
+    (
+        StatusCode::OK,
+        mac_headers(&mock, &headers, &commit),
+        Json(body),
+    )
+        .into_response()
+}
+
+/// The value the second page inlines.
+fn second_value() -> Value {
+    json!({ "$type": "app.bsky.feed.post", "text": "second" })
+}
+
+/// Answer an `Accept-Signature` commit MAC request as a host does: derive the
+/// secret with the host's KEM key, MAC the commit header.
+fn mac_headers(mock: &Mock, headers: &HeaderMap, commit: &Commit) -> HeaderMap {
+    let mut out = HeaderMap::new();
+    let accept = headers
+        .get("accept-signature")
+        .and_then(|value| value.to_str().ok());
+    let Some(request) = parse_mac_request(accept, MacProfile::Commit).expect("a MAC request")
+    else {
+        return out;
+    };
+    let kem = mock
+        .0
+        .lock()
+        .unwrap()
+        .host_kem
+        .clone()
+        .expect("host KEM key");
+    let secret = decapsulate(&kem, &request.key_share).expect("the shared secret");
+    let mac = commit_mac_headers(commit, &request, &secret).expect("MAC headers");
+    out.insert(mac.covered_name, mac.covered.parse().unwrap());
+    out.insert("signature-input", mac.signature_input.parse().unwrap());
+    out.insert("signature", mac.signature.parse().unwrap());
+    out
+}
+
+/// A one-record archive of `REPO` in `SPACE`, with a commit its records fold to.
+fn synthetic_star() -> Vec<u8> {
+    let record =
+        SerializedRecord::encode("app.bsky.feed.post", "first", &second_value()).expect("record");
+    let mut hash = LtHash::empty();
+    hash.add(format!("{}/{}/{}", record.collection, record.rkey, record.cid).as_bytes());
+    let commit = Commit {
+        ver: 1,
+        repo: REPO.to_string(),
+        space: SPACE.to_string(),
+        rev: ARCHIVE_REV.to_string(),
+        data: hash.digest(),
+    };
+    serialize_repo(&commit, [record]).expect("archive")
 }
 
 async fn get_latest_commit(
@@ -319,12 +437,13 @@ async fn every_read_presents_a_valid_credential_signature() {
     let client = Client::new(reqwest::Client::new());
     let credential = credential(&client, &base).await;
 
+    let kem = mock.author_kem();
     client
-        .get_repo(&credential, &base, REPO)
+        .get_repo(&credential, &base, REPO, &kem)
         .await
         .expect("repo");
     client
-        .list_repo_ops(&credential, &base, REPO, None, None)
+        .list_repo_ops(&credential, &base, REPO, None, None, &kem)
         .await
         .expect("ops");
     client
@@ -366,14 +485,16 @@ async fn list_repo_ops_pages_until_the_page_with_the_head_commit() {
     let client = Client::new(reqwest::Client::new());
     let credential = credential(&client, &base).await;
 
+    let kem = mock.author_kem();
+
     let first = client
-        .list_repo_ops(&credential, &base, REPO, Some("3kexport"), None)
+        .list_repo_ops(&credential, &base, REPO, Some("3kexport"), None, &kem)
         .await
         .expect("first page");
     assert_eq!(first.ops.len(), 1);
-    assert_eq!(first.ops[0].rev, "3kfirst");
+    assert_eq!(first.ops[0].op.rev, "3kfirst");
+    assert_eq!(first.ops[0].checked_value().expect("no value"), None);
     assert_eq!(first.cursor.as_deref(), Some("page-2"));
-    assert!(first.commit.is_none());
 
     let second = client
         .list_repo_ops(
@@ -382,16 +503,24 @@ async fn list_repo_ops_pages_until_the_page_with_the_head_commit() {
             REPO,
             Some("3kexport"),
             first.cursor.as_deref(),
+            &kem,
         )
         .await
         .expect("second page");
     assert_eq!(second.ops.len(), 1);
-    assert_eq!(second.ops[0].rev, "3khead");
+    assert_eq!(second.ops[0].op.rev, "3khead");
+    assert_eq!(
+        second.ops[0]
+            .checked_value()
+            .expect("a value matching its CID"),
+        Some(&second_value())
+    );
     assert_eq!(second.cursor, None);
-    let commit = second.commit.expect("the head commit");
-    assert_eq!(commit.rev, "3khead");
-    assert_eq!(commit.repo, REPO);
-    assert_eq!(commit.space, SPACE);
+    assert_eq!(second.commit.rev, "3khead");
+    second
+        .verify_commit(SPACE, REPO)
+        .expect("the commit MAC verifies");
+    assert!(second.verify_commit(SPACE, "did:plc:someone-else").is_err());
 
     let state = mock.snapshot();
     assert_eq!(state.reads.len(), 2);
@@ -426,28 +555,134 @@ async fn get_repo_returns_the_archive_byte_for_byte() {
         return;
     };
     let mock = Mock::with_star(star.clone());
+    let kem = mock.author_kem();
     let base = start(mock).await;
     let client = Client::new(reqwest::Client::new());
     let credential = credential(&client, &base).await;
 
     assert_eq!(
         client
-            .get_repo(&credential, &base, REPO)
+            .get_repo(&credential, &base, REPO, &kem)
             .await
-            .expect("repo"),
+            .expect("repo")
+            .star,
         star
     );
 }
 
 #[tokio::test]
-async fn an_xrpc_error_names_the_method_status_and_code() {
-    let mock = Mock::failing_repo();
+async fn get_repo_answers_with_what_verifies_its_commit_mac() {
+    let mock = Mock::default();
+    let kem = mock.author_kem();
+    let base = start(mock).await;
+    let client = Client::new(reqwest::Client::new());
+    let credential = credential(&client, &base).await;
+
+    let archive = client
+        .get_repo(&credential, &base, REPO, &kem)
+        .await
+        .expect("repo");
+    let repo = verify_repo_star_full(archive.star.as_slice(), &archive.verify)
+        .await
+        .expect("the archive and its MAC verify");
+    assert_eq!(repo.commit.rev, ARCHIVE_REV);
+}
+
+#[tokio::test]
+async fn a_mac_from_another_kem_key_does_not_verify() {
+    let mock = Mock::with_other_host_kem();
+    let kem = mock.author_kem();
+    let base = start(mock.clone()).await;
+    let client = Client::new(reqwest::Client::new());
+    let credential = credential(&client, &base).await;
+
+    let archive = client
+        .get_repo(&credential, &base, REPO, &kem)
+        .await
+        .expect("repo");
+    assert!(
+        verify_repo_star_full(archive.star.as_slice(), &archive.verify)
+            .await
+            .is_err()
+    );
+    let page = client
+        .list_repo_ops(&credential, &base, REPO, None, Some("page-2"), &kem)
+        .await
+        .expect("a page");
+    assert!(page.verify_commit(SPACE, REPO).is_err());
+}
+
+#[tokio::test]
+async fn a_value_that_is_not_the_committed_one_is_refused() {
+    let mock = Mock::default();
+    mock.set(|recorded| {
+        recorded.tampered_value = true;
+        recorded.ops_calls = 1;
+    });
+    let kem = mock.author_kem();
+    let base = start(mock).await;
+    let client = Client::new(reqwest::Client::new());
+    let credential = credential(&client, &base).await;
+
+    let page = client
+        .list_repo_ops(&credential, &base, REPO, None, Some("page-2"), &kem)
+        .await
+        .expect("a page");
+    let error = page.ops[0].checked_value().expect_err("a tampered value");
+    assert!(
+        error.to_string().contains("app.bsky.feed.post/second"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_page_without_a_commit_is_an_error() {
+    let mock = Mock::default();
+    mock.set(|recorded| recorded.page_without_commit = true);
+    let kem = mock.author_kem();
     let base = start(mock).await;
     let client = Client::new(reqwest::Client::new());
     let credential = credential(&client, &base).await;
 
     let error = client
-        .get_repo(&credential, &base, REPO)
+        .list_repo_ops(&credential, &base, REPO, None, None, &kem)
+        .await
+        .expect_err("no commit");
+    assert!(error.to_string().contains("without a commit"), "{error}");
+}
+
+#[test]
+fn the_kem_key_comes_from_the_did_document() {
+    let kem = generate_key(KeyType::P256Private).expect("key");
+    let public = to_public(&kem).expect("public").to_string();
+    let multibase = public.strip_prefix("did:key:").expect("did:key");
+    let document = json!({
+        "id": REPO,
+        "verificationMethod": [
+            { "id": format!("{REPO}#atproto"), "type": "Multikey",
+              "publicKeyMultibase": "zQ3shhfKerQhv92aPkHEk6Az57EeNV7mWa4kePpKVCYbZZE8n" },
+            { "id": format!("{REPO}#atproto_kem"), "type": "Multikey",
+              "publicKeyMultibase": multibase },
+        ],
+    });
+    assert_eq!(
+        spaces::kem_key(&document).expect("the KEM key").to_string(),
+        public
+    );
+    let without = json!({ "id": REPO, "verificationMethod": [] });
+    assert!(spaces::kem_key(&without).is_err());
+}
+
+#[tokio::test]
+async fn an_xrpc_error_names_the_method_status_and_code() {
+    let mock = Mock::failing_repo();
+    let mock_kem = mock.author_kem();
+    let base = start(mock).await;
+    let client = Client::new(reqwest::Client::new());
+    let credential = credential(&client, &base).await;
+
+    let error = client
+        .get_repo(&credential, &base, REPO, &mock_kem)
         .await
         .expect_err("the host refused");
     let message = error.to_string();

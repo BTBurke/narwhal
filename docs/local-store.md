@@ -230,11 +230,12 @@ evicts old bodies from large folders is possible later; an evicted body can alwa
 ## Crates
 
 - `crates/comail`: records, reduction, snapshot reading and the sync cursor (exists).
-- `crates/spaces`: the space credential and signed reads (exists). Two gaps against the steps
-  above: it doesn't request or return MACs yet (`Accept-Signature` with a fresh key share per
-  request, `atproto_space::mac` and `kem`), and its `listRepoOps` pages deserialize into
-  `atproto_space::sync::RepoOp`, which (0.15) has no `value` field and drops the inlined value, so it
-  needs its own op type that keeps it.
+- `crates/spaces`: the space credential and signed reads (exists). `getRepo` and `listRepoOps`
+  ask for a commit MAC with a fresh key share against the author's `#atproto_kem` key
+  (`spaces::kem_key`, from the DID document); `getRepo` returns what `comail::snapshot::read_verified`
+  checks it with, and a `listRepoOps` page must carry a commit and checks it with
+  `OpsPage::verify_commit`. Ops keep their inlined value, checked against the op's CID by
+  `Op::checked_value`.
 - `crates/mailcache` (planned): the two databases, the schema above, the transactions, the body
   queue. No gpui, no network: callers hand it verified snapshots, records and bodies. `rusqlite`
   with `bundled`, as the server uses.

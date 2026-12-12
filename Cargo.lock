@@ -7562,6 +7562,7 @@ name = "spaces"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "atproto-dasl",
  "atproto-identity",
  "atproto-space",
  "axum",

@@ -3,16 +3,27 @@
 //! Turns a delegation token into a space credential bound to a key we hold,
 //! and makes signed reads with it. No gpui and no mail format here: callers
 //! hand the bytes and ops to the `comail` crate. See `docs/signing-in.md`
-//! "Reading a space".
+//! "Reading a space" and `docs/local-store.md` "Syncing".
+//!
+//! # Commit MACs
+//!
+//! `getRepo` and `listRepoOps` ask for a commit MAC (0016 "Commit
+//! authenticity"): every request carries a fresh key share made against the
+//! repo author's KEM key ([`kem_key`]), and the answer hands back what the
+//! caller needs to verify the host's MAC over the commit. A syncer verifies it
+//! on the archive ([`Archive::verify`], for `comail::snapshot`) and on the last
+//! page of a listing ([`OpsPage::verify_commit`]).
 
 use std::fmt;
 
 use anyhow::{Context, anyhow, bail};
-use atproto_identity::key::{KeyData, KeyType, generate_key, to_public};
-use atproto_space::commit::Commit;
+use atproto_identity::key::{KeyData, KeyType, generate_key, identify_key, to_public};
+use atproto_space::commit::{Commit, check_commit};
 use atproto_space::credential::{SpaceCredential, peek_delegation_token};
 use atproto_space::http_signature::{self, SpaceRequestHeaders};
-use atproto_space::sync::RepoOp;
+use atproto_space::kem::{SharedSecret, encapsulate};
+use atproto_space::mac::{MacProfile, MacResponse, format_mac_request};
+use atproto_space::sync::{RepoOp, VerifyRepoParams};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
@@ -23,6 +34,30 @@ const GET_REPO: &str = "com.atproto.space.getRepo";
 const LIST_REPO_OPS: &str = "com.atproto.space.listRepoOps";
 const GET_LATEST_COMMIT: &str = "com.atproto.space.getLatestCommit";
 const GET_BLOB: &str = "com.atproto.space.getBlob";
+
+/// The `#atproto_kem` key in a repo author's DID document: the P-256 key a
+/// syncer derives each request's MAC secret against.
+pub fn kem_key(did_document: &serde_json::Value) -> anyhow::Result<KeyData> {
+    let method = did_document["verificationMethod"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|method| {
+            method["id"]
+                .as_str()
+                .is_some_and(|id| id.ends_with("#atproto_kem"))
+        })
+        .ok_or_else(|| anyhow!("the DID document has no #atproto_kem key"))?;
+    let multibase = method["publicKeyMultibase"]
+        .as_str()
+        .ok_or_else(|| anyhow!("the #atproto_kem key has no publicKeyMultibase"))?;
+    let key = identify_key(&format!("did:key:{multibase}"))
+        .map_err(|error| anyhow!("the #atproto_kem key is not a key: {error}"))?;
+    if *key.key_type() != KeyType::P256Public {
+        bail!("the #atproto_kem key is not a P-256 public key");
+    }
+    Ok(key)
+}
 
 /// A client of an atproto space's XRPC surface.
 ///
@@ -101,22 +136,38 @@ impl Client {
         })
     }
 
-    /// `getRepo`: the raw STAR archive bytes, unverified (the comail crate verifies).
+    /// `getRepo`, asking for a commit MAC keyed against `kem` (the repo
+    /// author's [`kem_key`]): the STAR archive, unverified, and what verifying
+    /// it needs ([`Archive::verify`]; the comail crate verifies).
     pub async fn get_repo(
         &self,
         credential: &Credential,
         host: &Url,
         repo: &str,
-    ) -> anyhow::Result<Vec<u8>> {
+        kem: &KeyData,
+    ) -> anyhow::Result<Archive> {
         let mut url = method_url(host, GET_REPO)?;
         url.query_pairs_mut()
             .append_pair("space", credential.space())
             .append_pair("repo", repo);
-        self.send_bytes(GET_REPO, self.signed_get(credential, repo, url)?)
-            .await
+        let (request, mac) = self.mac_request(self.signed_get(credential, repo, url)?, kem)?;
+        let (_, headers, star) = self.send(GET_REPO, request).await?;
+        Ok(Archive {
+            star,
+            verify: VerifyRepoParams {
+                space: credential.space().to_owned(),
+                repo: repo.to_owned(),
+                key_share: mac.key_share,
+                shared_secret: mac.secret,
+                response: mac_response(&headers),
+            },
+        })
     }
 
-    /// One page of `listRepoOps` after `since` (a rev), continuing from `cursor`.
+    /// One page of `listRepoOps` after `since` (a rev), continuing from
+    /// `cursor`, asking for a commit MAC keyed against `kem` (the repo author's
+    /// [`kem_key`]). Every page must carry the host's current commit; one that
+    /// doesn't is an error.
     pub async fn list_repo_ops(
         &self,
         credential: &Credential,
@@ -124,6 +175,7 @@ impl Client {
         repo: &str,
         since: Option<&str>,
         cursor: Option<&str>,
+        kem: &KeyData,
     ) -> anyhow::Result<OpsPage> {
         let mut url = method_url(host, LIST_REPO_OPS)?;
         {
@@ -138,13 +190,23 @@ impl Client {
                 query.append_pair("cursor", cursor);
             }
         }
-        let answer: ListRepoOpsAnswer = self
-            .send_json(LIST_REPO_OPS, self.signed_get(credential, repo, url)?)
-            .await?;
+        let (request, mac) = self.mac_request(self.signed_get(credential, repo, url)?, kem)?;
+        let (status, headers, body) = self.send(LIST_REPO_OPS, request).await?;
+        let answer: ListRepoOpsAnswer = serde_json::from_slice(&body).with_context(|| {
+            format!("{LIST_REPO_OPS} answered an unexpected shape (HTTP {status})")
+        })?;
+        let commit = answer
+            .commit
+            .ok_or_else(|| anyhow!("{LIST_REPO_OPS} answered a page without a commit"))?;
         Ok(OpsPage {
             ops: answer.ops,
             cursor: answer.cursor.filter(|cursor| !cursor.is_empty()),
-            commit: answer.commit,
+            commit,
+            mac: CommitMac {
+                key_share: mac.key_share,
+                secret: mac.secret,
+                response: mac_response(&headers),
+            },
         })
     }
 
@@ -197,13 +259,33 @@ impl Client {
         Ok(self.http.get(url).headers(header_map(&headers)?))
     }
 
+    /// Ask `request`'s answer to carry a commit MAC: a fresh key share against
+    /// `kem` in `Accept-Signature`. Returns the request and the share's secret.
+    fn mac_request(
+        &self,
+        request: reqwest::RequestBuilder,
+        kem: &KeyData,
+    ) -> anyhow::Result<(reqwest::RequestBuilder, PendingMac)> {
+        let encapsulation =
+            encapsulate(kem).map_err(|error| anyhow!("deriving the MAC secret: {error}"))?;
+        let accept = format_mac_request(MacProfile::Commit, &encapsulation.key_share)
+            .map_err(|error| anyhow!("asking for a MAC: {error}"))?;
+        Ok((
+            request.header("accept-signature", accept),
+            PendingMac {
+                key_share: encapsulation.key_share,
+                secret: encapsulation.shared_secret,
+            },
+        ))
+    }
+
     /// Send a request whose answer is JSON, and decode it.
     async fn send_json<T: for<'de> Deserialize<'de>>(
         &self,
         method: &str,
         request: reqwest::RequestBuilder,
     ) -> anyhow::Result<T> {
-        let (status, body) = self.send(method, request).await?;
+        let (status, _, body) = self.send(method, request).await?;
         serde_json::from_slice(&body)
             .with_context(|| format!("{method} answered an unexpected shape (HTTP {status})"))
     }
@@ -214,7 +296,7 @@ impl Client {
         method: &str,
         request: reqwest::RequestBuilder,
     ) -> anyhow::Result<Vec<u8>> {
-        self.send(method, request).await.map(|(_, body)| body)
+        self.send(method, request).await.map(|(_, _, body)| body)
     }
 
     /// Send a request, turning an XRPC error body into an error that names the
@@ -223,12 +305,13 @@ impl Client {
         &self,
         method: &str,
         request: reqwest::RequestBuilder,
-    ) -> anyhow::Result<(reqwest::StatusCode, Vec<u8>)> {
+    ) -> anyhow::Result<(reqwest::StatusCode, reqwest::header::HeaderMap, Vec<u8>)> {
         let response = request
             .send()
             .await
             .with_context(|| format!("{method} could not be sent"))?;
         let status = response.status();
+        let headers = response.headers().clone();
         let body = response
             .bytes()
             .await
@@ -237,7 +320,7 @@ impl Client {
         if !status.is_success() {
             return Err(xrpc_error(method, status, &body));
         }
-        Ok((status, body))
+        Ok((status, headers, body))
     }
 }
 
@@ -305,14 +388,87 @@ impl fmt::Debug for Credential {
     }
 }
 
+/// A `getRepo` answer: the archive, and what verifying its commit MAC needs
+/// (`atproto_space::sync::verify_repo_star`).
+#[derive(Debug)]
+pub struct Archive {
+    /// The STAR bytes, unverified.
+    pub star: Vec<u8>,
+    pub verify: VerifyRepoParams,
+}
+
 /// One page of `listRepoOps`.
+#[derive(Debug)]
 pub struct OpsPage {
     /// The ops, oldest first.
-    pub ops: Vec<RepoOp>,
+    pub ops: Vec<Op>,
     /// Pass back as `cursor` for the next page; None on the last page.
     pub cursor: Option<String>,
-    /// The head commit, when the page carries one (the last page does).
-    pub commit: Option<Commit>,
+    /// The host's current commit, which every page carries.
+    pub commit: Commit,
+    mac: CommitMac,
+}
+
+impl OpsPage {
+    /// The commit names this `space` and `repo`, and the host's MAC over it
+    /// verifies. A syncer checks this on the last page before comparing the
+    /// commit's `data` with its running set hash.
+    pub fn verify_commit(&self, space: &str, repo: &str) -> anyhow::Result<()> {
+        check_commit(&self.commit, space, repo)
+            .map_err(|error| anyhow!("{LIST_REPO_OPS} answered another commit: {error}"))?;
+        self.commit
+            .verify_mac(&self.mac.key_share, &self.mac.secret, &self.mac.response)
+            .map_err(|error| anyhow!("{LIST_REPO_OPS} commit MAC: {error}"))
+    }
+}
+
+/// One `listRepoOps` entry: the op, and the record's value when the host
+/// inlined it (by default for a create or update whose record no later op
+/// in the listing changes).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Op {
+    #[serde(flatten)]
+    pub op: RepoOp,
+    #[serde(default)]
+    pub value: Option<serde_json::Value>,
+}
+
+impl Op {
+    /// The inlined value, once its CID is the op's `cid`: the set hash covers
+    /// CIDs, not values, so this is what ties a value to a verified commit.
+    /// `None` when the host inlined nothing.
+    pub fn checked_value(&self) -> anyhow::Result<Option<&serde_json::Value>> {
+        let Some(value) = &self.value else {
+            return Ok(None);
+        };
+        let path = format!("{}/{}", self.op.collection, self.op.rkey);
+        let expected = self
+            .op
+            .cid
+            .as_deref()
+            .ok_or_else(|| anyhow!("{path}: a value inlined on a delete"))?;
+        let cid = atproto_dasl::atproto_json::compute_cid(value)
+            .map_err(|error| anyhow!("{path}: the inlined value can't be encoded: {error}"))?;
+        if cid.to_string() != expected {
+            bail!("{path}: the inlined value's CID is {cid}, the op's is {expected}");
+        }
+        Ok(Some(value))
+    }
+}
+
+/// What a page's commit MAC is checked with. Debug shows no secret
+/// (`SharedSecret` prints none).
+#[derive(Debug)]
+struct CommitMac {
+    key_share: String,
+    secret: SharedSecret,
+    response: MacResponse,
+}
+
+/// The key share sent with a request, and its secret, before the answer.
+struct PendingMac {
+    key_share: String,
+    secret: SharedSecret,
 }
 
 #[derive(Serialize)]
@@ -340,7 +496,7 @@ struct AuthorizeAnswer {
 #[derive(Deserialize)]
 struct ListRepoOpsAnswer {
     #[serde(default)]
-    ops: Vec<RepoOp>,
+    ops: Vec<Op>,
     #[serde(default)]
     cursor: Option<String>,
     #[serde(default)]
@@ -385,6 +541,24 @@ fn credential_claims(token: &str) -> anyhow::Result<SpaceCredential> {
         .map_err(|error| anyhow!("the credential payload is not base64url: {error}"))?;
     serde_json::from_slice(&bytes)
         .map_err(|error| anyhow!("the credential payload is not a space credential: {error}"))
+}
+
+/// A response's commit MAC headers, as the MAC check takes them (absent ones
+/// `None`, so the check names what is missing).
+fn mac_response(headers: &reqwest::header::HeaderMap) -> MacResponse {
+    let get = |name: &str| {
+        let values: Vec<&str> = headers
+            .get_all(name)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect();
+        (!values.is_empty()).then(|| values.join(", "))
+    };
+    MacResponse {
+        covered: get(MacProfile::Commit.covered_header()),
+        signature_input: get("signature-input"),
+        signature: get("signature"),
+    }
 }
 
 /// The signed request's headers, as `reqwest` takes them.
