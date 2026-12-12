@@ -4854,6 +4854,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "mailsync"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "atproto-dasl",
+ "atproto-identity",
+ "atproto-space",
+ "axum",
+ "comail",
+ "dirs 6.0.0",
+ "futures-util",
+ "jiff",
+ "mailcache",
+ "narwhal-server",
+ "reqwest",
+ "rusqlite",
+ "serde_json",
+ "signin",
+ "spaces",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "malloc_buf"
 version = "0.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7540,6 +7565,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-tungstenite",
 ]

@@ -30,4 +30,4 @@ pub use client::{Authorize, CLIENT_ID, REFRESH_SKEW_SECS, Response, SignIn, Sign
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use error::{Error, Result};
 pub use notices::{Notice, NoticeOptions, Notices};
-pub use storage::{KEYRING_SERVICE, KeyringStorage, MemoryStorage, Record, Storage};
+pub use storage::{FileStorage, KEYRING_SERVICE, KeyringStorage, MemoryStorage, Record, Storage};

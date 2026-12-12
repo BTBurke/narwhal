@@ -63,6 +63,14 @@ fmt:
 clean:
     {{in_shell}} cargo clean
 
+# Sync the signed-in development account once, then print its record counts
+mail-sync *ARGS:
+    {{in_shell}} env CARGO_TARGET_DIR={{check_dir}} cargo run -q --bin mailsync -- sync {{ARGS}}
+
+# Print the local store's record counts (never names, subjects or addresses)
+mail-counts *ARGS:
+    {{in_shell}} env CARGO_TARGET_DIR={{check_dir}} cargo run -q --bin mailsync -- counts {{ARGS}}
+
 # Start a delegate task (spec on stdin) with a copy of this checkout's test build
 # cache, so the task rebuilds only our crates, not gpui. Where the filesystem
 # has reflinks (btrfs) the copy is instant and uses no disk until files

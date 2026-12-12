@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -174,6 +175,123 @@ impl Storage for KeyringStorage {
     }
 }
 
+/// A file per account, for machines without an OS keyring (headless
+/// development servers, CI): one `session.json`, created `0600`, in the
+/// account's own directory under the root given to [`FileStorage::new`].
+///
+/// This is the `--store file` option of the `mailsync` CLI, documented as a
+/// development facility only: the OS keyring is the default, and file storage
+/// leaves the DPoP key and both tokens in a plain file on disk.
+pub struct FileStorage {
+    root: PathBuf,
+}
+
+impl FileStorage {
+    /// Stores each account in a directory under `root`.
+    pub fn new(root: impl Into<PathBuf>) -> FileStorage {
+        FileStorage { root: root.into() }
+    }
+
+    /// The directory one account's session lives in.
+    pub fn account_dir(&self, account: &str) -> PathBuf {
+        self.root.join(file_name(account))
+    }
+
+    fn path(&self, account: &str) -> PathBuf {
+        self.account_dir(account).join("session.json")
+    }
+}
+
+impl fmt::Debug for FileStorage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileStorage")
+            .field("root", &self.root)
+            .finish()
+    }
+}
+
+impl Storage for FileStorage {
+    fn load(&self, account: &str) -> Result<Option<Record>> {
+        match std::fs::read(self.path(account)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|_| Error::Corrupt("the session file is not a session record")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(Error::Storage("the session file could not be read".into())),
+        }
+    }
+
+    fn save(&self, account: &str, record: &Record) -> Result<()> {
+        let json = serde_json::to_vec(record)
+            .map_err(|_| Error::Storage("the session record could not be serialised".into()))?;
+        let dir = self.account_dir(account);
+        std::fs::create_dir_all(&dir)
+            .map_err(|_| Error::Storage("the session directory could not be made".into()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|_| Error::Storage("the session directory could not be secured".into()))?;
+        }
+        let path = self.path(account);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&path)
+            .map_err(|_| Error::Storage("the session file could not be written".into()))?;
+        use std::io::Write as _;
+        file.write_all(&json)
+            .map_err(|_| Error::Storage("the session file could not be written".into()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|_| Error::Storage("the session file could not be secured".into()))?;
+        }
+        Ok(())
+    }
+
+    fn delete(&self, account: &str) -> Result<()> {
+        match std::fs::remove_file(self.path(account)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(Error::Storage(
+                    "the session file could not be removed".into(),
+                ));
+            }
+        }
+        // The account directory is only ours; leaving a non-empty one alone
+        // is harmless (a cache may share the name).
+        let _ = std::fs::remove_dir(self.account_dir(account));
+        Ok(())
+    }
+}
+
+/// A file-system-safe, collision-free name for an account key: anything
+/// outside `[A-Za-z0-9._-]` is percent-encoded (`did:plc:x` becomes
+/// `did%3Aplc%3Ax`).
+fn file_name(account: &str) -> String {
+    let mut out = String::with_capacity(account.len() + 4);
+    for byte in account.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    if out.is_empty() {
+        out.push_str("%00");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +333,54 @@ mod tests {
         let json = serde_json::to_string(&record()).unwrap();
         let back: Record = serde_json::from_str(&json).unwrap();
         assert_eq!(back, record());
+    }
+
+    #[test]
+    fn file_storage_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = FileStorage::new(dir.path());
+        assert!(storage.load("someone.example").unwrap().is_none());
+        storage.save("someone.example", &record()).unwrap();
+        assert_eq!(storage.load("someone.example").unwrap(), Some(record()));
+        assert_eq!(
+            storage.account_dir("someone.example"),
+            dir.path().join("someone.example")
+        );
+        storage.delete("someone.example").unwrap();
+        assert!(storage.load("someone.example").unwrap().is_none());
+        storage.delete("someone.example").unwrap();
+    }
+
+    #[test]
+    fn file_storage_is_private_and_encodes_odd_account_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = FileStorage::new(dir.path());
+        let account = "did:plc:some/one";
+        storage.save(account, &record()).unwrap();
+        let path = storage.path(account);
+        assert!(path.starts_with(dir.path()));
+        assert!(!path.to_string_lossy().contains("some/one"));
+        assert_eq!(storage.load(account).unwrap(), Some(record()));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = std::fs::metadata(storage.account_dir(account))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
+    }
+
+    #[test]
+    fn file_storage_debug_names_no_secret() {
+        let storage = FileStorage::new("/tmp/accounts");
+        let text = format!("{storage:?}");
+        assert!(text.contains("/tmp/accounts"), "{text}");
+        assert!(!text.contains("TOKEN"), "{text}");
     }
 }

@@ -1,0 +1,785 @@
+//! The per-account sync worker (`docs/local-store.md`, "Syncing" and
+//! "Downloading bodies").
+//!
+//! It ties a signed-in session, a space credential and the local store
+//! together: full-state recovery when there is no cursor, incremental
+//! `listRepoOps` after that, full recovery again when incremental can't
+//! proceed, and transport failures that keep the store and retry. Body
+//! downloads follow every sync, six at a time in queue order, with a body the
+//! caller asks for first.
+//!
+//! No gpui and no UI types here. The app runs one `Worker` per account on a
+//! background task and reads the store through its own `mailcache` connections
+//! while this one writes.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use atproto_identity::key::KeyData;
+use mailcache::{Cache, Counts, Op as CacheOp};
+use signin::{Error as SignInError, Notice, Notices, SignIn};
+use spaces::{Authorize, Client, Credential};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, MissedTickBehavior, interval};
+use url::Url;
+
+use crate::Event;
+
+/// How long between safety-net polls when nothing else triggers a sync.
+const DEFAULT_POLL: Duration = Duration::from_secs(60);
+/// How many body downloads run at once.
+const DEFAULT_PARALLEL: usize = 6;
+const INITIAL_BACKOFF: Duration = Duration::from_secs(5);
+const MAX_BACKOFF: Duration = Duration::from_secs(5 * 60);
+
+/// Where one account's worker reads and writes.
+#[derive(Clone)]
+pub struct Settings {
+    /// The account's DID; the workspace's repo is its mailbox.
+    pub did: String,
+    /// The mailbox space (`comail::mailbox_space(did)` by default).
+    pub space: String,
+    /// The space host: the DID document's `#atproto_pds` endpoint.
+    pub host: Url,
+    /// The repo author's `#atproto_kem` key, from the DID document.
+    pub kem: KeyData,
+    /// The directory holding every account's directory. The cache lives in
+    /// `<accounts_dir>/<did>/`.
+    pub accounts_dir: PathBuf,
+    /// The safety-net poll interval.
+    pub poll_interval: Duration,
+    /// How many bodies to fetch at once.
+    pub max_parallel: usize,
+}
+
+impl Settings {
+    /// Settings for `did`'s mailbox on `host`, with the default poll and
+    /// download width.
+    pub fn new(
+        did: impl Into<String>,
+        host: Url,
+        kem: KeyData,
+        accounts_dir: impl Into<PathBuf>,
+    ) -> Settings {
+        let did = did.into();
+        let space = comail::mailbox_space(&did);
+        Settings {
+            did,
+            space,
+            host,
+            kem,
+            accounts_dir: accounts_dir.into(),
+            poll_interval: DEFAULT_POLL,
+            max_parallel: DEFAULT_PARALLEL,
+        }
+    }
+
+    /// The account's cache directory.
+    pub fn account_dir(&self) -> PathBuf {
+        self.accounts_dir.join(&self.did)
+    }
+}
+
+/// The worker holds the only write connections to `<accounts_dir>/<did>/`.
+pub struct Worker {
+    sign_in: Arc<SignIn>,
+    did: String,
+    space: String,
+    host: Url,
+    kem: KeyData,
+    client: Client,
+    cache: Cache,
+    credential: Option<Arc<Credential>>,
+    events: mpsc::UnboundedSender<Event>,
+    requests: mpsc::UnboundedSender<String>,
+    requests_rx: mpsc::UnboundedReceiver<String>,
+    poll_interval: Duration,
+    max_parallel: usize,
+}
+
+/// A send-only handle for asking a running worker to fetch one body now (the
+/// message the user opened), ahead of the queue.
+#[derive(Clone, Debug)]
+pub struct BodyRequests(mpsc::UnboundedSender<String>);
+
+impl BodyRequests {
+    /// Ask for `cid`'s body next.
+    pub fn request(&self, cid: impl Into<String>) {
+        let _ = self.0.send(cid.into());
+    }
+}
+
+/// What a completed sync did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    /// The revision the store is at.
+    pub rev: String,
+    /// What the store holds.
+    pub counts: Counts,
+    /// Whether this run was full-state recovery.
+    pub full: bool,
+}
+
+/// Why a sync did not commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Failure {
+    /// The session ended; the caller must sign in again. No retry helps.
+    SignInAgain,
+    /// A transport or host failure. The store is unchanged; try again at the
+    /// next trigger.
+    Transport(String),
+    /// The local store failed.
+    Store(String),
+}
+
+impl Failure {
+    /// A short, printable reason. Carries no token, key, record value or body.
+    pub fn message(&self) -> String {
+        match self {
+            Failure::SignInAgain => "sign in again".to_owned(),
+            Failure::Transport(what) => format!("could not sync: {what}"),
+            Failure::Store(what) => format!("the local store failed: {what}"),
+        }
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+impl std::error::Error for Failure {}
+
+impl Worker {
+    /// Open the account's cache and prepare to sync it. `sign_in` must already
+    /// hold the restored (or freshly signed-in) account.
+    pub fn open(
+        sign_in: Arc<SignIn>,
+        settings: Settings,
+        events: mpsc::UnboundedSender<Event>,
+    ) -> Result<Worker, Failure> {
+        let cache = Cache::open(settings.account_dir(), &settings.did)
+            .map_err(|error| Failure::Store(error.to_string()))?;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .user_agent(concat!("atmosphere-mail/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|_| Failure::Store("could not build the HTTP client".into()))?;
+        let (requests, requests_rx) = mpsc::unbounded_channel();
+        Ok(Worker {
+            sign_in,
+            did: settings.did,
+            space: settings.space,
+            host: settings.host,
+            kem: settings.kem,
+            client: Client::new(http),
+            cache,
+            credential: None,
+            events,
+            requests,
+            requests_rx,
+            poll_interval: settings.poll_interval,
+            max_parallel: settings.max_parallel.max(1),
+        })
+    }
+
+    /// A handle other tasks can use to request one body ahead of the queue.
+    pub fn body_requests(&self) -> BodyRequests {
+        BodyRequests(self.requests.clone())
+    }
+
+    /// Ask for one body now. Equivalent to [`BodyRequests::request`].
+    pub fn request_body(&self, cid: impl Into<String>) {
+        self.body_requests().request(cid);
+    }
+
+    /// The account's store, for reads.
+    pub fn cache(&self) -> &Cache {
+        &self.cache
+    }
+
+    /// What the store holds now.
+    pub fn counts(&self) -> Result<Counts, Failure> {
+        self.cache
+            .counts()
+            .map_err(|error| Failure::Store(error.to_string()))
+    }
+
+    /// Run one sync and then download the bodies it queued.
+    pub async fn sync(&mut self) -> Result<Outcome, Failure> {
+        let result = async {
+            let mut outcome = self.sync_records().await?;
+            self.download_bodies().await?;
+            outcome.counts = self.counts()?;
+            Ok(outcome)
+        }
+        .await;
+        if let Err(failure) = &result {
+            self.report(failure);
+        }
+        result
+    }
+
+    /// Run one sync only: recover or catch up, but leave bodies for
+    /// [`Worker::download_bodies`].
+    pub async fn sync_records(&mut self) -> Result<Outcome, Failure> {
+        let cursor = self
+            .cache
+            .cursor()
+            .map_err(|error| Failure::Store(error.to_string()))?;
+        if cursor.is_some() {
+            match self.sync_incremental().await {
+                Ok(outcome) => return Ok(outcome),
+                Err(Failure::Transport(reason)) => return Err(Failure::Transport(reason)),
+                Err(Failure::SignInAgain) => return Err(Failure::SignInAgain),
+                Err(Failure::Store(reason)) => return Err(Failure::Store(reason)),
+            }
+        }
+        self.sync_full().await
+    }
+
+    /// Download the bodies after a sync: queue them, then fetch up to
+    /// `max_parallel` at once, in queue order, with requested bodies first.
+    pub async fn download_bodies(&mut self) -> Result<u64, Failure> {
+        self.cache
+            .enqueue_bodies()
+            .map_err(|error| Failure::Store(error.to_string()))?;
+        let mut stored = 0u64;
+        let mut requested: VecDeque<String> = VecDeque::new();
+        loop {
+            while let Ok(cid) = self.requests_rx.try_recv() {
+                requested.push_back(cid);
+            }
+            if let Some(cid) = requested.pop_front() {
+                if self
+                    .cache
+                    .read_body(&cid)
+                    .map_err(|error| Failure::Store(error.to_string()))?
+                    .is_some()
+                {
+                    continue;
+                }
+                let credential = self.credential().await?;
+                match self
+                    .client
+                    .get_blob(&credential, &self.host, &self.did, &cid)
+                    .await
+                {
+                    Ok(bytes) => {
+                        if self.store_body(&cid, &bytes) {
+                            stored += 1;
+                        }
+                    }
+                    Err(error) => self.body_failed(&cid, &error),
+                }
+                continue;
+            }
+
+            let batch = self
+                .cache
+                .next_batch(self.max_parallel)
+                .map_err(|error| Failure::Store(error.to_string()))?;
+            if batch.is_empty() {
+                break;
+            }
+            let credential = self.credential().await?;
+            let cids: Vec<String> = batch.into_iter().map(|queued| queued.cid).collect();
+            let results = {
+                let client = &self.client;
+                let host = &self.host;
+                let did = &self.did;
+                let fetches = cids
+                    .iter()
+                    .map(|cid| client.get_blob(&credential, host, did, cid));
+                futures_util::future::join_all(fetches).await
+            };
+            for (cid, result) in cids.into_iter().zip(results) {
+                match result {
+                    Ok(bytes) => {
+                        if self.store_body(&cid, &bytes) {
+                            stored += 1;
+                        }
+                    }
+                    Err(error) => self.body_failed(&cid, &error),
+                }
+            }
+            self.progress();
+        }
+        Ok(stored)
+    }
+
+    /// Run until the notices stop: sync at start, on connection and on a
+    /// newer revision for this account's space, poll slowly, and serve body
+    /// requests. A transport failure backs off; a finished session ends it.
+    pub async fn run(mut self, mut notices: Notices) {
+        let mut retry_at: Option<Instant> = None;
+        let mut backoff = INITIAL_BACKOFF;
+        if self.scheduled_sync(&mut retry_at, &mut backoff).await {
+            notices.stop();
+            return;
+        }
+
+        let mut poll = interval(self.poll_interval.max(Duration::from_millis(1)));
+        poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        poll.tick().await;
+
+        loop {
+            enum Trigger {
+                Notice(Option<signin::Result<Notice>>),
+                Poll,
+                Request(String),
+                Stop,
+            }
+            let trigger = {
+                tokio::select! {
+                    notice = notices.next() => Trigger::Notice(notice),
+                    _ = poll.tick() => Trigger::Poll,
+                    request = self.requests_rx.recv() => match request {
+                        Some(cid) => Trigger::Request(cid),
+                        None => Trigger::Stop,
+                    },
+                }
+            };
+            match trigger {
+                Trigger::Stop => break,
+                Trigger::Notice(None) => break,
+                Trigger::Notice(Some(Err(SignInError::SignInAgain))) => {
+                    let _ = self.events.send(Event::SignInNeeded);
+                    break;
+                }
+                Trigger::Notice(Some(Err(_))) => {}
+                Trigger::Notice(Some(Ok(Notice::Connected))) => {
+                    if self.scheduled_sync(&mut retry_at, &mut backoff).await {
+                        break;
+                    }
+                }
+                Trigger::Notice(Some(Ok(Notice::Space { space, rev }))) => {
+                    if space == self.space
+                        && self.rev_is_newer(&rev)
+                        && self.scheduled_sync(&mut retry_at, &mut backoff).await
+                    {
+                        break;
+                    }
+                }
+                Trigger::Poll => {
+                    if self.scheduled_sync(&mut retry_at, &mut backoff).await {
+                        break;
+                    }
+                }
+                Trigger::Request(cid) => self.serve_request(&cid).await,
+                // A notice kind this build doesn't know yet: ignore it.
+                Trigger::Notice(Some(Ok(_))) => {}
+            }
+        }
+        notices.stop();
+    }
+
+    /// The space the worker syncs. Callers match notices against it.
+    pub fn space(&self) -> &str {
+        &self.space
+    }
+
+    async fn scheduled_sync(
+        &mut self,
+        retry_at: &mut Option<Instant>,
+        backoff: &mut Duration,
+    ) -> bool {
+        if let Some(at) = retry_at
+            && Instant::now() < *at
+        {
+            return false;
+        }
+        match self.sync().await {
+            Ok(_) => {
+                *retry_at = None;
+                *backoff = INITIAL_BACKOFF;
+                false
+            }
+            // `sync` already reported `SignInNeeded`.
+            Err(Failure::SignInAgain) => true,
+            Err(_) => {
+                *retry_at = Some(Instant::now() + *backoff);
+                *backoff = (*backoff * 2).min(MAX_BACKOFF);
+                false
+            }
+        }
+    }
+
+    fn rev_is_newer(&self, rev: &str) -> bool {
+        match self.cache.cursor() {
+            Ok(Some(cursor)) => rev > cursor.rev.as_str(),
+            _ => true,
+        }
+    }
+
+    async fn serve_request(&mut self, cid: &str) {
+        if self.cache.read_body(cid).ok().flatten().is_some() {
+            return;
+        }
+        let credential = match self.credential().await {
+            Ok(credential) => credential,
+            Err(failure) => {
+                self.report(&failure);
+                return;
+            }
+        };
+        match self
+            .client
+            .get_blob(&credential, &self.host, &self.did, cid)
+            .await
+        {
+            Ok(bytes) => {
+                self.store_body(cid, &bytes);
+            }
+            Err(error) => self.body_failed(cid, &error),
+        }
+    }
+
+    /// One incremental run; on any data/protocol failure it falls back to a
+    /// fresh snapshot (the doc's "Falling back").
+    async fn sync_incremental(&mut self) -> Result<Outcome, Failure> {
+        if self.cache.cursor().map_err(store)?.is_none() {
+            return self.sync_full().await;
+        }
+        let mut retried_auth = false;
+        loop {
+            let credential = self.credential().await?;
+            let result = incremental(
+                &self.client,
+                &mut self.cache,
+                &credential,
+                &self.host,
+                &self.did,
+                &self.space,
+                &self.kem,
+            )
+            .await;
+            match result {
+                Ok(rev) => return self.outcome(rev, false),
+                Err(SyncError::Auth) if !retried_auth => {
+                    retried_auth = true;
+                    self.credential = None;
+                }
+                Err(SyncError::Auth) => {
+                    return Err(Failure::Transport(
+                        "the space credential was refused".into(),
+                    ));
+                }
+                // Data and protocol failures heal by starting over.
+                Err(SyncError::Recover(_)) => return self.sync_full().await,
+                Err(SyncError::Transport(reason)) => return Err(Failure::Transport(reason)),
+                Err(SyncError::Local(reason)) => return Err(Failure::Store(reason)),
+            }
+        }
+    }
+
+    async fn sync_full(&mut self) -> Result<Outcome, Failure> {
+        let mut retried_auth = false;
+        loop {
+            let credential = self.credential().await?;
+            let archive = match self
+                .client
+                .get_repo(&credential, &self.host, &self.did, &self.kem)
+                .await
+            {
+                Ok(archive) => archive,
+                Err(error) => match space_error(error) {
+                    SyncError::Auth if !retried_auth => {
+                        retried_auth = true;
+                        self.credential = None;
+                        continue;
+                    }
+                    SyncError::Auth => {
+                        return Err(Failure::Transport(
+                            "the space credential was refused".into(),
+                        ));
+                    }
+                    SyncError::Transport(reason) | SyncError::Recover(reason) => {
+                        return Err(Failure::Transport(reason));
+                    }
+                    SyncError::Local(reason) => return Err(Failure::Store(reason)),
+                },
+            };
+            let did = self.did.clone();
+            let snapshot = tokio::task::spawn_blocking(move || {
+                let star = archive.star;
+                let mac = archive.verify;
+                comail::snapshot::read_verified(&did, &star, &mac)
+            })
+            .await
+            .map_err(|_| Failure::Store("the snapshot task failed".into()))?
+            .map_err(|error| {
+                Failure::Transport(format!("the repo snapshot did not verify: {error}"))
+            })?;
+            self.cache
+                .replace_all(&snapshot)
+                .map_err(|error| Failure::Store(error.to_string()))?;
+            let rev = snapshot.commit.rev;
+            return self.outcome(rev, true);
+        }
+    }
+
+    /// The current space credential, renewed before it expires. It lives in
+    /// memory only.
+    async fn credential(&mut self) -> Result<Arc<Credential>, Failure> {
+        if let Some(credential) = &self.credential
+            && !credential.renew_due(jiff::Timestamp::now())
+        {
+            return Ok(Arc::clone(credential));
+        }
+        self.authorize().await
+    }
+
+    async fn authorize(&mut self) -> Result<Arc<Credential>, Failure> {
+        let mut url = Url::parse(&format!(
+            "{}/xrpc/com.atproto.space.getDelegationToken",
+            self.sign_in.server()
+        ))
+        .map_err(|_| Failure::Store("the sign-in server URL is not a URL".into()))?;
+        url.query_pairs_mut().append_pair("space", &self.space);
+        let response = self
+            .sign_in
+            .request("GET", url.as_str())
+            .await
+            .map_err(sign_in_failure)?;
+        if !response.is_success() {
+            return Err(Failure::Transport(format!(
+                "the delegation token request answered HTTP {}",
+                response.status()
+            )));
+        }
+        let body: serde_json::Value = response
+            .json()
+            .map_err(|_| Failure::Transport("the delegation token answer was not JSON".into()))?;
+        let token = body["token"]
+            .as_str()
+            .ok_or_else(|| Failure::Transport("the delegation token answer had no token".into()))?;
+        let credential = self
+            .client
+            .authorize(
+                &self.host,
+                Authorize {
+                    space: &self.space,
+                    delegation_token: token,
+                    notify: None,
+                },
+            )
+            .await
+            .map_err(|error| Failure::Transport(error.to_string()))?;
+        let credential = Arc::new(credential);
+        self.credential = Some(Arc::clone(&credential));
+        Ok(credential)
+    }
+
+    fn outcome(&mut self, rev: String, full: bool) -> Result<Outcome, Failure> {
+        let counts = self
+            .cache
+            .counts()
+            .map_err(|error| Failure::Store(error.to_string()))?;
+        let _ = self.events.send(Event::Synced {
+            rev: rev.clone(),
+            counts,
+            full,
+        });
+        Ok(Outcome { rev, counts, full })
+    }
+
+    /// Store one downloaded body. Returns whether it is now stored; a refused
+    /// or unstoreable body goes on the queue's backoff instead.
+    fn store_body(&mut self, cid: &str, bytes: &[u8]) -> bool {
+        match self.cache.store_body(cid, bytes) {
+            Ok(()) => {
+                let _ = self.events.send(Event::BodyArrived {
+                    cid: cid.to_owned(),
+                });
+                self.progress();
+                true
+            }
+            Err(error) => {
+                let reason = body_error_reason(&error);
+                let _ = self.cache.failed(cid, &reason);
+                let _ = self.events.send(Event::Error(format!(
+                    "the body for {cid} was refused: {reason}"
+                )));
+                false
+            }
+        }
+    }
+
+    fn body_failed(&mut self, cid: &str, error: &anyhow::Error) {
+        let reason = short_reason(error);
+        let _ = self.cache.failed(cid, &reason);
+        if matches!(status_of(error), Some(401 | 403)) {
+            self.credential = None;
+        }
+        let _ = self.events.send(Event::Error(format!(
+            "the body for {cid} could not be downloaded: {reason}"
+        )));
+    }
+
+    fn progress(&self) {
+        if let Ok(counts) = self.cache.counts() {
+            let _ = self.events.send(Event::BodiesProgress {
+                stored: counts.blobs,
+                queued: counts.queued,
+            });
+        }
+    }
+
+    fn report(&self, failure: &Failure) {
+        match failure {
+            Failure::SignInAgain => {
+                let _ = self.events.send(Event::SignInNeeded);
+            }
+            other => {
+                let _ = self.events.send(Event::Error(other.message()));
+            }
+        }
+    }
+}
+
+/// An incremental failure, before it is turned into the caller's [`Failure`].
+enum SyncError {
+    /// The copy cannot be advanced; start from a fresh snapshot.
+    Recover(String),
+    /// Try again later; the store is unchanged.
+    Transport(String),
+    /// The space credential was refused; renew it and try once more.
+    Auth,
+    /// The local store failed.
+    Local(String),
+}
+
+async fn incremental(
+    client: &Client,
+    cache: &mut Cache,
+    credential: &Credential,
+    host: &Url,
+    did: &str,
+    space: &str,
+    kem: &KeyData,
+) -> Result<String, SyncError> {
+    let cursor = cache
+        .cursor()
+        .map_err(|error| SyncError::Local(error.to_string()))?;
+    let Some(cursor) = cursor else {
+        return Err(SyncError::Recover("there is no sync cursor".into()));
+    };
+    let since = cursor.rev;
+
+    // Fetch every page first. `mailcache::Sync` holds a connection by
+    // reference, so it must not be alive across an await for the worker's
+    // future to stay `Send`; the pages are bounded by the host, and the last
+    // one carries the head commit.
+    let mut pages = Vec::new();
+    let mut next: Option<String> = None;
+    loop {
+        let page = client
+            .list_repo_ops(credential, host, did, Some(&since), next.as_deref(), kem)
+            .await
+            .map_err(space_error)?;
+        next = page.cursor.clone();
+        pages.push(page);
+        if next.is_none() {
+            break;
+        }
+    }
+
+    let mut sync = cache.begin_sync().map_err(|error| {
+        if error.needs_full_recovery() {
+            SyncError::Recover(error.to_string())
+        } else {
+            SyncError::Local(error.to_string())
+        }
+    })?;
+    for page in &pages {
+        let mut ops = Vec::with_capacity(page.ops.len());
+        for op in &page.ops {
+            let value = op
+                .checked_value()
+                .map_err(|error| SyncError::Recover(error.to_string()))?;
+            ops.push(CacheOp::new(&op.op, value));
+        }
+        sync.apply_page(&ops).map_err(|error| {
+            if error.needs_full_recovery() {
+                SyncError::Recover(error.to_string())
+            } else {
+                SyncError::Local(error.to_string())
+            }
+        })?;
+    }
+    let last = pages
+        .last()
+        .ok_or_else(|| SyncError::Recover("the listing had no pages".into()))?;
+    last.verify_commit(space, did)
+        .map_err(|error| SyncError::Recover(error.to_string()))?;
+    let rev = last.commit.rev.clone();
+    sync.finish(&last.commit).map_err(|error| {
+        if error.needs_full_recovery() {
+            SyncError::Recover(error.to_string())
+        } else {
+            SyncError::Local(error.to_string())
+        }
+    })?;
+    Ok(rev)
+}
+
+fn sign_in_failure(error: SignInError) -> Failure {
+    match error {
+        SignInError::SignInAgain => Failure::SignInAgain,
+        SignInError::WrongServer | SignInError::Config(_) => Failure::Store(error.to_string()),
+        other => Failure::Transport(other.to_string()),
+    }
+}
+
+fn store(error: mailcache::Error) -> Failure {
+    Failure::Store(error.to_string())
+}
+
+fn space_error(error: anyhow::Error) -> SyncError {
+    match status_of(&error) {
+        Some(401 | 403) => SyncError::Auth,
+        Some(status) if status >= 500 || status == 408 || status == 429 => {
+            SyncError::Transport(error.to_string())
+        }
+        Some(_) => SyncError::Recover(error.to_string()),
+        None => SyncError::Transport(error.to_string()),
+    }
+}
+
+/// The HTTP status in a `spaces` error, whose text names the method and status.
+fn status_of(error: &anyhow::Error) -> Option<u16> {
+    let text = format!("{error:#}");
+    let rest = text.split("HTTP ").nth(1)?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+fn short_reason(error: &anyhow::Error) -> String {
+    match status_of(error) {
+        Some(status) => status.to_string(),
+        None => "network".to_owned(),
+    }
+}
+
+fn body_error_reason(error: &mailcache::Error) -> String {
+    match error {
+        mailcache::Error::Invalid(_) => "invalid body".to_owned(),
+        _ => "store error".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_worker_can_move_to_a_thread() {
+        fn assert_send<T: Send>() {}
+        assert_send::<Worker>();
+    }
+}
