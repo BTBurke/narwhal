@@ -10,7 +10,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, bail};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
+
+use crate::upstream::{now, sha256_hex};
 
 /// Schema changes, applied in order. Each runs once; `user_version` records
 /// how many have.
@@ -81,6 +83,16 @@ const MIGRATIONS: &[&str] = &[
          used INTEGER NOT NULL DEFAULT 0
      ) STRICT;
      CREATE INDEX grant_tokens_grant ON grant_tokens (grant_id);",
+    // 4: live-update webhook registrations. A token names one user's space;
+    // only its hash is stored, and the host presents the token with each
+    // `notifySpaceUpdate` call.
+    "CREATE TABLE space_notify (
+         token_hash TEXT PRIMARY KEY,
+         did TEXT NOT NULL,
+         space TEXT NOT NULL,
+         created_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX space_notify_did ON space_notify (did);",
 ];
 
 #[derive(Clone)]
@@ -128,6 +140,41 @@ impl Store {
             f(&mut db)
         })
         .await?
+    }
+
+    /// A fresh token for the space host's `notifySpaceUpdate` calls. The
+    /// token is returned once; only its SHA-256 is stored.
+    pub fn add_notify_token(&self, did: &str, space: &str) -> anyhow::Result<String> {
+        use base64::Engine as _;
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("random: {e}"))?;
+        let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let token_hash = sha256_hex(&token);
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("database lock poisoned"))?;
+        db.execute(
+            "INSERT INTO space_notify (token_hash, did, space, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![token_hash, did, space, now()],
+        )?;
+        Ok(token)
+    }
+
+    /// The `(did, space)` a live-update token names, if it is one we issued.
+    pub fn notify_target(&self, token: &str) -> anyhow::Result<Option<(String, String)>> {
+        let token_hash = sha256_hex(token);
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("database lock poisoned"))?;
+        Ok(db
+            .query_row(
+                "SELECT did, space FROM space_notify WHERE token_hash = ?1",
+                [token_hash],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
     }
 }
 

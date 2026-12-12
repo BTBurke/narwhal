@@ -6,6 +6,7 @@
 pub mod authz;
 pub mod config;
 pub mod keys;
+pub mod notices;
 pub mod store;
 pub mod upstream;
 
@@ -38,6 +39,8 @@ pub struct AppState {
     pub upstream: Option<Arc<Upstream>>,
     /// The app's authorization server; present with `upstream`.
     pub authz: Option<Arc<Authz>>,
+    /// The app's live-update websockets, by did.
+    pub notices: notices::Notices,
 }
 
 impl AppState {
@@ -55,6 +58,7 @@ impl AppState {
             store,
             upstream,
             authz,
+            notices: notices::Notices::new(),
         })
     }
 }
@@ -76,10 +80,15 @@ pub fn router(state: AppState) -> Router {
         .route("/oauth/token", post(token))
         .route("/oauth/revoke", post(revoke))
         // Resource routes for the app.
+        .route("/notices", get(notices::notices_socket))
         .route("/xrpc/com.atproto.server.getSession", get(get_session))
         .route(
             "/xrpc/com.atproto.space.getDelegationToken",
             get(get_delegation_token),
+        )
+        .route(
+            "/xrpc/com.atproto.space.notifySpaceUpdate",
+            post(notices::notify_space_update),
         );
     if state.config.dev {
         router = router
