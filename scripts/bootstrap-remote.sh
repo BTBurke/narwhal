@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Set up a fresh Linux machine (a fly.io sprite) for narwhal development:
-# Nix, devenv, a global jj (to clone with), and an SSH key and config for
+# Nix, devenv, a global jj (to clone with), just, opencode, shell setup
+# (fish for people, bash for Claude Code), and an SSH key and config for
 # pushing to tangled. Safe to run again: every step skips what's already done.
 #
 #   bash bootstrap-remote.sh
@@ -62,6 +63,9 @@ done
 # hasn't sourced it yet).
 load_nix() {
   local f
+  # The profile scripts skip when this is set, and it can be inherited from a
+  # shell whose PATH no longer has Nix (the sprite's launcher passes it on).
+  unset __ETC_PROFILE_NIX_SOURCED
   for f in /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh \
            "$HOME/.nix-profile/etc/profile.d/nix.sh"; do
     # shellcheck disable=SC1090
@@ -107,10 +111,14 @@ profile_add() {
   nix profile add "$@" 2>/dev/null || nix profile install "$@"
 }
 
-# ── devenv, jj, git ──────────────────────────────────────────────────────
+# ── devenv, jj, git, just, opencode ──────────────────────────────────────
 # jj fetches and pushes through the git binary, so it needs git too. Inside
-# the project, devkit's devenv shell provides its own pinned jj.
-for pkg in devenv jujutsu git; do
+# the project, devkit's devenv shell provides its own pinned jj. just runs the
+# Justfile's recipes from outside the shell (they enter it themselves).
+# opencode runs `delegate`'s subagents; nixpkgs has no binary for it, so the
+# first install builds it (~10 min) and leaves a 4 GB node_modules in the
+# store: removed below.
+for pkg in devenv jujutsu git just opencode; do
   bin=$pkg
   [ "$pkg" = jujutsu ] && bin=jj
   if have "$bin"; then
@@ -120,6 +128,66 @@ for pkg in devenv jujutsu git; do
     profile_add "nixpkgs#$pkg"
   fi
 done
+for p in /nix/store/*-opencode-node_modules-*; do
+  case $p in *.drv | *.lock) continue ;; esac
+  [ -d "$p" ] && nix store delete "$p" >/dev/null 2>&1 || true
+done
+
+# ── Shells: fish for people, bash for Claude Code ────────────────────────
+# Nix's shell hooks skip when __ETC_PROFILE_NIX_SOURCED is set, and the
+# sprite's launcher passes that flag on with a PATH that has no Nix in it.
+# These snippets add Nix's bin dirs whenever they're missing. Claude Code
+# can't run fish, so CLAUDE_CODE_SHELL pins its tool shell to bash.
+mkdir -p "$HOME/.config/sh" "$HOME/.config/fish/conf.d"
+cat >"$HOME/.config/sh/nix-path.sh" <<'EOF'
+# Nix on PATH even when __ETC_PROFILE_NIX_SOURCED was inherited without the
+# PATH it set (the sprite's launcher passes the flag but its own PATH), which
+# makes nix-daemon.sh skip. Adds only what's missing. Sourced by ~/.profile
+# and ~/.bashrc; ~/.config/fish/conf.d/nix-path.fish does the same for fish.
+for dir in /nix/var/nix/profiles/default/bin "$HOME/.nix-profile/bin"; do
+  case ":$PATH:" in *":$dir:"*) ;; *) PATH="$dir:$PATH" ;; esac
+done
+export PATH
+export CLAUDE_CODE_SHELL=/bin/bash
+EOF
+cat >"$HOME/.config/fish/conf.d/nix-path.fish" <<'EOF'
+# Nix on PATH even when __ETC_PROFILE_NIX_SOURCED was inherited without the
+# PATH it set (the sprite's launcher passes the flag but its own PATH), which
+# makes /etc/fish/conf.d/nix.fish skip. Adds only what's missing.
+for dir in /nix/var/nix/profiles/default/bin $HOME/.nix-profile/bin
+    contains -- $dir $PATH; or set -gx PATH $dir $PATH
+end
+set -gx CLAUDE_CODE_SHELL /bin/bash
+EOF
+# ~/.bashrc returns early in non-interactive shells: source it on line 1.
+source_line='[ -f "$HOME/.config/sh/nix-path.sh" ] && . "$HOME/.config/sh/nix-path.sh"'
+for rc in "$HOME/.bashrc" "$HOME/.profile"; do
+  touch "$rc"
+  if ! grep -qxF "$source_line" "$rc"; then
+    if [ "$rc" = "$HOME/.bashrc" ]; then
+      printf '%s\n%s' "$source_line" "$(cat "$rc")" >"$rc.new" && mv "$rc.new" "$rc"
+    else
+      printf '\n%s\n' "$source_line" >>"$rc"
+    fi
+  fi
+done
+if have python3; then
+  python3 -I - "$HOME/.claude/settings.json" <<'EOF'
+import json, os, sys
+p = sys.argv[1]
+os.makedirs(os.path.dirname(p), exist_ok=True)
+d = json.load(open(p)) if os.path.exists(p) else {}
+if d.get("env", {}).get("CLAUDE_CODE_SHELL") != "/bin/bash":
+    d.setdefault("env", {})["CLAUDE_CODE_SHELL"] = "/bin/bash"
+    with open(p, "w") as f:
+        json.dump(d, f, indent=2)
+        f.write("\n")
+EOF
+fi
+if have fish && [ "$(getent passwd "$me" | cut -d: -f7)" != "$(command -v fish)" ]; then
+  say "Making fish the login shell"
+  "${SUDO[@]}" chsh -s "$(command -v fish)" "$me"
+fi
 
 say "Setting jj's user: $JJ_NAME <$JJ_EMAIL>"
 jj config set --user user.name "$JJ_NAME"
