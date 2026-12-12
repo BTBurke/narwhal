@@ -1,0 +1,21 @@
+[package]
+name = "mailcache"
+description = "A mailbox's mail on the device: records, derived tables and bodies in SQLite"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Already in the lock file via comail (atproto-dasl, atproto-space) and the
+# server (rusqlite). Nothing new to fetch.
+atproto-dasl = "0.15"
+atproto-space = "0.15"
+comail.workspace = true
+jiff.workspace = true
+mailbody.workspace = true
+rusqlite = { version = "0.43", features = ["bundled", "blob"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
