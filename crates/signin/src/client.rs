@@ -354,7 +354,7 @@ impl SignIn {
     }
 
     /// The access token, refreshed first when it is due.
-    async fn access(&self) -> Result<(KeyData, String)> {
+    pub(crate) async fn access(&self) -> Result<(KeyData, String)> {
         if let Some(found) = self.fresh_access() {
             return Ok(found);
         }
@@ -364,6 +364,13 @@ impl SignIn {
         if let Some(found) = self.fresh_access() {
             return Ok(found);
         }
+        self.refresh().await
+    }
+
+    /// Refresh even though the access token looks current: the server has
+    /// just refused it (a 401 at a resource request).
+    pub(crate) async fn refresh_now(&self) -> Result<(KeyData, String)> {
+        let _guard = self.refresh_lock.lock().await;
         self.refresh().await
     }
 
@@ -484,7 +491,7 @@ impl SignIn {
     {
         let cached = self.nonce();
         let wire = make(cached).await?;
-        self.remember_nonce(&wire);
+        self.remember_nonce(wire.nonce.as_deref());
         if !wire.is_nonce_error() {
             return Ok(wire);
         }
@@ -492,18 +499,33 @@ impl SignIn {
             return Ok(wire);
         };
         let retry = make(Some(fresh)).await?;
-        self.remember_nonce(&retry);
+        self.remember_nonce(retry.nonce.as_deref());
         Ok(retry)
     }
 
-    fn nonce(&self) -> Option<String> {
+    /// The latest `DPoP-Nonce` the server sent.
+    pub(crate) fn nonce(&self) -> Option<String> {
         lock(&self.nonce).clone()
     }
 
-    fn remember_nonce(&self, wire: &Wire) {
-        if let Some(nonce) = &wire.nonce {
-            *lock(&self.nonce) = Some(nonce.clone());
+    /// Remember a `DPoP-Nonce` from a response, if it carried one.
+    pub(crate) fn remember_nonce(&self, nonce: Option<&str>) {
+        if let Some(nonce) = nonce {
+            *lock(&self.nonce) = Some(nonce.to_owned());
         }
+    }
+
+    /// A DPoP proof for an authenticated request, shared by [`SignIn::request`]
+    /// and the live-update websocket.
+    pub(crate) fn proof_for(
+        &self,
+        key: &KeyData,
+        method: &str,
+        url: &str,
+        token: &str,
+        nonce: Option<&str>,
+    ) -> Result<String> {
+        proof(key, method, url, Some(token), nonce)
     }
 
     fn success_json(&self, wire: &Wire) -> Result<serde_json::Value> {

@@ -9,6 +9,9 @@
 //! before they expire, rotated refresh tokens are saved before they are used,
 //! and [`SignIn::request`] makes DPoP-bound requests to the server.
 //!
+//! [`SignIn::notices`] keeps a websocket open to the server's `/notices` for
+//! live updates, reconnecting and refreshing its proof as needed.
+//!
 //! The DPoP key, tokens, DID and server URL live in one [`Record`] per
 //! account: [`Storage`] is the interface, [`KeyringStorage`] the OS keyring,
 //! and [`MemoryStorage`] the in-memory implementation for tests.
@@ -19,10 +22,12 @@
 mod client;
 mod clock;
 mod error;
+mod notices;
 mod storage;
 
 pub use atproto_identity::key::KeyData;
 pub use client::{Authorize, CLIENT_ID, REFRESH_SKEW_SECS, Response, SignIn, SignedIn};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use error::{Error, Result};
+pub use notices::{Notice, NoticeOptions, Notices};
 pub use storage::{KEYRING_SERVICE, KeyringStorage, MemoryStorage, Record, Storage};
