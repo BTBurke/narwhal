@@ -22,6 +22,7 @@ pub mod intent;
 pub mod records;
 pub mod reduce;
 pub mod snapshot;
+pub mod sync;
 pub mod validate;
 
 pub use encode::blob_cid;
