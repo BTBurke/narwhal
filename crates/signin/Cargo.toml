@@ -1,0 +1,27 @@
+[package]
+name = "signin"
+description = "The desktop app's OAuth client of the sign-in server: PAR, loopback, PKCE, DPoP, tokens and refresh"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# DPoP proofs, PKCE and the key types come from the same atproto crates the
+# server validates with (MIT, crates.io).
+atproto-identity = "0.15"
+atproto-oauth = "0.15"
+# The OS keyring: one entry per account, holding the record as JSON.
+keyring = "4.2"
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", default-features = false, features = ["io-util", "net", "sync", "time"] }
+
+[dev-dependencies]
+# The real server, in process (`crates/server/tests/authz.rs` builds it the same
+# way), so the client talks to the authorization server it will meet in use.
+axum = "0.8"
+narwhal-server = { path = "../server" }
+rusqlite = "0.43"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
