@@ -5,6 +5,11 @@
 #
 #   bash bootstrap-remote.sh
 #
+# Run it as the user who will develop (e.g. sprite), not root: it uses sudo
+# for the steps that need root. Run with sudo anyway and it hands itself back
+# to the invoking user, so the SSH key, SSH config, jj config and Nix profile
+# end up in that user's home, not root's.
+#
 # Then add the printed public key to tangled (Settings → Keys), and clone:
 #   jj git clone "$REPO_URL" narwhal && cd narwhal && devenv shell
 #
@@ -14,8 +19,18 @@
 #   TANGLED_USER  SSH user in that URL (default: the part before '@')
 #   TANGLED_HOST  SSH host in that URL (default: between '@' and ':')
 #   SSH_KEY       private key path (default: ~/.ssh/tangled_ed25519)
-#   JJ_NAME, JJ_EMAIL  set jj's user.name / user.email when given
+#   JJ_NAME, JJ_EMAIL  jj's user.name / user.email (default: BT, bt@rtw.run)
 set -euo pipefail
+
+# Under sudo: run again as the user who invoked it, keeping the overrides.
+if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+  echo "==> Run with sudo: continuing as $SUDO_USER (it uses sudo itself where root is needed)"
+  keep=()
+  for var in REPO_URL TANGLED_USER TANGLED_HOST SSH_KEY JJ_NAME JJ_EMAIL; do
+    if [ -n "${!var:-}" ]; then keep+=("$var=${!var}"); fi
+  done
+  exec sudo -u "$SUDO_USER" -H env "${keep[@]}" bash "$0" "$@"
+fi
 
 REPO_URL=${REPO_URL:-rtw.run@tangled.org:did:plc:oxr4i6vvjtx5qa7gqfdzr2i3}
 url_user=${REPO_URL%%@*}
@@ -24,6 +39,8 @@ url_host=${url_host%%:*}
 TANGLED_USER=${TANGLED_USER:-$url_user}
 TANGLED_HOST=${TANGLED_HOST:-$url_host}
 SSH_KEY=${SSH_KEY:-$HOME/.ssh/tangled_ed25519}
+JJ_NAME=${JJ_NAME:-BT}
+JJ_EMAIL=${JJ_EMAIL:-bt@rtw.run}
 
 say() { printf '\n==> %s\n' "$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -104,11 +121,9 @@ for pkg in devenv jujutsu git; do
   fi
 done
 
-if [ -n "${JJ_NAME:-}" ]; then jj config set --user user.name "$JJ_NAME"; fi
-if [ -n "${JJ_EMAIL:-}" ]; then jj config set --user user.email "$JJ_EMAIL"; fi
-if [ -z "$(jj config get user.email 2>/dev/null || true)" ]; then
-  say "jj has no user.email yet: run  jj config set --user user.name 'Your Name'  and  jj config set --user user.email you@example.com"
-fi
+say "Setting jj's user: $JJ_NAME <$JJ_EMAIL>"
+jj config set --user user.name "$JJ_NAME"
+jj config set --user user.email "$JJ_EMAIL"
 
 # ── SSH key and config for tangled ───────────────────────────────────────
 mkdir -p "$HOME/.ssh"
