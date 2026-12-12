@@ -148,9 +148,7 @@ fn verify_refuses_a_commit_whose_data_differs() {
     };
 
     assert!(
-        cursor
-            .verify(&head(REV3, vec![0u8; 32]))
-            .is_err(),
+        cursor.verify(&head(REV3, vec![0u8; 32])).is_err(),
         "a different digest is refused"
     );
     cursor
