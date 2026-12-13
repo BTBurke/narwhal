@@ -481,6 +481,12 @@ impl crate::shell::Shell {
     /// a long newsletter in full every frame ran at 35-40 fps in release,
     /// the list at 55-60.
     pub(crate) fn render_mail(&mut self, id: MessageId, cx: &mut Context<Self>) -> AnyElement {
+        if self.store.raw(id).is_none_or(|raw| raw.is_empty()) {
+            // A comail message whose body the local store hasn't downloaded
+            // yet: show its header and ask the sync worker for the body.
+            self.request_body(id);
+            return self.render_body_pending(id, cx);
+        }
         let Some(mail) = self.open_mail(id, cx) else {
             return div().into_any_element();
         };
@@ -527,6 +533,42 @@ impl crate::shell::Shell {
                     .text_role(&ty.body)
                     .text_color(rd.body)
                     .child(body),
+            )
+            .children(crate::reader_timing::marker())
+            .into_any_element()
+    }
+
+    /// A comail message whose body is still downloading: its header, then a
+    /// short placeholder in place of the body.
+    fn render_body_pending(&self, id: MessageId, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let rd = t.components.reader.clone();
+        let ty = t.typography.reader.clone();
+        let header = render_header(&HeaderData::new(&self.store, id), cx);
+        div()
+            .id("reader")
+            .size_full()
+            .bg(rd.background)
+            .overflow_y_scroll()
+            .track_scroll(&self.reader_scroll)
+            .child(
+                v_flex()
+                    .w_full()
+                    .font_family(crate::theme::font(
+                        &cx.tokens().typography.fonts.reading,
+                        cx,
+                    ))
+                    .max_w(reader_measure(cx))
+                    .px_8()
+                    .py_6()
+                    .gap_6()
+                    .child(header)
+                    .child(
+                        div()
+                            .text_role(&ty.body)
+                            .text_color(rd.meta)
+                            .child("Downloading this message…"),
+                    ),
             )
             .children(crate::reader_timing::marker())
             .into_any_element()

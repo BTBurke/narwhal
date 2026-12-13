@@ -22,6 +22,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::account::{AccountEvent, Session};
 use crate::band::Band;
 use crate::keymap::Keymap;
 use crate::layout_state::{
@@ -45,6 +46,12 @@ const SAVE_DELAY: Duration = Duration::from_millis(400);
 
 pub struct Shell {
     pub(crate) store: Rc<MailStore>,
+    /// The signed-in account, when this launch has one.
+    pub(crate) account: Option<Session>,
+    /// The worker's body queue, once it is open.
+    pub(crate) body_requests: Option<mailsync::BodyRequests>,
+    /// Messages whose body the reader has already asked for.
+    pub(crate) requested_bodies: HashSet<MessageId>,
     pub(crate) layout: LayoutState,
     panes: Entity<ResizableState>,
     pub(crate) folder: Option<MailboxId>,
@@ -88,6 +95,7 @@ pub struct Shell {
 impl Shell {
     pub fn new(
         store: Rc<MailStore>,
+        account: Option<Session>,
         layout: LayoutState,
         keymap: Rc<Keymap>,
         window: &mut Window,
@@ -98,7 +106,14 @@ impl Shell {
             .folder
             .as_deref()
             .and_then(|path| find_folder(&store, path))
-            .or_else(|| Some(store.mailbox_by_role(fixtures::MailboxRole::Inbox).id));
+            .or_else(|| {
+                store
+                    .mailboxes()
+                    .iter()
+                    .find(|mailbox| mailbox.role == Some(fixtures::MailboxRole::Inbox))
+                    .or_else(|| store.mailboxes().first())
+                    .map(|mailbox| mailbox.id)
+            });
 
         let subscriptions = vec![
             cx.subscribe_in(
@@ -140,6 +155,9 @@ impl Shell {
 
         let mut this = Self {
             store,
+            account: None,
+            body_requests: None,
+            requested_bodies: HashSet::new(),
             layout,
             panes,
             folder,
@@ -175,7 +193,84 @@ impl Shell {
             }
             this.notice = Some(format!("Settings: {first}").into());
         }
+        if let Some(mut account) = account {
+            if let Some(events) = account.take_events() {
+                cx.spawn(async move |this, cx| {
+                    let mut events = events;
+                    while let Some(event) = events.recv().await {
+                        if this
+                            .update(cx, |this, cx| this.account_event(event, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            this.account = Some(account);
+        }
         this
+    }
+
+    /// What the sync worker told us: refresh the store, the list and the
+    /// reader, or say what needs attention.
+    fn account_event(&mut self, event: AccountEvent, cx: &mut Context<Self>) {
+        match event {
+            AccountEvent::Ready(requests) => {
+                self.body_requests = Some(requests);
+                // Let the open reader ask again now that the worker is here.
+                self.requested_bodies.clear();
+                cx.notify();
+            }
+            AccountEvent::Failed(message) => self.notify_user(message, cx),
+            AccountEvent::Sync(event) => match event {
+                mailsync::Event::Synced { .. } => {
+                    let Some(account) = &mut self.account else {
+                        return;
+                    };
+                    let store = Rc::make_mut(&mut self.store);
+                    match account.project(store) {
+                        Ok(()) => self.store_changed(),
+                        Err(error) => {
+                            self.notify_user(
+                                format!("the local mail could not be read: {error}"),
+                                cx,
+                            );
+                            return;
+                        }
+                    }
+                    cx.notify();
+                }
+                mailsync::Event::BodyArrived { cid } => {
+                    let Some(account) = &mut self.account else {
+                        return;
+                    };
+                    let changed = {
+                        let store = Rc::make_mut(&mut self.store);
+                        account.refresh_body(store, &cid)
+                    };
+                    if changed.is_empty() {
+                        return;
+                    }
+                    self.store_changed();
+                    let reading = self.reading();
+                    if reading.is_some_and(|id| changed.contains(&id)) {
+                        // The reader rebuilds from the body that just arrived.
+                        self.mail = None;
+                        if let Some(id) = reading {
+                            self.requested_bodies.remove(&id);
+                        }
+                    }
+                    cx.notify();
+                }
+                mailsync::Event::SignInNeeded => self.notify_user("Sign in again", cx),
+                mailsync::Event::Error(message) => self.notify_user(message, cx),
+                // Progress is only a count; the store's changes come with
+                // `BodyArrived`.
+                _ => {}
+            },
+        }
     }
 
     pub(crate) fn pane_focus(&self, pane: Pane) -> &FocusHandle {
@@ -196,6 +291,24 @@ impl Shell {
     /// The store changed under the list.
     pub(crate) fn store_changed(&mut self) {
         self.list_revision += 1;
+    }
+
+    /// Ask the sync worker for a comail message's body, once per open.
+    pub(crate) fn request_body(&mut self, id: MessageId) {
+        if !self.requested_bodies.insert(id) {
+            return;
+        }
+        let Some(cid) = self
+            .account
+            .as_ref()
+            .and_then(|account| account.body_cid(id))
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        if let Some(requests) = &self.body_requests {
+            requests.request(cid);
+        }
     }
 
     /// Width the panes can use: the window minus the client-side frame.

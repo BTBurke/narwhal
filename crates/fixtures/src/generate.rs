@@ -49,6 +49,48 @@ impl Default for GenerateOptions {
     }
 }
 
+/// An empty mailbox: the standard folders and the account's own contact, no
+/// messages. The account projection fills it from the local store, adopting
+/// the folders that have a role.
+pub fn empty() -> MailStore {
+    let me = ContactId(0);
+    let folders = [
+        ("Inbox", MailboxRole::Inbox),
+        ("Drafts", MailboxRole::Drafts),
+        ("Sent", MailboxRole::Sent),
+        ("Archive", MailboxRole::Archive),
+        ("Spam", MailboxRole::Spam),
+        ("Trash", MailboxRole::Trash),
+    ];
+    let mailboxes = folders
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, role))| Mailbox {
+            id: MailboxId(i as u32),
+            parent: None,
+            name: name.to_owned(),
+            role: Some(role),
+            total: 0,
+            unread: 0,
+        })
+        .collect();
+    let contact = Contact {
+        id: me,
+        name: "You".to_owned(),
+        email: "me@example.invalid".to_owned(),
+        kind: ContactKind::Me,
+        atproto: None,
+    };
+    MailStore::new(
+        Timestamp::now(),
+        me,
+        mailboxes,
+        vec![contact],
+        Vec::new(),
+        Vec::new(),
+    )
+}
+
 /// Generates a mailbox. The same options always give an equal store.
 pub fn generate(options: &GenerateOptions) -> MailStore {
     let mut g = Generator::new(options);

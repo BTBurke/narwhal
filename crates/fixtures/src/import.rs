@@ -46,50 +46,133 @@ impl MailStore {
         folder: &str,
         messages: Vec<ImportedMessage>,
     ) -> MailboxId {
-        let mailbox = MailboxId(self.mailboxes.len() as u32);
+        let mailbox = self.add_mailbox(parent, folder, None);
+        for message in messages {
+            self.insert_message(mailbox, message);
+        }
+        mailbox
+    }
+
+    /// Add an empty folder under `parent` (or at the top), with an optional
+    /// special role. Used by the account projection, which keeps one folder's
+    /// id across re-projections.
+    pub fn add_mailbox(
+        &mut self,
+        parent: Option<MailboxId>,
+        name: &str,
+        role: Option<MailboxRole>,
+    ) -> MailboxId {
+        let id = MailboxId(self.mailboxes.len() as u32);
         self.mailboxes.push(Mailbox {
-            id: mailbox,
+            id,
             parent,
-            name: folder.to_owned(),
-            role: None,
+            name: name.to_owned(),
+            role,
             total: 0,
             unread: 0,
         });
         self.by_mailbox.push(Vec::new());
-        for m in messages {
-            let from = self.contact_for(&m.from, ContactKind::Automated);
-            let to =
-                m.to.iter()
-                    .map(|addr| self.contact_for(addr, ContactKind::Person))
-                    .collect();
-            let id = MessageId(self.messages.len() as u32);
-            let thread = ThreadId(self.threads.len() as u32);
-            self.threads.push(Thread {
-                id: thread,
-                subject: m.subject.clone(),
-                messages: vec![id],
-            });
-            self.messages.push(Message {
-                id,
-                thread,
-                mailbox,
-                from,
-                to,
-                cc: Vec::new(),
-                subject: m.subject,
-                snippet: m.snippet,
-                received_at: m.received_at,
-                flags: m.flags,
-                attachments: m.attachments,
-                category: Category::Newsletter,
-                format: BodyFormat::Rfc822,
-                in_reply_to: None,
-                body_seed: 0,
-            });
-            self.raw.insert(id, RawMessage(m.raw));
-            self.link(id);
+        id
+    }
+
+    /// Rename a folder, move it under another parent, or give it a role.
+    pub fn update_mailbox(
+        &mut self,
+        id: MailboxId,
+        parent: Option<MailboxId>,
+        name: &str,
+        role: Option<MailboxRole>,
+    ) {
+        let mailbox = &mut self.mailboxes[id.index()];
+        mailbox.parent = parent;
+        mailbox.name = name.to_owned();
+        mailbox.role = role;
+    }
+
+    /// Add one message to a folder, its own thread. Returns its id.
+    pub fn insert_message(&mut self, mailbox: MailboxId, message: ImportedMessage) -> MessageId {
+        let ImportedMessage {
+            from,
+            to,
+            subject,
+            snippet,
+            received_at,
+            attachments,
+            flags,
+            raw,
+        } = message;
+        let from = self.contact_for(&from, ContactKind::Automated);
+        let to = to
+            .iter()
+            .map(|addr| self.contact_for(addr, ContactKind::Person))
+            .collect();
+        let id = MessageId(self.messages.len() as u32);
+        let thread = ThreadId(self.threads.len() as u32);
+        self.threads.push(Thread {
+            id: thread,
+            subject: subject.clone(),
+            messages: vec![id],
+        });
+        self.messages.push(Message {
+            id,
+            thread,
+            mailbox,
+            from,
+            to,
+            cc: Vec::new(),
+            subject,
+            snippet,
+            received_at,
+            flags,
+            attachments,
+            category: Category::Newsletter,
+            format: BodyFormat::Rfc822,
+            in_reply_to: None,
+            body_seed: 0,
+        });
+        self.raw.insert(id, RawMessage(raw));
+        self.link(id);
+        id
+    }
+
+    /// Replace an existing message's contents in place, keeping its id. Its
+    /// thread, folder, flags, headers, body and contacts all follow the new
+    /// message. A destroyed message is brought back.
+    pub fn replace_message(&mut self, id: MessageId, mailbox: MailboxId, message: ImportedMessage) {
+        if self.exists(id) {
+            self.unlink(id);
         }
-        mailbox
+        let ImportedMessage {
+            from,
+            to,
+            subject,
+            snippet,
+            received_at,
+            attachments,
+            flags,
+            raw,
+        } = message;
+        let from = self.contact_for(&from, ContactKind::Automated);
+        let to = to
+            .iter()
+            .map(|addr| self.contact_for(addr, ContactKind::Person))
+            .collect();
+        let thread = self.messages[id.index()].thread;
+        self.threads[thread.index()].subject = subject.clone();
+        let message = &mut self.messages[id.index()];
+        message.mailbox = mailbox;
+        message.from = from;
+        message.to = to;
+        message.cc = Vec::new();
+        message.subject = subject;
+        message.snippet = snippet;
+        message.received_at = received_at;
+        message.flags = flags;
+        message.attachments = attachments;
+        message.format = BodyFormat::Rfc822;
+        message.in_reply_to = None;
+        self.raw.insert(id, RawMessage(raw));
+        self.link(id);
     }
 
     /// The original bytes of an imported message.

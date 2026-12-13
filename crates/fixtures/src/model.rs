@@ -336,7 +336,7 @@ impl MailStore {
     }
 
     /// Take `id` out of its folder's index and counts.
-    fn unlink(&mut self, id: MessageId) {
+    pub(crate) fn unlink(&mut self, id: MessageId) {
         let m = self.message(id);
         let (mailbox, seen, key) = (m.mailbox, m.flags.seen, self.order(id));
         let ids = &self.by_mailbox[mailbox.index()];
