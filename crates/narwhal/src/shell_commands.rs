@@ -36,6 +36,16 @@ pub enum Flow {
 
 pub(crate) type StepResult = Result<Flow, String>;
 
+/// A change to the selected messages.
+#[derive(Clone, Copy, Debug)]
+enum Edit {
+    Seen(bool),
+    Flagged(bool),
+    Move(MailboxId),
+    /// For good: a comail tombstone for an account's message.
+    Delete,
+}
+
 impl Shell {
     /// The [`Run`] action: from a key, or picked in the palette.
     pub(crate) fn run_action(&mut self, run: &Run, window: &mut Window, cx: &mut Context<Self>) {
@@ -122,23 +132,23 @@ impl Shell {
         }
         use Cmd::*;
         match step.cmd {
-            MarkRead => self.each_target(|s, id| s.set_seen(id, true)),
-            MarkUnread => self.each_target(|s, id| s.set_seen(id, false)),
+            MarkRead => self.edit_targets(Edit::Seen(true)),
+            MarkUnread => self.edit_targets(Edit::Seen(false)),
             ToggleRead => {
                 let unread = self
                     .targets()?
                     .iter()
                     .any(|&id| !self.store.message(id).flags.seen);
-                self.each_target(|s, id| s.set_seen(id, unread))
+                self.edit_targets(Edit::Seen(unread))
             }
-            Star => self.each_target(|s, id| s.set_flagged(id, true)),
-            Unstar => self.each_target(|s, id| s.set_flagged(id, false)),
+            Star => self.edit_targets(Edit::Flagged(true)),
+            Unstar => self.edit_targets(Edit::Flagged(false)),
             ToggleStar => {
                 let all = self
                     .targets()?
                     .iter()
                     .all(|&id| self.store.message(id).flags.flagged);
-                self.each_target(|s, id| s.set_flagged(id, !all))
+                self.edit_targets(Edit::Flagged(!all))
             }
             MoveToArchive => self.move_targets(self.role(MailboxRole::Archive)),
             MoveToInbox | NotSpam => self.move_targets(self.role(MailboxRole::Inbox)),
@@ -148,7 +158,7 @@ impl Shell {
                 let to = self.find_folder_arg(arg.unwrap_or_default())?;
                 self.move_targets(to)
             }
-            PermanentDelete => self.each_target(|s, id| s.destroy(id)),
+            PermanentDelete => self.edit_targets(Edit::Delete),
 
             NextMessage => self.step_cursor(1, ClickKind::Replace),
             PreviousMessage => self.step_cursor(-1, ClickKind::Replace),
@@ -328,27 +338,85 @@ impl Shell {
         Ok(ids)
     }
 
-    /// Apply `f` to every selected message that still exists.
-    fn each_target(
-        &mut self,
-        f: impl Fn(&mut fixtures::MailStore, MessageId) -> bool,
-    ) -> StepResult {
+    /// Apply `edit` to every selected message that still exists. A comail
+    /// account's messages are changed through its store: the change is queued
+    /// there, the view is re-read from it (confirmed state with pending
+    /// changes on top), and the worker pushes it. Other mail (synthetic,
+    /// `.eml`) is changed in memory.
+    fn edit_targets(&mut self, edit: Edit) -> StepResult {
         let ids = self.targets()?;
-        let store = Rc::make_mut(&mut self.store);
-        let mut changed = false;
-        for id in ids {
-            if store.exists(id) {
-                changed |= f(store, id);
+        let (remote, local): (Vec<MessageId>, Vec<MessageId>) = ids
+            .into_iter()
+            .filter(|&id| self.store.exists(id))
+            .partition(|&id| self.account.as_ref().is_some_and(|a| a.owns(id)));
+
+        if !local.is_empty() {
+            let store = Rc::make_mut(&mut self.store);
+            let mut changed = false;
+            for id in local {
+                changed |= match edit {
+                    Edit::Seen(seen) => store.set_seen(id, seen),
+                    Edit::Flagged(flagged) => store.set_flagged(id, flagged),
+                    Edit::Move(to) => store.move_to(id, to),
+                    Edit::Delete => store.destroy(id),
+                };
+            }
+            if changed {
+                self.store_changed();
             }
         }
-        if changed {
-            self.store_changed();
+
+        if remote.is_empty() {
+            return Ok(Flow::Continue);
         }
-        Ok(Flow::Continue)
+        let change = match edit {
+            Edit::Seen(seen) => comail::intent::Change::keyword("$seen", seen),
+            Edit::Flagged(flagged) => comail::intent::Change::keyword("$flagged", flagged),
+            Edit::Move(to) => {
+                let folder = self
+                    .account
+                    .as_ref()
+                    .and_then(|account| account.folder_id(to))
+                    .ok_or("that folder isn't in your comail mailbox")?;
+                comail::intent::Change::move_to(folder)
+            }
+            Edit::Delete => comail::intent::Change::delete(),
+        };
+        let mut queued = 0;
+        let mut failed = None;
+        for id in remote {
+            // Nothing to write when it's already so: every write is two
+            // permanent records.
+            let message = self.store.message(id);
+            let already = match edit {
+                Edit::Seen(seen) => message.flags.seen == seen,
+                Edit::Flagged(flagged) => message.flags.flagged == flagged,
+                Edit::Move(to) => message.mailbox == to,
+                Edit::Delete => false,
+            };
+            if already {
+                continue;
+            }
+            let account = self.account.as_mut().expect("partitioned by account");
+            match account.submit(id, &change) {
+                Ok(()) => queued += 1,
+                Err(reason) => failed = Some(reason),
+            }
+        }
+        if queued > 0 {
+            if let Some(account) = &self.account {
+                account.push();
+            }
+            self.reproject_now();
+        }
+        match failed {
+            Some(reason) => Err(reason),
+            None => Ok(Flow::Continue),
+        }
     }
 
     fn move_targets(&mut self, to: MailboxId) -> StepResult {
-        self.each_target(|s, id| s.move_to(id, to))
+        self.edit_targets(Edit::Move(to))
     }
 
     /// A folder by path (`Projects/Atmosphere`) or by a name only one folder

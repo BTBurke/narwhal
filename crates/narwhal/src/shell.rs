@@ -229,35 +229,59 @@ impl Shell {
         self.account = Some(account);
     }
 
+    /// Show what the account's store holds now: confirmed state with the
+    /// pending changes on top.
+    pub(crate) fn reproject(&mut self, cx: &mut Context<Self>) {
+        let Some(account) = &mut self.account else {
+            return;
+        };
+        let store = Rc::make_mut(&mut self.store);
+        if let Err(error) = account.project(store) {
+            self.notify_user(format!("the local mail could not be read: {error}"), cx);
+            return;
+        }
+        self.store_changed();
+        cx.notify();
+    }
+
+    /// [`Shell::reproject`] where there is no `cx` (a command step); the
+    /// command's own `cx.notify()` repaints.
+    pub(crate) fn reproject_now(&mut self) {
+        let Some(account) = &mut self.account else {
+            return;
+        };
+        let store = Rc::make_mut(&mut self.store);
+        match account.project(store) {
+            Ok(()) => self.store_changed(),
+            Err(error) => eprintln!("comail: the local mail could not be read: {error}"),
+        }
+    }
+
     /// What the sync worker told us: refresh the store, the list and the
     /// reader, or say what needs attention.
     fn account_event(&mut self, event: AccountEvent, cx: &mut Context<Self>) {
         match event {
-            AccountEvent::Ready(requests) => {
+            AccountEvent::Ready(requests, changes) => {
                 self.body_requests = Some(requests);
+                if let Some(account) = &mut self.account {
+                    account.set_changes(changes);
+                    // Anything queued before the worker opened.
+                    account.push();
+                }
                 // Let the open reader ask again now that the worker is here.
                 self.requested_bodies.clear();
                 cx.notify();
             }
             AccountEvent::Failed(message) => self.notify_user(message, cx),
             AccountEvent::Sync(event) => match event {
-                mailsync::Event::Synced { .. } => {
-                    let Some(account) = &mut self.account else {
-                        return;
-                    };
-                    let store = Rc::make_mut(&mut self.store);
-                    match account.project(store) {
-                        Ok(()) => self.store_changed(),
-                        Err(error) => {
-                            self.notify_user(
-                                format!("the local mail could not be read: {error}"),
-                                cx,
-                            );
-                            return;
-                        }
-                    }
-                    cx.notify();
+                mailsync::Event::WriteRejected { reason, .. } => {
+                    self.notify_user(format!("A change was undone: {reason}"), cx);
+                    self.reproject(cx);
                 }
+                mailsync::Event::Synced { .. }
+                | mailsync::Event::Changed
+                | mailsync::Event::WriteConfirmed { .. }
+                | mailsync::Event::WriteCorrected { .. } => self.reproject(cx),
                 mailsync::Event::BodyArrived { cid } => {
                     let Some(account) = &mut self.account else {
                         return;

@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use fixtures::MailStore;
 use mailcache::Cache;
-use mailsync::{BodyRequests, Event as SyncEvent};
+use mailsync::{BodyRequests, Changes, Event as SyncEvent};
 use signin::{FileStorage, KeyringStorage, SignIn, SignedIn, Storage};
 use tokio::sync::{mpsc, oneshot};
 
@@ -30,8 +30,9 @@ const DEFAULT_ACCOUNT: &str = "default";
 /// What the worker thread tells the app.
 #[non_exhaustive]
 pub enum AccountEvent {
-    /// The worker is open and will fetch a requested body.
-    Ready(BodyRequests),
+    /// The worker is open: it fetches a requested body, and pushes queued
+    /// changes when poked.
+    Ready(BodyRequests, Changes),
     /// One event from the sync worker.
     Sync(SyncEvent),
     /// The worker could not start. A short, safe reason.
@@ -249,6 +250,7 @@ impl Account {
             cache,
             projection,
             events: Some(receiver),
+            changes: None,
             stop,
             thread,
         }
@@ -260,6 +262,8 @@ pub struct Session {
     cache: Cache,
     projection: Projection,
     events: Option<mpsc::UnboundedReceiver<AccountEvent>>,
+    /// Wakes the worker to push queued changes, once it is open.
+    changes: Option<Changes>,
     /// Dropping it stops the worker.
     stop: oneshot::Sender<()>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -279,6 +283,49 @@ impl Session {
     /// The body CID of a projected message.
     pub fn body_cid(&self, id: fixtures::MessageId) -> Option<&str> {
         self.projection.body_cid(id)
+    }
+
+    /// Whether `id` is one of this account's messages.
+    pub fn owns(&self, id: fixtures::MessageId) -> bool {
+        self.projection.logical_id(id).is_some()
+    }
+
+    /// The comail folder behind a projected folder.
+    pub fn folder_id(&self, id: fixtures::MailboxId) -> Option<&str> {
+        self.projection.folder_id(id)
+    }
+
+    /// Queue a change to one message in the local store. The store's view
+    /// shows it at once (confirmed state with pending changes on top); the
+    /// worker pushes it and confirms it through `listRepoOps`
+    /// (`docs/local-store.md`, "Writing"). Call [`Session::push`] after a
+    /// batch of these.
+    pub fn submit(
+        &mut self,
+        id: fixtures::MessageId,
+        change: &comail::intent::Change,
+    ) -> Result<(), String> {
+        let logical_id = self
+            .projection
+            .logical_id(id)
+            .ok_or("that message isn't in this account")?
+            .to_owned();
+        self.cache
+            .submit(&logical_id, change)
+            .map(|_operation_id| ())
+            .map_err(|error| format!("the change could not be queued: {error}"))
+    }
+
+    /// Wake the worker to push what is queued. Before it is open, it pushes
+    /// after its first sync anyway.
+    pub fn push(&self) {
+        if let Some(changes) = &self.changes {
+            changes.poke();
+        }
+    }
+
+    pub(crate) fn set_changes(&mut self, changes: Changes) {
+        self.changes = Some(changes);
     }
 
     pub fn take_events(&mut self) -> Option<mpsc::UnboundedReceiver<AccountEvent>> {
@@ -323,7 +370,10 @@ async fn worker(
             return;
         }
     };
-    let _ = events.send(AccountEvent::Ready(worker.body_requests()));
+    let _ = events.send(AccountEvent::Ready(
+        worker.body_requests(),
+        worker.changes(),
+    ));
     let notices = match sign_in.notices() {
         Ok(notices) => notices,
         Err(error) => {
