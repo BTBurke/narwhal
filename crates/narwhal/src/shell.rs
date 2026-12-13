@@ -62,6 +62,8 @@ pub struct Shell {
     pub(crate) body_requests: Option<mailsync::BodyRequests>,
     /// Messages whose body the reader has already asked for.
     pub(crate) requested_bodies: HashSet<MessageId>,
+    /// The viewport size the layout last drew at, to log when it changes.
+    laid_out_at: Option<Size<Pixels>>,
     pub(crate) layout: LayoutState,
     panes: Entity<ResizableState>,
     pub(crate) folder: Option<MailboxId>,
@@ -148,6 +150,21 @@ impl Shell {
                 );
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
+                let bounds = window.bounds();
+                let viewport = window.viewport_size();
+                debug!(
+                    state = match window.window_bounds() {
+                        WindowBounds::Windowed(_) => "windowed",
+                        WindowBounds::Maximized(_) => "maximized",
+                        WindowBounds::Fullscreen(_) => "fullscreen",
+                    },
+                    width = f32::from(bounds.size.width),
+                    height = f32::from(bounds.size.height),
+                    viewport_width = f32::from(viewport.width),
+                    viewport_height = f32::from(viewport.height),
+                    scale = window.scale_factor(),
+                    "window bounds changed"
+                );
                 this.layout.set_window_bounds(window.window_bounds());
                 this.schedule_save(cx);
             }),
@@ -180,6 +197,7 @@ impl Shell {
             sign_in_attempt: 0,
             body_requests: None,
             requested_bodies: HashSet::new(),
+            laid_out_at: None,
             layout,
             panes,
             folder,
@@ -833,6 +851,18 @@ impl Focusable for Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        if self.laid_out_at != Some(viewport) {
+            self.laid_out_at = Some(viewport);
+            debug!(
+                viewport_width = f32::from(viewport.width),
+                viewport_height = f32::from(viewport.height),
+                pane_width = Self::pane_width(window),
+                narrow = self.is_narrow(window),
+                sidebar_docked = self.sidebar_docked(window),
+                "layout at a new size"
+            );
+        }
         // Leaving narrow mode puts the sidebar back in the split.
         if self.sidebar_overlay && !self.is_narrow(window) {
             self.sidebar_overlay = false;

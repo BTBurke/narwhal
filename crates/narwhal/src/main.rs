@@ -146,9 +146,26 @@ fn main() {
             })
             .detach();
 
-            let window_bounds = layout.window_bounds().unwrap_or_else(|| {
+            let restored = layout.window_bounds();
+            let window_bounds = restored.unwrap_or_else(|| {
                 WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(800.)), cx))
             });
+            let (state, rect) = match window_bounds {
+                WindowBounds::Windowed(rect) => ("windowed", rect),
+                WindowBounds::Maximized(rect) => ("maximized", rect),
+                WindowBounds::Fullscreen(rect) => ("fullscreen", rect),
+            };
+            tracing::info!(
+                source = if restored.is_some() {
+                    "saved"
+                } else {
+                    "default"
+                },
+                state,
+                width = f32::from(rect.size.width),
+                height = f32::from(rect.size.height),
+                "opening the window"
+            );
             let options = WindowOptions {
                 window_bounds: Some(window_bounds),
                 window_min_size: Some(size(px(640.), px(420.))),
