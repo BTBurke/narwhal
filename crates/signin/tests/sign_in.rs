@@ -412,3 +412,43 @@ fn with_state(url: &str, state: &str) -> String {
     }
     url.to_string()
 }
+
+#[tokio::test]
+async fn a_handle_that_cant_be_resolved_ends_the_sign_in_at_once() {
+    with_timeout(async {
+        let harness = start().await;
+        let storage = Arc::new(MemoryStorage::new());
+        // Long enough that only the server's redirect can end it in time.
+        let client = Arc::new(
+            SignIn::new(&harness.issuer, storage.clone())
+                .unwrap()
+                .with_callback_timeout(Duration::from_secs(300)),
+        );
+        let (sender, mut browser) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn({
+            let client = client.clone();
+            async move {
+                client
+                    // RFC 6761: `.invalid` never resolves.
+                    .sign_in(ACCOUNT, "mistyped.invalid", move |authorize| {
+                        sender.send(authorize.clone()).map_err(|_| Error::Browser)
+                    })
+                    .await
+            }
+        });
+        let authorize: Authorize = browser.recv().await.expect("the client opened a URL");
+
+        // The browser: the server can't start the PDS sign-in and sends it
+        // back to the app's loopback with the reason.
+        let page = follow(&authorize.url).await;
+        assert_eq!(page.status(), 400);
+
+        let error = task.await.unwrap().unwrap_err();
+        match &error {
+            Error::Refused(reason) => assert!(reason.contains("mistyped.invalid"), "{reason}"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(storage.load(ACCOUNT).unwrap().is_none());
+    })
+    .await;
+}

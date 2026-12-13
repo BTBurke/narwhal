@@ -412,6 +412,65 @@ async fn authorize_needs_a_live_request_with_a_handle() {
     assert!(no_hint.body.as_str().unwrap().contains("login_hint"));
 }
 
+#[tokio::test]
+async fn a_handle_that_cant_be_resolved_goes_back_to_the_app() {
+    let state = state();
+    let key = generate_key(KeyType::P256Private).unwrap();
+    let (_, challenge) = pkce();
+    let reply = post(
+        &state,
+        "/oauth/par",
+        Some(&key),
+        form(&[
+            ("client_id", "atmosphere-mail-desktop"),
+            ("response_type", "code"),
+            ("redirect_uri", REDIRECT),
+            ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"),
+            ("state", "app-state"),
+            // RFC 6761: `.invalid` never resolves.
+            ("login_hint", "mistyped.invalid"),
+        ]),
+    )
+    .await;
+    let uri = reply.body["request_uri"].as_str().unwrap();
+    let request = Request::get(format!(
+        "/oauth/authorize?{}",
+        form(&[
+            ("client_id", "atmosphere-mail-desktop"),
+            ("request_uri", uri)
+        ])
+    ))
+    .body(Body::empty())
+    .unwrap();
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        router(state.clone()).oneshot(request),
+    )
+    .await
+    .expect("authorize answers")
+    .unwrap();
+
+    // Not an error page the app never sees: a redirect to its loopback.
+    assert!(response.status().is_redirection(), "{}", response.status());
+    let location = response.headers()["location"].to_str().unwrap();
+    let url = url::Url::parse(location).unwrap();
+    assert_eq!(
+        format!(
+            "{}://{}{}",
+            url.scheme(),
+            url.host_str().unwrap(),
+            url.path()
+        ),
+        "http://127.0.0.1/callback"
+    );
+    assert_eq!(url.port(), Some(53682));
+    let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(query["error"], "invalid_request");
+    assert_eq!(query["state"], "app-state");
+    assert!(query["error_description"].contains("mistyped.invalid"));
+}
+
 async fn delegation(state: &AppState, key: &KeyData, access: &str, space: &str) -> Reply {
     let path = "/xrpc/com.atproto.space.getDelegationToken";
     let request = Request::get(format!("{path}?{}", form(&[("space", space)])))

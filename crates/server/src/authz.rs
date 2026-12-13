@@ -141,6 +141,9 @@ pub struct TokenForm {
 pub struct PendingRequest {
     pub id: String,
     pub login_hint: Option<String>,
+    /// The app's loopback, checked at PAR: where a failure is reported.
+    pub redirect_uri: String,
+    pub state: Option<String>,
 }
 
 /// An authenticated app request.
@@ -338,12 +341,17 @@ impl Authz {
             .with_db(move |db| {
                 Ok(db
                     .query_row(
-                        "SELECT login_hint, expires_at FROM app_requests WHERE id = ?1",
+                        "SELECT login_hint, expires_at, redirect_uri, state
+                           FROM app_requests WHERE id = ?1",
                         [&id],
                         |r| {
                             Ok((
-                                id.clone(),
-                                r.get::<_, Option<String>>(0)?,
+                                PendingRequest {
+                                    id: id.clone(),
+                                    login_hint: r.get::<_, Option<String>>(0)?,
+                                    redirect_uri: r.get::<_, String>(2)?,
+                                    state: r.get::<_, Option<String>>(3)?,
+                                },
                                 r.get::<_, i64>(1)?,
                             ))
                         },
@@ -352,9 +360,7 @@ impl Authz {
             })
             .await?;
         match row {
-            Some((id, login_hint, expires)) if expires > now() => {
-                Ok(PendingRequest { id, login_hint })
-            }
+            Some((pending, expires)) if expires > now() => Ok(pending),
             _ => Err(OAuthError::new(
                 "invalid_request",
                 "unknown or expired request",

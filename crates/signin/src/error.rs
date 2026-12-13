@@ -36,8 +36,8 @@ pub enum Error {
     Timeout,
     /// The browser opener failed.
     Browser,
-    /// The user or the authorization server refused the sign-in, with this
-    /// error code.
+    /// The user or the authorization server refused the sign-in, with its
+    /// `error_description`, or its error code when there is none.
     Refused(String),
     /// A request to the server could not be made.
     Network(String),

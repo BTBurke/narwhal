@@ -30,7 +30,9 @@ Per account, two SQLite files:
 
 Both live in `<data dir>/narwhal/accounts/<did>/` (`dirs::data_dir()`: `~/.local/share` on Linux,
 `~/Library/Application Support` on macOS), created `0700`. Signing out deletes the account's
-directory.
+directory. Signing in as another account while one is signed in only switches which directory the
+app reads and writes: both stay on the device (say, a personal and a work account) until one is
+signed out. One account at a time for now; several signed in at once comes later.
 
 Why two files: bodies are most of the bytes and never change once written. Kept apart, the state
 file stays small and quick to back up, vacuum or rebuild, and a 15 MB newsletter doesn't go through

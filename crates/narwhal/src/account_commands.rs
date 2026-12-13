@@ -1,9 +1,13 @@
 //! "Sign in…" and "Sign out": the account's lifetime inside a running app.
 //!
 //! Signing in runs `signin`'s OAuth flow on a background thread; the
-//! authorization URL comes back here to open in the browser. On success the
-//! (empty) mailbox is replaced by the account's projection and its sync
-//! worker starts. Signing out stops the worker, forgets the stored sign-in
+//! authorization URL comes back here to open in the browser. "Sign in…"
+//! always starts from scratch: one still waiting for the browser is
+//! cancelled (nothing is stored before a sign-in completes). On success the
+//! mailbox becomes the account's projection and its sync worker starts; an
+//! active session is replaced, its worker stopped first. Its local store
+//! stays (stores are per DID): switching accounts only changes which store
+//! the app reads and writes. Only "Sign out" deletes one. Signing out stops the worker, forgets the stored sign-in
 //! and deletes the account's local store (`docs/local-store.md`).
 
 use std::rc::Rc;
@@ -21,28 +25,32 @@ impl Shell {
             .as_ref()
             .ok_or("signing in needs a sign-in server (MAIL_SERVER_URL)")?;
         if self.account_busy {
-            return Err("a sign-in or sign-out is already running".into());
-        }
-        if self.account.is_some() {
-            return Err("already signed in: sign out first".into());
+            return Err("the previous session is still stopping; try again in a moment".into());
         }
         let handle = handle.trim().trim_start_matches('@');
         if handle.is_empty() {
             return Err("type your handle, e.g. alice.example.com".into());
         }
 
+        // A sign-in still waiting for the browser (a mistyped handle, a
+        // closed tab) is cancelled: dropping its sender stops it.
         let (urls, mut url) = mpsc::unbounded_channel();
         let (done, result) = oneshot::channel();
-        config.sign_in(handle.to_owned(), urls, done);
-        self.account_busy = true;
+        let (cancel, cancelled) = oneshot::channel();
+        config.sign_in(handle.to_owned(), urls, done, cancelled);
+        self.sign_in_attempt += 1;
+        let attempt = self.sign_in_attempt;
+        self.sign_in_cancel = Some(cancel);
         self.notify_user(format!("Signing in as {handle}…"), cx);
 
         cx.spawn(async move |this, cx| {
             // The URL comes first, unless the sign-in fails before it.
             if let Some(url) = url.recv().await {
                 let opened = this.update(cx, |this, cx| {
-                    cx.open_url(&url);
-                    this.notify_user("Finish signing in in your browser", cx);
+                    if this.sign_in_attempt == attempt {
+                        cx.open_url(&url);
+                        this.notify_user("Finish signing in in your browser", cx);
+                    }
                 });
                 if opened.is_err() {
                     return;
@@ -51,14 +59,20 @@ impl Shell {
             let result = result
                 .await
                 .unwrap_or_else(|_| Err("the sign-in stopped".to_owned()));
-            this.update(cx, |this, cx| this.signed_in(result, cx)).ok();
+            this.update(cx, |this, cx| {
+                // A later "Sign in…" replaced this one.
+                if this.sign_in_attempt == attempt {
+                    this.signed_in(result, cx);
+                }
+            })
+            .ok();
         })
         .detach();
         Ok(Flow::Continue)
     }
 
     fn signed_in(&mut self, result: Result<signin::SignedIn, String>, cx: &mut Context<Self>) {
-        self.account_busy = false;
+        self.sign_in_cancel = None;
         let signed = match result {
             Ok(signed) => signed,
             Err(reason) => {
@@ -66,6 +80,40 @@ impl Shell {
                 return;
             }
         };
+        let Some(config) = &self.comail else {
+            return;
+        };
+        let Some(old) = self.account.take() else {
+            self.open_account(signed, cx);
+            return;
+        };
+        // Signed in again over an active session: the new one replaces it,
+        // once the old worker has stopped (they share the sign-in client).
+        let (done, stopped) = oneshot::channel();
+        config.replace(old, done);
+        self.account_busy = true;
+        self.body_requests = None;
+        self.requested_bodies.clear();
+        self.replace_store(fixtures::empty());
+        cx.spawn(async move |this, cx| {
+            let result = stopped
+                .await
+                .unwrap_or_else(|_| Err("the old session didn't stop".to_owned()));
+            this.update(cx, |this, cx| {
+                this.account_busy = false;
+                if let Err(reason) = result {
+                    this.notify_user(format!("Replacing the old session: {reason}"), cx);
+                }
+                this.open_account(signed, cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Show `signed`'s mailbox and start its worker.
+    fn open_account(&mut self, signed: signin::SignedIn, cx: &mut Context<Self>) {
         let Some(config) = &self.comail else {
             return;
         };
@@ -92,7 +140,13 @@ impl Shell {
             .as_ref()
             .ok_or("there is no sign-in server (MAIL_SERVER_URL)")?;
         if self.account_busy {
-            return Err("a sign-in or sign-out is already running".into());
+            return Err("a sign-out is already running".into());
+        }
+        if self.account.is_none() && self.sign_in_cancel.take().is_some() {
+            // Not signed in yet: "Sign out" cancels the sign-in instead.
+            self.sign_in_attempt += 1;
+            self.notify_user("Sign-in cancelled", cx);
+            return Ok(Flow::Continue);
         }
         let session = self.account.take().ok_or("not signed in")?;
         let (done, result) = oneshot::channel();

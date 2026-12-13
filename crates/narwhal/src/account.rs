@@ -105,12 +105,14 @@ impl Config {
 
     /// Sign `handle` in on a background thread. The authorization URL arrives
     /// on `urls` (the app opens it in the browser); the result is sent on
-    /// `done`, as a short safe reason on failure.
+    /// `done`, as a short safe reason on failure. Dropping the sender of
+    /// `cancelled` stops it (its loopback listener closes).
     pub fn sign_in(
         &self,
         handle: String,
         urls: mpsc::UnboundedSender<String>,
         done: oneshot::Sender<Result<SignedIn, String>>,
+        cancelled: oneshot::Receiver<()>,
     ) {
         let sign_in = Arc::clone(&self.sign_in);
         let spawned = std::thread::Builder::new()
@@ -120,12 +122,19 @@ impl Config {
                     .enable_all()
                     .build()
                 {
-                    Ok(runtime) => runtime
-                        .block_on(sign_in.sign_in(DEFAULT_ACCOUNT, &handle, move |authorize| {
-                            let _ = urls.send(authorize.url.clone());
-                            Ok(())
-                        }))
-                        .map_err(|error| error.to_string()),
+                    Ok(runtime) => runtime.block_on(async move {
+                        let signing_in =
+                            sign_in.sign_in(DEFAULT_ACCOUNT, &handle, move |authorize| {
+                                let _ = urls.send(authorize.url.clone());
+                                Ok(())
+                            });
+                        // The sender is dropped (or sent) when the app starts
+                        // another sign-in: stop waiting for the browser.
+                        tokio::select! {
+                            result = signing_in => result.map_err(|error| error.to_string()),
+                            _ = cancelled => Err("cancelled".to_owned()),
+                        }
+                    }),
                     Err(_) => Err("the sign-in could not start".to_owned()),
                 };
                 let _ = done.send(result);
@@ -152,6 +161,26 @@ impl Config {
     /// delete the account's local store (`docs/local-store.md`). The slow
     /// part runs on a background thread; `done` gets the outcome.
     pub fn sign_out(&self, session: Session, done: oneshot::Sender<Result<(), String>>) {
+        self.retire(session, true, true, done);
+    }
+
+    /// A new sign-in replaces `session`: stop its worker. Its local store
+    /// stays: stores are per DID, so switching between two accounts (say
+    /// personal and work) keeps both on the device and only changes which
+    /// one the app reads and writes. Only "Sign out" deletes a store. The
+    /// stored sign-in is the new one's: keep it. `done` is sent once the old
+    /// worker has stopped, so the new one never syncs alongside it.
+    pub fn replace(&self, session: Session, done: oneshot::Sender<Result<(), String>>) {
+        self.retire(session, false, false, done);
+    }
+
+    fn retire(
+        &self,
+        session: Session,
+        forget_sign_in: bool,
+        delete_store: bool,
+        done: oneshot::Sender<Result<(), String>>,
+    ) {
         let sign_in = Arc::clone(&self.sign_in);
         let Session {
             cache,
@@ -169,14 +198,19 @@ impl Config {
                 if let Some(thread) = thread {
                     let _ = thread.join();
                 }
-                let result = sign_in
-                    .sign_out(DEFAULT_ACCOUNT)
-                    .map_err(|error| format!("could not forget the sign-in: {error}"))
-                    .and_then(|()| match std::fs::remove_dir_all(&dir) {
+                let mut result = Ok(());
+                if forget_sign_in {
+                    result = sign_in
+                        .sign_out(DEFAULT_ACCOUNT)
+                        .map_err(|error| format!("could not forget the sign-in: {error}"));
+                }
+                if delete_store && result.is_ok() {
+                    result = match std::fs::remove_dir_all(&dir) {
                         Ok(()) => Ok(()),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
                         Err(error) => Err(format!("could not delete the local mail: {error}")),
-                    });
+                    };
+                }
                 let _ = done.send(result);
             });
         if spawned.is_err() {

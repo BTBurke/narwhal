@@ -50,8 +50,12 @@ pub struct Shell {
     pub(crate) comail: Option<Config>,
     /// The signed-in account, when there is one.
     pub(crate) account: Option<Session>,
-    /// A sign-in or sign-out is running.
+    /// A sign-out is running.
     pub(crate) account_busy: bool,
+    /// Dropping it cancels the running sign-in.
+    pub(crate) sign_in_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Counts sign-ins, so a cancelled one's late result is ignored.
+    pub(crate) sign_in_attempt: u64,
     /// The worker's body queue, once it is open.
     pub(crate) body_requests: Option<mailsync::BodyRequests>,
     /// Messages whose body the reader has already asked for.
@@ -163,6 +167,8 @@ impl Shell {
             comail,
             account: None,
             account_busy: false,
+            sign_in_cancel: None,
+            sign_in_attempt: 0,
             body_requests: None,
             requested_bodies: HashSet::new(),
             layout,

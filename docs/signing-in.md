@@ -102,7 +102,9 @@ Built (issue 3, `crates/server/src/authz.rs`):
   `/oauth/token`, `/oauth/revoke`. Client id `atmosphere-mail-desktop`, the only one accepted; redirect
   must be `http://127.0.0.1:PORT/callback` or `http://[::1]:PORT/callback`.
 - The app must send the account's handle as `login_hint`: `/oauth/authorize` goes straight to that
-  PDS (no page of our own).
+  PDS (no page of our own). When that can't start (a mistyped handle that doesn't resolve, a PDS
+  that refuses the PAR), the browser goes back to the app's loopback with `error=invalid_request`,
+  an `error_description` and the app's `state` (RFC 6749 4.1.2.1), so the app stops waiting at once.
 - DPoP nonces are keyed hashes of the 5-minute window (current and previous accepted), sent on every
   response; proof `jti`s are remembered for their acceptance window.
 - Access tokens 15 minutes; refresh tokens rotate and lapse after 180 days unused. A rotated refresh

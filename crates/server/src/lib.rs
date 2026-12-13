@@ -277,27 +277,49 @@ async fn authorize(
         .pending(&query.client_id, &query.request_uri)
         .await
         .map_err(|e| Refused(StatusCode::BAD_REQUEST, e.description))?;
-    let Some(handle) = pending.login_hint else {
+    let Some(handle) = pending.login_hint.clone() else {
         return Err(Refused(
             StatusCode::BAD_REQUEST,
             "the app must send the account's handle as login_hint".into(),
         ));
     };
-    let begun = upstream(&state)?
-        .begin(&handle, Some(&pending.id))
-        .await
-        .map_err(|e| {
+    let begun = match upstream(&state)?.begin(&handle, Some(&pending.id)).await {
+        Ok(begun) => begun,
+        Err(e) => {
             tracing::warn!(error = %format!("{e:#}"), "sign-in not started");
-            Refused(
-                StatusCode::BAD_REQUEST,
-                format!("can't start the sign-in: {e:#}"),
-            )
-        })?;
+            // Tell the app at once (RFC 6749 4.1.2.1) instead of leaving it
+            // waiting on its loopback: a mistyped handle lands here.
+            return Ok(Redirect::to(&app_error(
+                &pending,
+                "invalid_request",
+                &format!("can't start the sign-in for {handle}: {e:#}"),
+            ))
+            .into_response());
+        }
+    };
     Ok((
         [(header::SET_COOKIE, binding_cookie(&begun.binding))],
         Redirect::to(&begun.authorization_url),
     )
         .into_response())
+}
+
+/// The app's loopback with an OAuth error, its `state` echoed.
+fn app_error(pending: &authz::PendingRequest, error: &str, description: &str) -> String {
+    let mut url = match url::Url::parse(&pending.redirect_uri) {
+        Ok(url) => url,
+        // Checked at PAR; unreachable in practice.
+        Err(_) => return pending.redirect_uri.clone(),
+    };
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("error", error);
+        query.append_pair("error_description", description);
+        if let Some(state) = &pending.state {
+            query.append_pair("state", state);
+        }
+    }
+    url.into()
 }
 
 async fn token(

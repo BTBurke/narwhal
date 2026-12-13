@@ -641,11 +641,13 @@ impl SignIn {
         let mut code = None;
         let mut state = None;
         let mut error = None;
+        let mut description = None;
         for (name, value) in url.query_pairs() {
             match name.as_ref() {
                 "code" => code = Some(value.into_owned()),
                 "state" => state = Some(value.into_owned()),
                 "error" => error = Some(value.into_owned()),
+                "error_description" => description = Some(value.into_owned()),
                 _ => {}
             }
         }
@@ -667,7 +669,11 @@ impl SignIn {
             return Err(Error::Callback("the callback was not on /callback"));
         }
         if let Some(error) = error {
-            return Err(Error::Refused(error));
+            // Only an error for this sign-in ends it.
+            if state.as_deref() != Some(expected_state) {
+                return Err(Error::StateMismatch);
+            }
+            return Err(Error::Refused(description.unwrap_or(error)));
         }
         if !state_ok {
             return Err(Error::StateMismatch);
