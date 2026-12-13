@@ -121,3 +121,26 @@ accerciser:
 [positional-arguments]
 eml *ARGS:
     {{in_shell}} cargo run -q -p mailbody --example dump -- "$@"
+
+# Runs on your machine, outside the dev shell: needs wl-paste (Wayland) or
+# xclip (X11), and fly. Extra args go to `fly sprites file push`. Prints the
+# path on the sprite, /home/sprite/screenshots/shot-<time>.png, to hand to an
+# agent there.
+# Push the clipboard's screenshot to the sprite and print its path there
+[positional-arguments]
+shot *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp=$(mktemp --suffix=.png)
+    trap 'rm -f "$tmp"' EXIT
+    if command -v wl-paste >/dev/null && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        wl-paste --type image/png > "$tmp" 2>/dev/null || { echo "shot: no PNG image on the clipboard" >&2; exit 1; }
+    elif command -v xclip >/dev/null && [ -n "${DISPLAY:-}" ]; then
+        xclip -selection clipboard -target image/png -out > "$tmp" 2>/dev/null || { echo "shot: no PNG image on the clipboard" >&2; exit 1; }
+    else
+        echo "shot: needs wl-paste (wl-clipboard) on Wayland or xclip on X11" >&2; exit 1
+    fi
+    [ -s "$tmp" ] || { echo "shot: the clipboard image is empty" >&2; exit 1; }
+    remote="/home/sprite/screenshots/shot-$(date +%Y%m%d-%H%M%S).png"
+    fly sprites file push "$@" -p "$tmp" "$remote"
+    echo "$remote"
