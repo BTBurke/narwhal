@@ -33,6 +33,7 @@ use crate::message_list::options::RowOptions;
 use crate::message_list::selection::{ClickKind, Selection};
 use crate::message_list::{Entry, ListKey};
 use crate::palette::PaletteMode;
+use crate::problems::Problems;
 use crate::theme::{ActiveTokens as _, AppearanceSetting, TextRole as _};
 
 /// The three panes, each with its own focus and key context.
@@ -90,6 +91,13 @@ pub struct Shell {
     /// A short message in the status bar (a failed command, a reload).
     pub(crate) notice: Option<SharedString>,
     pub(crate) notice_task: Option<Task<()>>,
+    /// The problem dialog: faults waiting to go in a report, and which kinds
+    /// it already showed this run.
+    pub(crate) problems: Problems,
+    /// The dialog holds focus while it is open.
+    pub(crate) problem_focus: FocusHandle,
+    /// A background send of the reports a failed send left on disk.
+    pub(crate) reports_flushing: bool,
     /// While a pipeline runs: the folder and position of the cursor when it
     /// started, so the next message can be selected after a move.
     pub(crate) settle_from: Option<(Option<MailboxId>, usize)>,
@@ -193,6 +201,9 @@ impl Shell {
             palette_return: None,
             notice: None,
             notice_task: None,
+            problems: Problems::new(),
+            problem_focus: cx.focus_handle(),
+            reports_flushing: false,
             settle_from: None,
             focus,
             folders_focus: cx.focus_handle(),
@@ -285,11 +296,17 @@ impl Shell {
                 // Only a lapsed session needs the user; everything else is
                 // retried by the worker or settled by sync, and is in the log.
                 // A dropped change just shows the confirmed state again.
-                mailsync::Event::Synced { .. }
-                | mailsync::Event::WriteRejected { .. }
+                mailsync::Event::Synced { .. } => {
+                    self.reproject(cx);
+                    self.flush_reports(cx);
+                }
+                mailsync::Event::WriteRejected { .. }
                 | mailsync::Event::Changed
                 | mailsync::Event::WriteConfirmed { .. }
                 | mailsync::Event::WriteCorrected { .. } => self.reproject(cx),
+                // A bug: the view has already reverted if it was a write, and
+                // the dialog asks for a report.
+                mailsync::Event::Fault(fault) => self.fault(fault, cx),
                 mailsync::Event::BodyArrived { cid } => {
                     let Some(account) = &mut self.account else {
                         return;
@@ -820,6 +837,10 @@ impl Render for Shell {
         if self.sidebar_overlay && !self.is_narrow(window) {
             self.sidebar_overlay = false;
         }
+        // The problem dialog holds the keys while it is open.
+        if self.problems.is_open() && !self.problem_focus.contains_focused(window, cx) {
+            self.problem_focus.focus(window, cx);
+        }
         let overlay = self.sidebar_overlay;
         let t = cx.tokens();
         let (bg, fg) = (t.colors.surface.app, t.colors.text.primary);
@@ -853,6 +874,7 @@ impl Render for Shell {
             .child(self.render_status_bar(cx))
             .children(self.render_settings_menu(window, cx))
             .children(self.render_palette(cx))
+            .children(self.render_problem_dialog(cx))
     }
 }
 

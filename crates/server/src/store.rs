@@ -93,6 +93,16 @@ const MIGRATIONS: &[&str] = &[
          created_at INTEGER NOT NULL
      ) STRICT;
      CREATE INDEX space_notify_did ON space_notify (did);",
+    // 5: bug reports (`POST /reports`). The file holds the report; this row
+    // makes a resend idempotent and counts a grant's day.
+    "CREATE TABLE reports (
+         report_id TEXT PRIMARY KEY,
+         did TEXT NOT NULL,
+         day TEXT NOT NULL,
+         received_at INTEGER NOT NULL,
+         bytes INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX reports_did_day ON reports (did, day);",
 ];
 
 #[derive(Clone)]
@@ -217,6 +227,69 @@ impl Store {
         })
         .await
     }
+
+    /// Where a report leaves off: already stored (a resend), over the grant's
+    /// day, or new. Read before the file is written; [`Store::add_report`]
+    /// records the row.
+    pub async fn report_status(
+        &self,
+        report_id: String,
+        did: String,
+        day: String,
+        limit: i64,
+    ) -> anyhow::Result<ReportStatus> {
+        self.with_db(move |db| {
+            let seen: Option<i64> = db
+                .query_row(
+                    "SELECT 1 FROM reports WHERE report_id = ?1",
+                    [&report_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if seen.is_some() {
+                return Ok(ReportStatus::Duplicate);
+            }
+            let count: i64 = db.query_row(
+                "SELECT COUNT(*) FROM reports WHERE did = ?1 AND day = ?2",
+                rusqlite::params![did, day],
+                |row| row.get(0),
+            )?;
+            Ok(if count >= limit {
+                ReportStatus::Limit
+            } else {
+                ReportStatus::New
+            })
+        })
+        .await
+    }
+
+    /// Record a stored report, so a resend answers the same and the grant's
+    /// day counts it.
+    pub async fn add_report(
+        &self,
+        report_id: String,
+        did: String,
+        day: String,
+        bytes: usize,
+    ) -> anyhow::Result<()> {
+        self.with_db(move |db| {
+            db.execute(
+                "INSERT OR IGNORE INTO reports (report_id, did, day, received_at, bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![report_id, did, day, now(), bytes as i64],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+/// What a report's arrival is: new, already stored, or over the day's limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportStatus {
+    New,
+    Duplicate,
+    Limit,
 }
 
 fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionInfo> {

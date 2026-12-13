@@ -1,10 +1,11 @@
 # Mail on the device
 
 Status: built, 2026-12-13: `crates/mailcache` (the store, pending writes), `crates/mailsync` (the
-sync worker, pushing writes), and the app's projection of the store
+sync worker, pushing writes, and the error bins), and the app's projection of the store
 (`crates/narwhal/src/projection.rs`, `account.rs`). The app shows comail mail when `MAIL_SERVER_URL`
 names the sign-in server; "Sign in…" and "Sign out" are palette commands, and signing out deletes
-the account's directory.
+the account's directory. A bug that will not fix itself asks the user to send a report
+(`docs/reports.md`).
 
 The goal: the app opens instantly with the mail it had, catches up in the background, and a fresh
 device shows its Inbox before it has downloaded everything else. Mail lives only on the device
@@ -289,19 +290,63 @@ A transport failure, a 5xx, a 408 or a 429 keeps the intent (its `last_error` sa
 attempt starts again at step 1, so a write whose response was lost is found by its claim and not
 written twice, for as long as it takes (backoff 5 s doubling to 5 min). A 4xx without an XRPC error
 body is treated the same way: it comes from a proxy in front of the PDS (pds.rip's Caddy answers an
-empty 400 now and then), so the PDS never decided. A 4xx with an XRPC error is retried too, and on
-the third such refusal the intent is dropped; so is one whose batch `comail` refuses to build or
-whose message is gone. A dropped intent reverts the view to confirmed state and sends
-`WriteRejected` with a short safe reason, logged at error level.
+empty 400 now and then), so the PDS never decided. A 4xx with an XRPC error is a refusal the PDS
+decided: it is a bug, so the intent is dropped at once (one attempt, no retry), the view reverts to
+confirmed state, and the app offers to send a report (see "Errors" below). A dropped intent reverts
+the view to confirmed state and sends `WriteRejected` with a short safe reason; a bug also sends
+`Fault`.
 
-The app shows the user none of this: only a lapsed session (`SignInNeeded`) needs them. Transient
-failures are retried, conflicts with newer writes are settled by the correction above, and
-everything is in the log (see "Logs" below). `SignInAgain` stops the
-worker.
+## Errors
+
+Every error the worker meets is put in one of four bins, decided in one place
+(`crates/mailsync/src/fault.rs`) and documented here:
+
+| Bin | Meaning | What happens |
+|---|---|---|
+| **Retryable** | the trouble clears itself | retried quietly with the worker's backoff (5 s doubling to 5 min); no UI |
+| **Needs the user** | the session lapsed (`SignInAgain`) | the app's "sign in again" notice; nothing else asks the user to act |
+| **Conflict** | a newer write, or a change that is moot or already satisfied | settled by the write path's correction/moot logic, silently |
+| **Not retryable** | a bug (ours, the PDS's or another client's) that will never fix itself | a write is dropped at once; the app shows a dialog asking the user to send a report |
+
+The table:
+
+| Error | Bin |
+|---|---|
+| transport (connect, timeout, request, body), 5xx, 408, 429 | retryable |
+| 4xx with no XRPC error in the body (a proxy answered; pds.rip's Caddy sends empty 400s) | retryable |
+| space credential refused (401/403): renew once, as before; still refused | retryable |
+| DPoP nonce challenges | handled inside signin, as before |
+| our server says sign in again (`SignInAgain`) | needs the user |
+| applyWrites 4xx with an XRPC error (`InvalidRequest`, …) | bug: drop the intent at once, `write-refused` |
+| a batch `comail` refuses to build | bug: drop, `write-unbuildable` |
+| the message is gone / the change is moot or satisfied | conflict: silent, as before |
+| repo snapshot doesn't verify (MAC/LtHash) after a full recovery | bug, `snapshot-unverified` |
+| delegation token: 4xx with an error, answer not JSON, no token | bug, `delegation-refused` |
+| authorizeSpaceSync 4xx with an XRPC error other than auth | bug, `authorize-refused` |
+| SignInError::WrongServer / Config | bug, `config` |
+| store errors (except SQLite busy/locked) | bug, `store` |
+| reducer refuses records (the `problems` count grows) | bug, `records-refused` (once per new problem) |
+| a downloaded body fails validation | bug, `body-refused` (the body stays queued with its backoff) |
+
+A fault is `Fault { kind, detail, op }` (`crates/mailsync/src/fault.rs`): `kind` is the stable
+fingerprint in the table, `detail` is short and safe (a status, an XRPC error name and message, or
+our error chain; never a token, key, record value, subject, address or body), and `op` is the write's
+operation id when a write's fault it is. Every fault is logged at `error` with its kind, detail and
+op.
+
+A sync-level bug (snapshot, delegation, authorize, config, store) can't make progress: it is
+reported once and the worker keeps retrying at the maximum backoff (5 min) in case a server fix
+makes it work, without reporting the same kind again in this run. A write-level bug drops that
+intent and moves on to the next one. The app shows each fault kind once per run and joins faults
+that arrive while the dialog is open into the same report.
+
+The app shows the user none of the bins above except the lapsed session and the bug dialog.
+Transient failures are retried, conflicts with newer writes are settled by the correction, and
+everything is in the log (see "Logs"). `SignInAgain` stops the worker.
 
 The worker reports `Changed` when the view changed, `WriteConfirmed { operation_id }`,
-`WriteRejected { operation_id, reason }` and `WriteCorrected { operation_id }`. Reasons are statuses
-and short messages; never a record value.
+`WriteRejected { operation_id, reason }`, `WriteCorrected { operation_id }`, and `Fault` for a bug.
+Reasons are statuses and short messages; never a record value.
 
 ## Privacy
 
@@ -332,6 +377,8 @@ so the app's lines line up with the server's by time.
 - Failures log the whole cause chain (`error=`), and a `reqwest` failure also says its kind
   (`connect`, `timeout`, `request`, `body`, `decode`, `status`), so a log tells a transient network
   problem from a refusal from a bug.
+- A bug is logged at `error` as `msg="fault"` with `kind=`, `detail=` and `op=`; the app's report
+  carries the tail of this log (`docs/reports.md`).
 - Never in a log: tokens, refresh tokens, DPoP keys or proofs, nonces, delegation tokens,
   credentials, MAC keys, record values, message bodies or headers, request/response bodies. DIDs,
   handles, revs, CIDs, logical ids, operation ids, counts, sizes, status codes, XRPC error names and
@@ -356,7 +403,8 @@ so the app's lines line up with the server's by time.
   Writing is `submit` / `submit_correction` / `drop_pending` / `pending` / `confirmed_state`, with
   the pending-intent table and the confirmed + pending re-derivation described above.
 - `crates/mailsync`: the worker that ties them together. It syncs, downloads bodies, pushes queued
-  intents, and reports events. The app wires it to gpui later.
+  intents, reports events, and bins every error (`fault.rs`); `report.rs` builds the report a bug
+  offers to send (`docs/reports.md`), with no gpui.
 
 ## Open questions
 

@@ -380,6 +380,9 @@ struct RepoState {
     overwrite_next: Option<String>,
     fail_status: Option<u16>,
     bad_head: bool,
+    /// Serve a snapshot whose commit MAC is valid but whose fold is not the
+    /// records': it does not verify.
+    bad_snapshot: bool,
 }
 
 impl Mock {
@@ -406,6 +409,7 @@ impl Mock {
             overwrite_next: None,
             fail_status: None,
             bad_head: false,
+            bad_snapshot: false,
         })))
     }
 
@@ -562,7 +566,7 @@ async fn get_repo(
         let mut state = mock.0.lock().unwrap();
         state.repo_calls += 1;
         let fail = state.fail_status;
-        let commit = commit_for(&state.entries, &state.rev, false);
+        let commit = commit_for(&state.entries, &state.rev, state.bad_snapshot);
         let star = star_for(&state.entries, &commit);
         (fail, star, commit)
     };
@@ -1360,7 +1364,7 @@ async fn a_lost_write_response_is_found_by_its_claim() {
 }
 
 #[tokio::test]
-async fn a_repeated_400_rejects_the_intent_and_the_view_reverts() {
+async fn a_named_400_drops_the_intent_at_once_with_a_fault() {
     with_timeout(async {
         let mut live = live().await;
         live.worker.sync_records().await.expect("the first sync");
@@ -1371,20 +1375,13 @@ async fn a_repeated_400_rejects_the_intent_and_the_view_reverts() {
             .expect("submit");
         live.mock.set(|state| state.apply_status = Some(400));
 
-        // A refusal the PDS names is tried three times, then dropped.
-        for _ in 1..3 {
-            assert!(
-                live.worker.push_pending().await.is_err(),
-                "a named refusal is retried first"
-            );
-            assert_eq!(live.worker.counts().unwrap().pending, 1);
-        }
+        // A refusal the PDS names is a bug: no second attempt.
         live.worker
             .push_pending()
             .await
-            .expect("the third refusal drops the change");
+            .expect("the first refusal drops the change");
         assert_eq!(live.worker.counts().unwrap().pending, 0);
-        assert_eq!(live.mock.state().writes_calls, 0);
+        assert_eq!(live.mock.state().writes_calls, 0, "nothing was written");
         assert!(
             listed(&live.worker, &inbox(), &logical),
             "the view reverted to confirmed state"
@@ -1406,6 +1403,96 @@ async fn a_repeated_400_rejects_the_intent_and_the_view_reverts() {
                 |event| matches!(event, Event::WriteRejected { operation_id, reason }
                     if *operation_id == operation && !reason.is_empty())
             ),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::Fault(fault)
+                    if fault.kind == "write-refused"
+                        && fault.op.as_deref() == Some(operation.as_str())
+                        && fault.detail.contains("400"))),
+            "a write-refused fault names the operation: {events:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_5xx_on_a_write_is_retried() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync_records().await.expect("the first sync");
+        let logical = live.fixture.messages[0].0.clone();
+        let operation = live
+            .worker
+            .submit(&logical, &comail::Change::move_to(trash()))
+            .expect("submit");
+        live.mock.set(|state| state.apply_status = Some(503));
+
+        let failure = live
+            .worker
+            .push_pending()
+            .await
+            .expect_err("a 5xx is retried");
+        assert!(matches!(failure, Failure::Transport(_)), "{failure:?}");
+        assert_eq!(live.worker.counts().unwrap().pending, 1, "still queued");
+        assert!(
+            listed(&live.worker, &trash(), &logical),
+            "the view keeps it"
+        );
+
+        live.mock.set(|state| state.apply_status = None);
+        live.worker.push_pending().await.expect("the retry lands");
+        assert_eq!(live.worker.counts().unwrap().pending, 0);
+        let events = drain(&mut live.events);
+        assert!(
+            !events.iter().any(|event| matches!(event, Event::Fault(_))),
+            "a 5xx is not a bug: {events:?}"
+        );
+        assert!(
+            events.iter().any(
+                |event| matches!(event, Event::WriteConfirmed { operation_id }
+                    if *operation_id == operation)
+            ),
+            "{events:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_snapshot_that_does_not_verify_is_one_fault_across_syncs() {
+    with_timeout(async {
+        let harness = start_server().await;
+        let fixture = fixture();
+        let mock = Mock::new(&fixture);
+        let (pds_url, _pds) = start_pds(mock.clone()).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
+        let base = start_mock(mock.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut worker, mut events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
+        // The commit's MAC verifies; its fold is not the records'.
+        mock.set(|state| state.bad_snapshot = true);
+
+        for _ in 0..3 {
+            let failure = worker.sync().await.expect_err("the snapshot is bad");
+            assert!(
+                matches!(&failure, Failure::Bug(fault) if fault.kind == "snapshot-unverified"),
+                "{failure:?}"
+            );
+            // It keeps retrying; the store is empty.
+            assert!(worker.cache().cursor().unwrap().is_none());
+        }
+
+        let events = drain(&mut events);
+        let faults: Vec<&Event> = events
+            .iter()
+            .filter(|event| matches!(event, Event::Fault(_)))
+            .collect();
+        assert_eq!(faults.len(), 1, "one fault kind per run: {events:?}");
+        assert!(
+            matches!(&faults[0], Event::Fault(fault) if fault.kind == "snapshot-unverified"),
             "{events:?}"
         );
     })
@@ -1604,7 +1691,7 @@ async fn a_debug_log_carries_no_secrets() {
         let (sign_in, record, _clock, _storage) = signed_in(&harness, &pds_url).await;
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
-        let (mut worker, _events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
+        let (mut worker, mut events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
 
         worker.sync().await.expect("sync");
         let logical = fixture.messages[0].0.clone();
@@ -1613,8 +1700,51 @@ async fn a_debug_log_carries_no_secrets() {
             .expect("submit");
         worker.push_pending().await.expect("push");
 
+        // A write fault: the PDS names a refusal, so the intent drops at once
+        // and the app is offered a report.
+        worker
+            .submit(&logical, &comail::Change::keyword("$seen", true))
+            .expect("submit");
+        mock.set(|state| state.apply_status = Some(400));
+        worker.push_pending().await.expect("the refusal drops it");
+        let faults: Vec<mailsync::Fault> = drain(&mut events)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Fault(fault) => Some(fault),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(faults.len(), 1, "one write fault");
+        assert_eq!(faults[0].kind, "write-refused");
+
         let nonce = harness.state.authz.as_ref().unwrap().nonce();
         let log = String::from_utf8(buffer.contents()).unwrap();
+
+        // A report of that run: the faults, the pending writes, the counts and
+        // the log's tail. It must carry none of the secrets either.
+        let report = mailsync::Report {
+            report_id: mailsync::report::new_report_id(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+            created_at: mailsync::report::now(),
+            faults: faults
+                .iter()
+                .map(|fault| mailsync::FaultNote::new(fault, "2026-12-13T10:00:00Z"))
+                .collect(),
+            pending: worker
+                .cache()
+                .pending()
+                .unwrap()
+                .iter()
+                .map(mailsync::PendingNote::from)
+                .collect(),
+            counts: worker.counts().unwrap(),
+            log: log.clone(),
+        }
+        .json();
+        assert!(report.contains("write-refused"), "{report}");
+
         for secret in [
             record.access_token.as_str(),
             record.refresh_token.as_str(),
@@ -1629,8 +1759,19 @@ async fn a_debug_log_carries_no_secrets() {
                 !secret.is_empty() && !log.contains(secret),
                 "the log leaked {secret:?}:\n{log}"
             );
+            for fault in &faults {
+                assert!(
+                    !fault.detail.contains(secret),
+                    "a fault leaked {secret:?}: {fault:?}"
+                );
+            }
+            assert!(
+                !report.contains(secret),
+                "a report leaked {secret:?}:\n{report}"
+            );
         }
         assert!(log.contains("msg="), "the log was empty:\n{log}");
+        assert!(log.contains("kind=write-refused"), "{log}");
     })
     .await;
 }

@@ -12,7 +12,7 @@
 //! background task and reads the store through its own `mailcache` connections
 //! while this one writes.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,6 +29,9 @@ use tracing::{Instrument, debug, error, info, info_span, warn};
 use url::Url;
 
 use crate::Event;
+use crate::Fault;
+use crate::fault::{self, Verdict};
+use crate::report::change_kind;
 
 /// How long between safety-net polls when nothing else triggers a sync.
 const DEFAULT_POLL: Duration = Duration::from_secs(60);
@@ -102,6 +105,11 @@ pub struct Worker {
     changes_rx: mpsc::UnboundedReceiver<()>,
     poll_interval: Duration,
     max_parallel: usize,
+    /// Sync-level bug kinds already reported in this run: each is reported
+    /// once, and the worker keeps retrying at the maximum backoff.
+    reported: HashSet<&'static str>,
+    /// The `problems` count the last sync left; a grower is a new problem.
+    problems: u64,
 }
 
 /// A send-only handle for asking a running worker to push pending intents now
@@ -139,7 +147,8 @@ pub struct Outcome {
     pub full: bool,
 }
 
-/// Why a sync did not commit.
+/// Why a sync did not commit, binned as `docs/local-store.md`, "Errors" says
+/// (the classification itself is [`crate::fault`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Failure {
@@ -148,8 +157,11 @@ pub enum Failure {
     /// A transport or host failure. The store is unchanged; try again at the
     /// next trigger.
     Transport(String),
-    /// The local store failed.
+    /// The local store was busy or locked: another writer's transaction will
+    /// end, so try again at the next trigger.
     Store(String),
+    /// A bug that will not fix itself. The app asks the user to send a report.
+    Bug(Fault),
 }
 
 impl Failure {
@@ -158,7 +170,8 @@ impl Failure {
         match self {
             Failure::SignInAgain => "sign in again".to_owned(),
             Failure::Transport(what) => format!("could not sync: {what}"),
-            Failure::Store(what) => format!("the local store failed: {what}"),
+            Failure::Store(what) => format!("the local store was busy: {what}"),
+            Failure::Bug(fault) => format!("a bug: {}", fault.message()),
         }
     }
 }
@@ -184,33 +197,21 @@ fn log_failure(failure: &Failure, started: Instant) {
     let ms = started.elapsed().as_millis() as u64;
     match failure {
         Failure::SignInAgain => error!(ms, "sync failed: sign in again"),
-        Failure::Store(reason) => error!(error = %reason, ms, "sync failed: local store"),
+        Failure::Store(reason) => warn!(error = %reason, ms, "sync failed: local store busy"),
         Failure::Transport(reason) => warn!(error = %reason, ms, "sync failed: transport"),
+        Failure::Bug(fault) => error!(
+            kind = fault.kind,
+            detail = %fault.detail,
+            op = fault.op.as_deref().unwrap_or("-"),
+            ms,
+            "sync failed: a bug"
+        ),
     }
 }
 
-/// The kind of a queued change, for a log line.
-fn change_kind(change: &Change) -> &'static str {
-    if change.tombstone {
-        "delete"
-    } else if change.mailbox_ids.is_some() {
-        "move"
-    } else if change.version.is_some() {
-        "version"
-    } else if change.delete_pending.is_some() {
-        "delete_pending"
-    } else if !change.keywords.is_empty() {
-        "keywords"
-    } else {
-        "change"
-    }
-}
-
-/// How many attempts a write the PDS refuses by name (a 4xx with an XRPC
-/// error) gets before the change is dropped: a refusal can be momentary, so
-/// it is tried again, but one the PDS repeats is final.
-const NAMED_REFUSAL_ATTEMPTS: i64 = 3;
-
+/// How many times a write the PDS refuses by name is retried before it is
+/// treated as a bug: none. The classification table puts a named 4xx in the
+/// "not retryable" bin, so the intent is dropped at once.
 impl Worker {
     /// Open the account's cache and prepare to sync it. `sign_in` must already
     /// hold the restored (or freshly signed-in) account.
@@ -224,7 +225,12 @@ impl Worker {
             .timeout(Duration::from_secs(60))
             .user_agent(concat!("atmosphere-mail/", env!("CARGO_PKG_VERSION")))
             .build()
-            .map_err(|_| Failure::Store("could not build the HTTP client".into()))?;
+            .map_err(|_| {
+                Failure::Bug(Fault::new(
+                    fault::kind::CONFIG,
+                    "could not build the HTTP client",
+                ))
+            })?;
         let (requests, requests_rx) = mpsc::unbounded_channel();
         let (changes, changes_rx) = mpsc::unbounded_channel();
         debug!(
@@ -250,6 +256,8 @@ impl Worker {
             changes_rx,
             poll_interval: settings.poll_interval,
             max_parallel: settings.max_parallel.max(1),
+            reported: HashSet::new(),
+            problems: 0,
         })
     }
 
@@ -303,6 +311,7 @@ impl Worker {
                 Err(failure) => self.report(&failure),
             }
             outcome.counts = self.counts()?;
+            self.report_new_problems(outcome.counts.problems);
             Ok(outcome)
         }
         .await;
@@ -522,9 +531,16 @@ impl Worker {
             .confirmed_state(&intent.logical_id)
             .map_err(store)?
         else {
-            return self
-                .reject_intent(intent, "the message no longer exists")
-                .map(|()| true);
+            // A conflict, settled silently: there is nothing to write and
+            // nothing to report.
+            match fault::write_conflict() {
+                Verdict::Conflict => {
+                    return self
+                        .reject_intent(intent, "the message no longer exists", None)
+                        .map(|()| true);
+                }
+                _ => return self.drop_intent(intent).map(|()| true),
+            }
         };
         if state.tombstone {
             // Moot: a tombstone can't be undone.
@@ -554,8 +570,16 @@ impl Worker {
         ) {
             Ok(batch) => batch,
             Err(error) => {
+                // A batch comail won't build never will: a bug, dropped at
+                // once rather than retried.
+                let kind = match fault::write_build() {
+                    Verdict::Bug(kind) => kind,
+                    _ => fault::kind::WRITE_UNBUILDABLE,
+                };
+                let fault = Fault::new(kind, format!("the change was refused: {error}"))
+                    .for_op(&intent.operation_id);
                 return self
-                    .reject_intent(intent, &format!("the change was refused: {error}"))
+                    .reject_intent(intent, &fault.message(), Some(fault))
                     .map(|()| true);
             }
         };
@@ -582,51 +606,45 @@ impl Worker {
         };
         let status = response.status();
         if !response.is_success() {
-            if (500..=599).contains(&status) || status == 408 || status == 429 {
-                let _ = self
-                    .cache
-                    .note_error(&intent.operation_id, &format!("HTTP {status}"));
-                warn!(status, "write refused; will retry");
-                return Err(Failure::Transport(format!(
-                    "the write answered HTTP {status}"
-                )));
-            }
-            // A refusal from the PDS names an XRPC error. A 4xx without one
-            // came from something in between (a proxy that couldn't pass the
-            // request on): the PDS never decided, so the write is retried
-            // like a network failure, for as long as it takes. A named
-            // refusal is retried too, up to NAMED_REFUSAL_ATTEMPTS.
+            // The classification table (`docs/local-store.md`, "Errors"): a
+            // 5xx, 408 or 429 is retried; so is a 4xx with no XRPC error in
+            // its body, which came from something in between (pds.rip's
+            // Caddy answers empty 400s) and means the PDS never decided. A
+            // 4xx the PDS names with an XRPC error it decided: a bug in the
+            // batch or the PDS, so the intent is dropped at once.
             let body = response.json::<serde_json::Value>().ok();
             let name = body
                 .as_ref()
                 .and_then(|body| body["error"].as_str())
                 .unwrap_or_default();
-            if name.is_empty() || intent.attempts + 1 < NAMED_REFUSAL_ATTEMPTS {
-                let _ = self
-                    .cache
-                    .note_error(&intent.operation_id, &format!("HTTP {status} {name}"));
-                warn!(
-                    status,
-                    xrpc_error = if name.is_empty() { "-" } else { name },
-                    "write refused; will retry"
-                );
-                return Err(Failure::Transport(format!(
-                    "the write answered HTTP {status} {name}"
-                )));
-            }
-            // The XRPC error name and message say why; they carry no record
-            // value (short_text trims them).
             let message = body
                 .as_ref()
                 .and_then(|body| body["message"].as_str())
                 .unwrap_or_default();
-            let why = format!(": {name} {message}");
-            return self
-                .reject_intent(
-                    intent,
-                    &format!("the PDS refused it (HTTP {status}){}", why.trim_end()),
-                )
-                .map(|()| true);
+            let reason = format!("HTTP {status} {name} {message}");
+            if let Verdict::Bug(kind) =
+                fault::write_refusal(status, (!name.is_empty()).then_some(name))
+            {
+                let fault = Fault::new(kind, reason).for_op(&intent.operation_id);
+                return self
+                    .reject_intent(intent, &fault.message(), Some(fault))
+                    .map(|()| true);
+            }
+            // The intent's own note never carries a message, which a report
+            // would then hold.
+            let _ = self.cache.note_error(
+                &intent.operation_id,
+                format!("HTTP {status} {name}").trim_end(),
+            );
+            warn!(
+                status,
+                xrpc_error = if name.is_empty() { "-" } else { name },
+                "write refused; will retry"
+            );
+            return Err(Failure::Transport(format!(
+                "the write answered {}",
+                reason.trim_end()
+            )));
         }
         info!(status, "write sent");
 
@@ -674,15 +692,33 @@ impl Worker {
     }
 
     /// The write was refused: drop the intent (the view reverts) and say why.
-    fn reject_intent(&mut self, intent: &Pending, reason: &str) -> Result<(), Failure> {
+    /// A fault in `Some` is a bug: it is logged at `error` with its kind and
+    /// sent on so the app can offer a report.
+    fn reject_intent(
+        &mut self,
+        intent: &Pending,
+        reason: &str,
+        fault: Option<Fault>,
+    ) -> Result<(), Failure> {
         self.cache
             .drop_pending(&intent.operation_id)
             .map_err(store)?;
-        error!(reason, "write rejected; the change is dropped");
+        match &fault {
+            Some(fault) => error!(
+                kind = fault.kind,
+                detail = %fault.detail,
+                op = fault.op.as_deref().unwrap_or("-"),
+                "write fault; the change is dropped"
+            ),
+            None => error!(reason, "write rejected; the change is dropped"),
+        }
         let _ = self.events.send(Event::WriteRejected {
             operation_id: intent.operation_id.clone(),
             reason: short_text(reason),
         });
+        if let Some(fault) = fault {
+            let _ = self.events.send(Event::Fault(fault));
+        }
         let _ = self.events.send(Event::Changed);
         Ok(())
     }
@@ -864,9 +900,17 @@ impl Worker {
             // `sync` already reported `SignInNeeded`.
             Err(Failure::SignInAgain) => true,
             Err(failure) => {
-                let delay = *backoff;
+                // A bug may start working after a server fix, so it keeps
+                // being retried, but slowly: the maximum backoff.
+                let delay = if matches!(failure, Failure::Bug(_)) {
+                    *backoff = MAX_BACKOFF;
+                    MAX_BACKOFF
+                } else {
+                    let delay = *backoff;
+                    *backoff = (*backoff * 2).min(MAX_BACKOFF);
+                    delay
+                };
                 *retry_at = Some(TokioInstant::now() + delay);
-                *backoff = (*backoff * 2).min(MAX_BACKOFF);
                 warn!(
                     trigger,
                     error = %failure,
@@ -954,7 +998,7 @@ impl Worker {
                     return self.sync_full().await;
                 }
                 Err(SyncError::Transport(reason)) => return Err(Failure::Transport(reason)),
-                Err(SyncError::Local(reason)) => return Err(Failure::Store(reason)),
+                Err(SyncError::Local(error)) => return Err(store(error)),
             }
         }
     }
@@ -985,7 +1029,7 @@ impl Worker {
                     SyncError::Transport(reason) | SyncError::Recover(reason) => {
                         return Err(Failure::Transport(reason));
                     }
-                    SyncError::Local(reason) => return Err(Failure::Store(reason)),
+                    SyncError::Local(error) => return Err(store(error)),
                 },
             };
             let did = self.did.clone();
@@ -995,11 +1039,24 @@ impl Worker {
                 comail::snapshot::read_verified(&did, &star, &mac)
             })
             .await
-            .map_err(|_| Failure::Store("the snapshot task failed".into()))?
+            .map_err(|_| {
+                Failure::Bug(Fault::new(
+                    fault::kind::SNAPSHOT_UNVERIFIED,
+                    "the snapshot task failed",
+                ))
+            })?
             .map_err(|error| {
+                // A snapshot that doesn't verify after a full recovery is a
+                // bug (ours, the host's or another client's), not something a
+                // retry of the same path fixes.
                 let error = format!("{error:#}");
-                warn!(error = %error, "repo snapshot did not verify");
-                Failure::Transport(format!("the repo snapshot did not verify: {error}"))
+                match fault::snapshot_verified(false) {
+                    Verdict::Bug(kind) => Failure::Bug(Fault::new(
+                        kind,
+                        format!("the snapshot did not verify: {error}"),
+                    )),
+                    _ => Failure::Transport(format!("the repo snapshot did not verify: {error}")),
+                }
             })?;
             debug!(
                 rev = %snapshot.commit.rev,
@@ -1034,29 +1091,64 @@ impl Worker {
             "{}/xrpc/com.atproto.space.getDelegationToken",
             self.sign_in.server()
         ))
-        .map_err(|_| Failure::Store("the sign-in server URL is not a URL".into()))?;
+        .map_err(|_| {
+            Failure::Bug(Fault::new(
+                fault::kind::CONFIG,
+                "the sign-in server URL is not a URL",
+            ))
+        })?;
         url.query_pairs_mut().append_pair("space", &self.space);
         let response = self
             .sign_in
             .request("GET", url.as_str())
             .await
             .map_err(sign_in_failure)?;
+        let status = response.status();
         if !response.is_success() {
-            warn!(
-                status = response.status(),
-                "delegation token request refused"
-            );
-            return Err(Failure::Transport(format!(
-                "the delegation token request answered HTTP {}",
-                response.status()
-            )));
+            let error = response
+                .json::<serde_json::Value>()
+                .ok()
+                .and_then(|body| body["error"].as_str().map(str::to_owned));
+            let verdict = fault::delegation_refusal(status, error.as_deref());
+            let detail = format!("HTTP {status} {}", error.as_deref().unwrap_or("-"));
+            match verdict {
+                Verdict::Bug(kind) => {
+                    warn!(status, "the delegation token request was refused");
+                    return Err(Failure::Bug(Fault::new(kind, detail)));
+                }
+                _ => {
+                    warn!(status, "delegation token request failed; will retry");
+                    return Err(Failure::Transport(format!(
+                        "the delegation token request answered {detail}"
+                    )));
+                }
+            }
         }
-        let body: serde_json::Value = response
-            .json()
-            .map_err(|_| Failure::Transport("the delegation token answer was not JSON".into()))?;
-        let token = body["token"]
-            .as_str()
-            .ok_or_else(|| Failure::Transport("the delegation token answer had no token".into()))?;
+        let parsed = response.json::<serde_json::Value>();
+        let has_token = parsed
+            .as_ref()
+            .ok()
+            .is_some_and(|body| body["token"].as_str().is_some());
+        if let Verdict::Bug(kind) = fault::delegation_answer(parsed.is_ok(), has_token) {
+            let detail = if parsed.is_err() {
+                "the delegation token answer was not JSON"
+            } else {
+                "the delegation token answer had no token"
+            };
+            return Err(Failure::Bug(Fault::new(kind, detail)));
+        }
+        let body = parsed.map_err(|_| {
+            Failure::Bug(Fault::new(
+                fault::kind::DELEGATION_REFUSED,
+                "the delegation token answer was not JSON",
+            ))
+        })?;
+        let token = body["token"].as_str().ok_or_else(|| {
+            Failure::Bug(Fault::new(
+                fault::kind::DELEGATION_REFUSED,
+                "the delegation token answer had no token",
+            ))
+        })?;
         let credential = self
             .client
             .authorize(
@@ -1070,8 +1162,19 @@ impl Worker {
             .await
             .map_err(|error| {
                 let error = format!("{error:#}");
-                warn!(error = %error, "authorizeSpaceSync failed");
-                Failure::Transport(error)
+                match fault::authorize_refusal(
+                    status_of_text(&error),
+                    xrpc_name_in(&error).as_deref(),
+                ) {
+                    Verdict::Bug(kind) => Failure::Bug(Fault::new(
+                        kind,
+                        format!("authorizeSpaceSync failed: {error}"),
+                    )),
+                    _ => {
+                        warn!(error = %error, "authorizeSpaceSync failed; will retry");
+                        Failure::Transport(error)
+                    }
+                }
             })?;
         let credential = Arc::new(credential);
         debug!(
@@ -1108,9 +1211,17 @@ impl Worker {
                 let reason = body_error_reason(&error);
                 warn!(cid = %cid, error = %error, "body refused");
                 let _ = self.cache.failed(cid, &reason);
-                let _ = self.events.send(Event::Error(format!(
-                    "the body for {cid} was refused: {reason}"
-                )));
+                // A body that fails validation is a bug; the body stays
+                // queued with its backoff. A busy store is just retried.
+                if let Verdict::Bug(kind) = fault::body_error(&error) {
+                    let fault =
+                        Fault::new(kind, format!("the body for {cid} was refused: {reason}"));
+                    self.emit_fault(&fault);
+                } else {
+                    let _ = self.events.send(Event::Error(format!(
+                        "the body for {cid} was refused: {reason}"
+                    )));
+                }
                 false
             }
         }
@@ -1137,15 +1248,64 @@ impl Worker {
         }
     }
 
-    fn report(&self, failure: &Failure) {
+    fn report(&mut self, failure: &Failure) {
         match failure {
             Failure::SignInAgain => {
                 error!("sign-in needed");
                 let _ = self.events.send(Event::SignInNeeded);
             }
+            Failure::Bug(fault) => {
+                let fault = fault.clone();
+                self.report_fault(&fault);
+            }
             other => {
                 let _ = self.events.send(Event::Error(other.message()));
             }
+        }
+    }
+
+    /// A fault that is not deduped: logged at `error` and sent on (a fault per
+    /// dropped write, and one per new refused record).
+    fn emit_fault(&self, fault: &Fault) {
+        error!(
+            kind = fault.kind,
+            detail = %fault.detail,
+            op = fault.op.as_deref().unwrap_or("-"),
+            "fault"
+        );
+        let _ = self.events.send(Event::Fault(fault.clone()));
+    }
+
+    /// A sync-level fault: reported once per kind in this run, then the
+    /// worker keeps retrying at the maximum backoff.
+    fn report_fault(&mut self, fault: &Fault) {
+        error!(
+            kind = fault.kind,
+            detail = %fault.detail,
+            op = fault.op.as_deref().unwrap_or("-"),
+            "fault"
+        );
+        if !self.reported.insert(fault.kind) {
+            debug!(
+                kind = fault.kind,
+                "the same fault kind was already reported"
+            );
+            return;
+        }
+        let _ = self.events.send(Event::Fault(fault.clone()));
+    }
+
+    /// Records the reducer refused: one fault each time the count grows.
+    fn report_new_problems(&mut self, problems: u64) {
+        if problems > self.problems
+            && let Some(kind) = fault::records_refused(true)
+        {
+            let fault = Fault::new(
+                kind,
+                format!("{} record(s) the reducer refused", problems - self.problems),
+            );
+            self.emit_fault(&fault);
+            self.problems = problems;
         }
     }
 }
@@ -1158,8 +1318,9 @@ enum SyncError {
     Transport(String),
     /// The space credential was refused; renew it and try once more.
     Auth,
-    /// The local store failed.
-    Local(String),
+    /// The local store failed; the classification decides whether it is the
+    /// busy kind (retry) or a bug.
+    Local(mailcache::Error),
 }
 
 async fn incremental(
@@ -1172,9 +1333,7 @@ async fn incremental(
     kem: &KeyData,
 ) -> Result<String, SyncError> {
     let started = Instant::now();
-    let cursor = cache
-        .cursor()
-        .map_err(|error| SyncError::Local(applog::chain(&error)))?;
+    let cursor = cache.cursor().map_err(SyncError::Local)?;
     let Some(cursor) = cursor else {
         return Err(SyncError::Recover("there is no sync cursor".into()));
     };
@@ -1208,11 +1367,10 @@ async fn incremental(
     }
 
     let mut sync = cache.begin_sync().map_err(|error| {
-        let reason = applog::chain(&error);
         if error.needs_full_recovery() {
-            SyncError::Recover(reason)
+            SyncError::Recover(applog::chain(&error))
         } else {
-            SyncError::Local(reason)
+            SyncError::Local(error)
         }
     })?;
     for page in &pages {
@@ -1224,11 +1382,10 @@ async fn incremental(
             ops.push(CacheOp::new(&op.op, value));
         }
         sync.apply_page(&ops).map_err(|error| {
-            let reason = applog::chain(&error);
             if error.needs_full_recovery() {
-                SyncError::Recover(reason)
+                SyncError::Recover(applog::chain(&error))
             } else {
-                SyncError::Local(reason)
+                SyncError::Local(error)
             }
         })?;
     }
@@ -1239,11 +1396,10 @@ async fn incremental(
         .map_err(|error| SyncError::Recover(format!("{error:#}")))?;
     let rev = last.commit.rev.clone();
     sync.finish(&last.commit).map_err(|error| {
-        let reason = applog::chain(&error);
         if error.needs_full_recovery() {
-            SyncError::Recover(reason)
+            SyncError::Recover(applog::chain(&error))
         } else {
-            SyncError::Local(reason)
+            SyncError::Local(error)
         }
     })?;
     info!(
@@ -1257,35 +1413,53 @@ async fn incremental(
 }
 
 fn sign_in_failure(error: SignInError) -> Failure {
-    match error {
-        SignInError::SignInAgain => Failure::SignInAgain,
-        SignInError::WrongServer | SignInError::Config(_) => Failure::Store(error.to_string()),
-        other => Failure::Transport(other.to_string()),
+    match fault::sign_in_error(&error) {
+        Verdict::SignInAgain => Failure::SignInAgain,
+        Verdict::Bug(kind) => Failure::Bug(Fault::new(kind, error.to_string())),
+        _ => Failure::Transport(error.to_string()),
     }
 }
 
+/// A store error, binned: busy is retried, anything else is a bug.
 fn store(error: mailcache::Error) -> Failure {
-    Failure::Store(applog::chain(&error))
+    match fault::store_error(&error) {
+        Verdict::Retry => Failure::Store(applog::chain(&error)),
+        Verdict::Bug(kind) => Failure::Bug(Fault::new(kind, applog::chain(&error))),
+        _ => Failure::Store(applog::chain(&error)),
+    }
 }
 
 fn space_error(error: anyhow::Error) -> SyncError {
     let reason = format!("{error:#}");
-    match status_of(&error) {
-        Some(401 | 403) => SyncError::Auth,
-        Some(status) if status >= 500 || status == 408 || status == 429 => {
-            SyncError::Transport(reason)
-        }
-        Some(_) => SyncError::Recover(reason),
-        None => SyncError::Transport(reason),
+    match fault::space_read(status_of(&error)) {
+        fault::SpaceRead::CredentialRefused => SyncError::Auth,
+        fault::SpaceRead::Retry => SyncError::Transport(reason),
+        fault::SpaceRead::Recover => SyncError::Recover(reason),
     }
 }
 
 /// The HTTP status in a `spaces` error, whose text names the method and status.
 fn status_of(error: &anyhow::Error) -> Option<u16> {
-    let text = format!("{error:#}");
+    status_of_text(&format!("{error:#}"))
+}
+
+fn status_of_text(text: &str) -> Option<u16> {
     let rest = text.split("HTTP ").nth(1)?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
+}
+
+/// The XRPC error name in a `spaces` error's text (`... HTTP 400 ErrorName`),
+/// if it named one.
+fn xrpc_name_in(text: &str) -> Option<String> {
+    let rest = text.split("HTTP ").nth(1)?;
+    let name: String = rest
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    (!name.is_empty()).then_some(name)
 }
 
 fn short_reason(error: &anyhow::Error) -> String {

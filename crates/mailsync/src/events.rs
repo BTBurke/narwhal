@@ -4,6 +4,8 @@
 
 use mailcache::Counts;
 
+use crate::Fault;
+
 /// One event from a running [`Worker`](crate::Worker).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -56,6 +58,10 @@ pub enum Event {
     },
     /// The session ended: the caller has to sign in again. No retry helps.
     SignInNeeded,
+    /// A bug that will not fix itself (`docs/local-store.md`, "Errors"). The
+    /// app asks the user to send a report. The same kind is reported once per
+    /// run; a write's fault also names its operation.
+    Fault(Fault),
     /// A failure the caller may want to show. It is a short, safe reason.
     Error(String),
 }

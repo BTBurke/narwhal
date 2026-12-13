@@ -26,6 +26,19 @@ impl Error {
     pub fn needs_full_recovery(&self) -> bool {
         matches!(self, Error::Recovery(_))
     }
+
+    /// Whether another writer held the database: busy or locked. That clears
+    /// itself, so the caller retries rather than reporting a fault
+    /// (`docs/local-store.md`, "Writing").
+    pub fn is_busy(&self) -> bool {
+        match self {
+            Error::Sql(rusqlite::Error::SqliteFailure(error, _)) => matches!(
+                error.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            ),
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for Error {

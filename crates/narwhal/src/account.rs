@@ -19,11 +19,13 @@ use std::time::Duration;
 
 use fixtures::MailStore;
 use mailcache::Cache;
+use mailsync::report::PendingNote;
 use mailsync::{BodyRequests, Changes, Event as SyncEvent};
 use signin::{FileStorage, KeyringStorage, SignIn, SignedIn, Storage};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, error, info, warn};
 
+use crate::problems::ReportData;
 use crate::projection::Projection;
 
 const DEFAULT_ACCOUNT: &str = "default";
@@ -266,6 +268,7 @@ impl Account {
         let (stop, stopped) = oneshot::channel::<()>();
         let thread_events = events.clone();
         let did = signed.did.clone();
+        let report_sign_in = Arc::clone(&sign_in);
         info!(did = %did, "sync worker thread starting");
         let spawned = std::thread::Builder::new()
             .name("mailsync".into())
@@ -304,6 +307,7 @@ impl Account {
             }
         };
         Session {
+            sign_in: report_sign_in,
             cache,
             projection,
             events: Some(receiver),
@@ -316,6 +320,9 @@ impl Account {
 
 /// The app's read side of a running account.
 pub struct Session {
+    /// The same client the worker uses: a report goes with this device's
+    /// session.
+    sign_in: Arc<SignIn>,
     cache: Cache,
     projection: Projection,
     events: Option<mpsc::UnboundedReceiver<AccountEvent>>,
@@ -395,6 +402,113 @@ impl Session {
     pub fn take_events(&mut self) -> Option<mpsc::UnboundedReceiver<AccountEvent>> {
         self.events.take()
     }
+
+    /// The pending writes and counts a report carries (`docs/reports.md`).
+    pub fn report_data(&self) -> ReportData {
+        ReportData {
+            pending: self
+                .cache
+                .pending()
+                .unwrap_or_default()
+                .iter()
+                .map(PendingNote::from)
+                .collect(),
+            counts: self.cache.counts().unwrap_or_default(),
+        }
+    }
+
+    /// Send one report with this device's session, off the UI thread. The
+    /// result is the server's report id, or a short safe reason.
+    pub fn send_report(&self, json: String) -> oneshot::Receiver<Result<String, String>> {
+        let (done, result) = oneshot::channel();
+        let sign_in = Arc::clone(&self.sign_in);
+        let spawned = std::thread::Builder::new()
+            .name("report".into())
+            .spawn(move || {
+                let outcome = match runtime() {
+                    Some(runtime) => runtime.block_on(upload_report(&sign_in, &json)),
+                    None => Err("the report could not be sent".to_owned()),
+                };
+                match &outcome {
+                    Ok(id) => info!(report = %id, "report sent"),
+                    Err(reason) => warn!(reason = %reason, "report could not be sent"),
+                }
+                let _ = done.send(outcome);
+            });
+        if spawned.is_err() {
+            error!("the report thread could not start");
+        }
+        result
+    }
+
+    /// Send the reports a failed send left on disk, quietly. The result is how
+    /// many went, or the first reason one could not.
+    pub fn flush_reports(&self) -> oneshot::Receiver<Result<usize, String>> {
+        let (done, result) = oneshot::channel();
+        let sign_in = Arc::clone(&self.sign_in);
+        let Some(dir) = crate::problems::reports_dir() else {
+            let _ = done.send(Ok(0));
+            return result;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("reports".into())
+            .spawn(move || {
+                let outcome = match runtime() {
+                    Some(runtime) => runtime.block_on(upload_queued(&sign_in, &dir)),
+                    None => Err("the reports could not be sent".to_owned()),
+                };
+                match &outcome {
+                    Ok(sent) if *sent > 0 => info!(sent, "queued reports sent"),
+                    _ => {}
+                }
+                let _ = done.send(outcome);
+            });
+        if spawned.is_err() {
+            error!("the report thread could not start");
+        }
+        result
+    }
+}
+
+fn runtime() -> Option<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()
+}
+
+/// POST one report to our server with this device's session
+/// (`docs/signing-in.md`, "Reports"). Returns the server's id.
+async fn upload_report(sign_in: &SignIn, json: &str) -> Result<String, String> {
+    let body: serde_json::Value =
+        serde_json::from_str(json).map_err(|_| "the report is not JSON".to_owned())?;
+    let url = format!("{}/reports", sign_in.server());
+    let response = sign_in
+        .request_json("POST", &url, &body)
+        .await
+        .map_err(|error| error.to_string())?;
+    if !response.is_success() {
+        return Err(format!("the server answered HTTP {}", response.status()));
+    }
+    Ok(response
+        .json::<serde_json::Value>()
+        .ok()
+        .and_then(|body| body["id"].as_str().map(str::to_owned))
+        .unwrap_or_default())
+}
+
+/// Send every report in `dir`; a sent report's file is deleted, and the first
+/// failure stops the round (the rest go at the next successful sync).
+async fn upload_queued(sign_in: &SignIn, dir: &std::path::Path) -> Result<usize, String> {
+    let mut sent = 0;
+    for path in mailsync::report::queued_reports(dir) {
+        let json = std::fs::read_to_string(&path)
+            .map_err(|_| "a saved report could not be read".to_owned())?;
+        upload_report(sign_in, &json).await?;
+        let _ = std::fs::remove_file(&path);
+        sent += 1;
+    }
+    Ok(sent)
 }
 
 async fn worker(
@@ -441,6 +555,17 @@ async fn worker(
         Ok(worker) => worker,
         Err(failure) => {
             error!(error = %failure, "the sync worker could not open");
+            // A store bug is a fault like any other: the dialog offers a
+            // report even though no worker is running.
+            if let mailsync::Failure::Bug(fault) = &failure {
+                error!(
+                    kind = fault.kind,
+                    detail = %fault.detail,
+                    op = fault.op.as_deref().unwrap_or("-"),
+                    "fault"
+                );
+                let _ = events.send(AccountEvent::Sync(SyncEvent::Fault(fault.clone())));
+            }
             let _ = events.send(AccountEvent::Failed(failure.message()));
             return;
         }

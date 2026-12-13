@@ -141,6 +141,7 @@ define_commands! {
     "Account" {
         SignIn "sign-in" "Sign in…" arg Handle;
         SignOut "sign-out" "Sign out";
+        SendReport "send-report" "Send a report…";
     }
     "App" {
         CommandPalette "command-palette" "Command palette";

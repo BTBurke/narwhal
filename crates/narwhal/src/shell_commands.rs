@@ -257,6 +257,10 @@ impl Shell {
 
             SignIn => self.sign_in(arg.unwrap_or_default(), cx),
             SignOut => self.sign_out(cx),
+            SendReport => {
+                self.open_problem_dialog(cx);
+                Ok(Flow::Continue)
+            }
 
             CommandPalette => {
                 self.open_palette(PaletteMode::Commands, window, cx);
@@ -313,6 +317,8 @@ impl Shell {
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette_mode.is_some() {
             self.close_palette(true, window, cx);
+        } else if self.problems.is_open() {
+            self.dismiss_problem(window, cx);
         } else if self.settings_open {
             self.close_settings(cx);
         } else if self.sidebar_overlay {

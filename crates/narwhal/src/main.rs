@@ -13,6 +13,8 @@ mod layout_state;
 mod mail_body;
 mod message_list;
 mod palette;
+mod problem_dialog;
+mod problems;
 mod projection;
 mod reader;
 mod reader_timing;

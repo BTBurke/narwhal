@@ -594,6 +594,7 @@ fn describe(event: &Event) -> Option<String> {
         } => Some(format!("write {operation_id} rejected: {reason}")),
         Event::WriteCorrected { operation_id } => Some(format!("write {operation_id} corrected")),
         Event::SignInNeeded => Some("sign in again".to_owned()),
+        Event::Fault(fault) => Some(format!("bug ({}): {}", fault.kind, fault.detail)),
         Event::Error(error) => Some(format!("warning: {error}")),
         _ => None,
     }
@@ -604,6 +605,7 @@ fn drain(events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>) {
         match event {
             Event::Error(error) => eprintln!("warning: {error}"),
             Event::SignInNeeded => eprintln!("warning: sign in again"),
+            Event::Fault(fault) => eprintln!("bug ({}): {}", fault.kind, fault.detail),
             Event::WriteRejected {
                 operation_id,
                 reason,

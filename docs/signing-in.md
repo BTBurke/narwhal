@@ -114,6 +114,10 @@ Built (issue 3, `crates/server/src/authz.rs`):
 - `POST /xrpc/com.atproto.space.applyWrites` (DPoP-authenticated, 1 MiB cap) proxies a batch to the
   user's PDS for their own mailbox space and repo, relaying the PDS's status and body
   ([Writing](#writing)).
+- `POST /reports` (DPoP-authenticated with the device's grant, 1 MiB cap) stores a bug report the
+  app made, under the grant's DID, idempotent by `report_id`, at most 50 per grant a day; answers
+  `{ "id": <report_id> }`. Nothing from the body is logged. The files and how to read them are in
+  `docs/reports.md`.
 
 ### 2. Our server → user's PDS
 

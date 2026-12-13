@@ -39,9 +39,13 @@
 //! ```
 
 mod events;
+pub mod fault;
+pub mod report;
 mod resolve;
 mod worker;
 
 pub use events::Event;
+pub use fault::{Fault, Verdict};
+pub use report::{FaultNote, PendingNote, Report};
 pub use resolve::{SpaceHost, document_url, resolve_document, service_endpoint, space_host};
 pub use worker::{BodyRequests, Changes, Failure, Outcome, Settings, Worker};

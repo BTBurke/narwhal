@@ -8,6 +8,7 @@ pub mod config;
 pub mod keys;
 pub mod notices;
 pub mod register;
+pub mod reports;
 pub mod store;
 pub mod upstream;
 
@@ -102,6 +103,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/xrpc/com.atproto.space.applyWrites",
             post(apply_writes).layer(DefaultBodyLimit::max(MAX_WRITE_BODY)),
+        )
+        .route(
+            "/reports",
+            post(reports::post_report).layer(DefaultBodyLimit::max(reports::MAX_REPORT_BODY)),
         )
         .route(
             "/xrpc/com.atproto.space.notifySpaceUpdate",

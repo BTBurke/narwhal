@@ -5202,6 +5202,7 @@ name = "narwhal-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "applog",
  "atproto-identity",
  "atproto-oauth",
  "atproto-space",
@@ -5220,6 +5221,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "spaces",
+ "tempfile",
  "tokio",
  "tokio-tungstenite",
  "tower",
