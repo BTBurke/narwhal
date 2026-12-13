@@ -787,11 +787,14 @@ async fn dpop_nonce(State(state): State<AppState>, request: Request, next: Next)
     response
 }
 
-/// One line per request: method, path, status, time. Never the query string
-/// or headers, which carry codes, tokens and DPoP proofs.
+/// One line per request: method, path, status, time, and the client's
+/// `X-Request-Id` (so a client log line and this one can be matched). Never
+/// the query string or other headers, which carry codes, tokens and DPoP
+/// proofs.
 async fn log_request(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
+    let req = request_id(request.headers());
     let started = Instant::now();
     let response = next.run(request).await;
     tracing::info!(
@@ -799,7 +802,44 @@ async fn log_request(request: Request, next: Next) -> Response {
         path,
         status = response.status().as_u16(),
         ms = started.elapsed().as_millis() as u64,
+        req = req.as_deref().unwrap_or("-"),
         "request"
     );
     response
+}
+
+/// The client's request id: up to 64 letters, digits, `-` or `_`; anything
+/// else is not logged.
+fn request_id(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get("X-Request-Id")?.to_str().ok()?;
+    (!value.is_empty()
+        && value.len() <= 64
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    .then(|| value.to_owned())
+}
+
+#[cfg(test)]
+mod request_id_tests {
+    use super::*;
+
+    fn with(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Request-Id", HeaderValue::from_str(value).unwrap());
+        headers
+    }
+
+    #[test]
+    fn only_a_short_plain_request_id_is_logged() {
+        assert_eq!(
+            request_id(&with("a1b2c3d4e5f6")).as_deref(),
+            Some("a1b2c3d4e5f6")
+        );
+        assert_eq!(request_id(&with("op-12_x")).as_deref(), Some("op-12_x"));
+        assert_eq!(request_id(&with("has space")), None);
+        assert_eq!(request_id(&with("a=b")), None);
+        assert_eq!(request_id(&with(&"x".repeat(65))), None);
+        assert_eq!(request_id(&HeaderMap::new()), None);
+    }
 }
