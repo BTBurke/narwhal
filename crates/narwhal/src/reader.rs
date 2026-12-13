@@ -14,10 +14,6 @@ use crate::message_list::data::{hue_from, initials};
 use crate::shell::Shell;
 use crate::theme::{ActiveTokens as _, TextRole as _};
 
-/// Comfortable line length for prose, in ems of the reading size
-/// (about 65-70 characters).
-const MEASURE_EM: f32 = 38.;
-
 /// A plain-text body split at the first "On … wrote:" line: what the
 /// sender wrote, the attribution, and the quoted message without its `>`
 /// markers.
@@ -187,9 +183,10 @@ impl Shell {
     }
 }
 
-/// The reading column: body text at a comfortable measure plus padding.
-pub(crate) fn reader_measure(cx: &App) -> Pixels {
-    cx.tokens().typography.reader.body.size * MEASURE_EM + px(64.)
+/// The reading column: as wide as the reader pane, which stops growing at
+/// `READER_MAX` (a wider window widens the message list instead).
+pub(crate) fn reader_measure(_: &App) -> Pixels {
+    px(crate::layout_state::READER_MAX)
 }
 
 /// What the message header shows, as plain data, so a real message can

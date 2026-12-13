@@ -27,7 +27,8 @@ use crate::account::{AccountEvent, Config, Session};
 use crate::band::Band;
 use crate::keymap::Keymap;
 use crate::layout_state::{
-    LIST_MAX, LIST_MIN, LayoutState, READER_MIN, SIDEBAR_MAX, SIDEBAR_MIN, px_f32,
+    LIST_MAX, LIST_MIN, LayoutState, READER_MAX, READER_MIN, READER_THREE_PANE, SIDEBAR_MAX,
+    SIDEBAR_MIN, px_f32,
 };
 use crate::message_list::options::RowOptions;
 use crate::message_list::selection::{ClickKind, Selection};
@@ -66,6 +67,9 @@ pub struct Shell {
     pub(crate) requested_bodies: HashSet<MessageId>,
     /// The viewport size the layout last drew at, to log when it changes.
     laid_out_at: Option<Size<Pixels>>,
+    /// The list width the layout last applied itself (`sync_list_width`),
+    /// so the resize event that follows isn't saved as the user's choice.
+    list_synced: Option<f32>,
     pub(crate) layout: LayoutState,
     panes: Entity<ResizableState>,
     pub(crate) folder: Option<MailboxId>,
@@ -200,6 +204,7 @@ impl Shell {
             body_requests: None,
             requested_bodies: HashSet::new(),
             laid_out_at: None,
+            list_synced: None,
             layout,
             panes,
             folder,
@@ -406,7 +411,7 @@ impl Shell {
 
     /// Too small for the sidebar even with the list at its minimum.
     fn is_narrow(&self, window: &Window) -> bool {
-        Self::pane_width(window) < self.layout.sidebar_width + LIST_MIN + READER_MIN
+        Self::pane_width(window) < self.layout.sidebar_width + LIST_MIN + READER_THREE_PANE
     }
 
     /// Whether the sidebar is one of the split's panes right now.
@@ -418,27 +423,50 @@ impl Shell {
     /// minimum. Capping the range rather than resizing keeps the stored size,
     /// so the list returns to it once the window is wide enough again.
     fn list_max(&self, window: &Window) -> f32 {
+        // With the sidebar docked the reader keeps its three-pane width;
+        // without it, only its hard minimum.
+        let (sidebar, reader) = if self.sidebar_docked(window) {
+            (self.layout.sidebar_width, READER_THREE_PANE)
+        } else {
+            (0., READER_MIN)
+        };
+        (Self::pane_width(window) - sidebar - reader).clamp(LIST_MIN, LIST_MAX)
+    }
+
+    /// The list's width this frame: the saved width (capped so the reader
+    /// keeps its minimum), or, when the window is wide, everything the
+    /// reader can't use beyond `READER_MAX`. Extra width goes to the list,
+    /// not to blank space beside the message.
+    fn list_target(&self, window: &Window) -> f32 {
         let sidebar = if self.sidebar_docked(window) {
             self.layout.sidebar_width
         } else {
             0.
         };
-        (Self::pane_width(window) - sidebar - READER_MIN).clamp(LIST_MIN, LIST_MAX)
+        let fit = self.layout.list_width.min(self.list_max(window));
+        fit.max(Self::pane_width(window) - sidebar - READER_MAX)
     }
 
-    /// A list first laid out while capped (the window opened small) records
-    /// the capped width as its size, and the cap lifting doesn't undo that.
-    /// Once the saved width fits again, put it back. The saved width is what
-    /// gets applied, so the resize event this sends saves nothing new.
-    fn restore_list_width(&mut self, list_max: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let want = self.layout.list_width;
+    /// Put the list at its target width when the split has it elsewhere: the
+    /// window grew or shrank, or it first laid out while capped. The resize
+    /// event this sends doesn't overwrite the saved width
+    /// (`remember_pane_sizes` skips the width recorded in `list_synced`).
+    fn sync_list_width(&mut self, target: f32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(&have) = self.panes.read(cx).sizes().get(1) else {
             return;
         };
-        if px_f32(have) + 0.5 < want && want <= list_max {
+        if (px_f32(have) - target).abs() > 0.5 {
+            debug!(
+                from = px_f32(have),
+                to = target,
+                "list width set by the layout"
+            );
+            self.list_synced = Some(target);
             let panes = self.panes.clone();
             window.defer(cx, move |window, cx| {
-                panes.update(cx, |panes, cx| panes.resize_panel(1, px(want), window, cx));
+                panes.update(cx, |panes, cx| {
+                    panes.resize_panel(1, px(target), window, cx)
+                });
             });
         }
     }
@@ -449,7 +477,23 @@ impl Shell {
         if let Some(&w) = sizes.first().filter(|w| px_f32(**w) >= SIDEBAR_MIN) {
             self.layout.sidebar_width = px_f32(w).min(SIDEBAR_MAX);
         }
-        if let Some(&w) = sizes.get(1).filter(|w| px_f32(**w) >= LIST_MIN) {
+        // A width the layout applied itself (the window's surplus, or a cap)
+        // is not one the user chose: only a drag changes the saved width.
+        let synced = self.list_synced.is_some_and(|target| {
+            sizes
+                .get(1)
+                .is_some_and(|w| (px_f32(*w) - target).abs() <= 0.5)
+        });
+        debug!(
+            sidebar = sizes.first().map_or(0., |w| px_f32(*w)),
+            list = sizes.get(1).map_or(0., |w| px_f32(*w)),
+            reader = sizes.get(2).map_or(0., |w| px_f32(*w)),
+            synced,
+            "panes resized"
+        );
+        if let Some(&w) = sizes.get(1).filter(|w| px_f32(**w) >= LIST_MIN)
+            && !synced
+        {
             self.layout.list_width = px_f32(w).min(LIST_MAX);
         }
         self.schedule_save(cx);
@@ -716,8 +760,14 @@ impl Shell {
 
     fn render_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let docked = self.sidebar_docked(window);
-        let list_max = self.list_max(window);
-        self.restore_list_width(list_max, window, cx);
+        let list_target = self.list_target(window);
+        let list_max = self.list_max(window).max(list_target);
+        self.sync_list_width(list_target, window, cx);
+        let reader_min = if docked {
+            READER_THREE_PANE
+        } else {
+            READER_MIN
+        };
         let focused = self.focused_pane(window, cx);
         let strip = FocusStrip {
             focused: cx.tokens().colors.border.focus,
@@ -756,7 +806,7 @@ impl Shell {
             )
             .child(
                 resizable_panel()
-                    .size_range(px(READER_MIN)..Pixels::MAX)
+                    .size_range(px(reader_min)..px(READER_MAX))
                     .child(
                         div()
                             .size_full()

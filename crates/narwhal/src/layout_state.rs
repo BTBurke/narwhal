@@ -17,6 +17,13 @@ pub const LIST_DEFAULT: f32 = 380.;
 pub const LIST_MIN: f32 = 280.;
 pub const LIST_MAX: f32 = 640.;
 pub const READER_MIN: f32 = 320.;
+/// The reader's width below which the sidebar leaves the split (narrow
+/// mode): enough for the header's title, actions, sender and date on their
+/// lines. Wider than `READER_MIN`, which is only the hard minimum once the
+/// sidebar is out.
+pub const READER_THREE_PANE: f32 = 480.;
+/// The reader pane's widest: past it, a wider window widens the list.
+pub const READER_MAX: f32 = 750.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedBounds {
