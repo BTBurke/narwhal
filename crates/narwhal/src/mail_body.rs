@@ -523,27 +523,41 @@ pub(crate) fn render_mail(
         .markdown_block_renderer(TABLE_FENCE, render_table)
         .markdown_block_renderer(ATTACHMENTS_FENCE, render_attachments)
         .markdown_block_renderer(END_FENCE, |_, _, _| div().h_6())
-        .scrollable(true)
-        // The scrollbar overlays the list, which clips its rows short
-        // of their laid-out width; keep text clear of it.
-        .pr_4();
+        .scrollable(true);
+    // The list scrolls the whole view, so its scrollbar stays at the edge;
+    // the column is centred by padding the list's sides equally. The width
+    // is last frame's (the canvas below records it, and asks for another
+    // frame when it changed).
+    let measure = f32::from(reader_measure(cx));
+    let side = ((state.width.get() - measure) / 2.).max(0.);
+    // 32 px before the text; after it 16, and 16 more to keep it clear of
+    // the scrollbar, which overlays the list.
+    let body = body.pl(px(side + 32.)).pr(px(side + 32.));
+    let width = state.width.clone();
     v_flex()
         .id("reader")
+        .relative()
         .size_full()
         .bg(rd.background)
         .font_family(crate::theme::font(
             &cx.tokens().typography.fonts.reading,
             cx,
         ))
+        .text_role(&ty.body)
+        .text_color(rd.body)
+        .child(body)
         .child(
-            div()
-                .size_full()
-                .max_w(reader_measure(cx))
-                .pl_8()
-                .pr_4()
-                .text_role(&ty.body)
-                .text_color(rd.body)
-                .child(body),
+            canvas(
+                move |bounds, window, _| {
+                    let w = f32::from(bounds.size.width);
+                    if (width.replace(w) - w).abs() > 0.5 {
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
         )
         .children(crate::reader_timing::marker())
         .into_any_element()
@@ -567,6 +581,10 @@ fn render_body_pending(
         .bg(rd.background)
         .overflow_y_scroll()
         .track_scroll(&state.scroll)
+        // The column sits in the middle of a wider view.
+        .flex()
+        .flex_col()
+        .items_center()
         .child(
             v_flex()
                 .w_full()

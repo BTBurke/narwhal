@@ -110,6 +110,9 @@ pub(crate) struct ReaderState {
     pub(crate) body: Option<(MessageId, SharedString)>,
     /// The open real message, parsed (see [`crate::mail_body`]).
     pub(crate) mail: Option<(MessageId, Rc<crate::mail_body::OpenMail>)>,
+    /// The view's width at the last paint, to centre a real message's
+    /// column (its list scrolls the whole view, so it pads instead).
+    pub(crate) width: Rc<std::cell::Cell<f32>>,
 }
 
 impl ReaderState {
@@ -212,6 +215,10 @@ pub(crate) fn render_message(
         .bg(cx.tokens().components.reader.background)
         .overflow_y_scroll()
         .track_scroll(&state.scroll)
+        // The column sits in the middle of a wider view.
+        .flex()
+        .flex_col()
+        .items_center()
         .child(
             v_flex()
                 .w_full()
