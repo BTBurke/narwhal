@@ -462,8 +462,22 @@ impl Worker {
                     "the write answered HTTP {status}"
                 )));
             }
+            // The XRPC error name and message say why; they carry no record
+            // value (short_text trims them).
+            let why = response
+                .json::<serde_json::Value>()
+                .ok()
+                .map(|body| {
+                    let name = body["error"].as_str().unwrap_or_default();
+                    let message = body["message"].as_str().unwrap_or_default();
+                    format!(": {name} {message}")
+                })
+                .unwrap_or_default();
             return self
-                .reject_intent(intent, &format!("the PDS refused it (HTTP {status})"))
+                .reject_intent(
+                    intent,
+                    &format!("the PDS refused it (HTTP {status}){}", why.trim_end()),
+                )
                 .map(|()| true);
         }
 
