@@ -45,6 +45,8 @@ pub enum Pane {
 }
 
 const SAVE_DELAY: Duration = Duration::from_millis(400);
+/// Height of the strip above each pane that shows which one has focus.
+const FOCUS_STRIP: f32 = 3.;
 
 pub struct Shell {
     pub(crate) store: Rc<MailStore>,
@@ -717,7 +719,10 @@ impl Shell {
         let list_max = self.list_max(window);
         self.restore_list_width(list_max, window, cx);
         let focused = self.focused_pane(window, cx);
-        let accent = cx.tokens().colors.border.focus;
+        let strip = FocusStrip {
+            focused: cx.tokens().colors.border.focus,
+            rest: cx.tokens().colors.border.default,
+        };
         let sidebar = self.render_sidebar(window, cx).into_any_element();
         let list = self.render_message_list(window, cx);
         let reader = self.render_reader(window, cx).into_any_element();
@@ -739,7 +744,7 @@ impl Shell {
                             .bg(sidebar_bg)
                             .border_r_1()
                             .border_color(sidebar_border)
-                            .child(self.pane_frame(Pane::Folders, focused, accent, sidebar)),
+                            .child(self.pane_frame(Pane::Folders, focused, strip, sidebar)),
                     ),
             )
             .child(
@@ -747,7 +752,7 @@ impl Shell {
                     .size(px(self.layout.list_width))
                     .size_range(px(LIST_MIN)..px(list_max))
                     .fixed()
-                    .child(self.pane_frame(Pane::List, focused, accent, list)),
+                    .child(self.pane_frame(Pane::List, focused, strip, list)),
             )
             .child(
                 resizable_panel()
@@ -757,7 +762,7 @@ impl Shell {
                             .size_full()
                             .border_l_1()
                             .border_color(border)
-                            .child(self.pane_frame(Pane::Reader, focused, accent, reader)),
+                            .child(self.pane_frame(Pane::Reader, focused, strip, reader)),
                     ),
             )
     }
@@ -768,7 +773,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let focused = self.focused_pane(window, cx);
-        let accent = cx.tokens().colors.border.focus;
+        let strip = FocusStrip {
+            focused: cx.tokens().colors.border.focus,
+            rest: cx.tokens().colors.border.default,
+        };
         let sidebar = self.render_sidebar(window, cx).into_any_element();
         let t = cx.tokens();
         let (bg, border, scrim) = (
@@ -804,18 +812,20 @@ impl Shell {
                     .border_r_1()
                     .border_color(border)
                     .shadow_lg()
-                    .child(self.pane_frame(Pane::Folders, focused, accent, sidebar)),
+                    .child(self.pane_frame(Pane::Folders, focused, strip, sidebar)),
             )
     }
 }
 
 impl Shell {
-    /// A pane's focus and key context, and the line that shows it has focus.
+    /// A pane's focus and key context, and the strip that shows which pane
+    /// has focus. Every pane has the strip, at the same height, so the row
+    /// under the title bar stays continuous; only its colour follows focus.
     fn pane_frame(
         &self,
         pane: Pane,
         focused: Option<Pane>,
-        accent: Hsla,
+        strip: FocusStrip,
         child: impl IntoElement,
     ) -> Div {
         let context = match pane {
@@ -823,24 +833,27 @@ impl Shell {
             Pane::List => "MessageList",
             Pane::Reader => "MessageView",
         };
+        let strip = if focused == Some(pane) {
+            strip.focused
+        } else {
+            strip.rest
+        };
         div()
-            .relative()
             .size_full()
+            .flex()
+            .flex_col()
             .track_focus(self.pane_focus(pane))
             .key_context(context)
-            .child(child)
-            .when(focused == Some(pane), |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(2.))
-                        .bg(accent),
-                )
-            })
+            .child(div().flex_none().h(px(FOCUS_STRIP)).bg(strip))
+            .child(div().relative().flex_1().min_h_0().child(child))
     }
+}
+
+/// The focus strip's colours: on the focused pane, and on the others.
+#[derive(Clone, Copy)]
+struct FocusStrip {
+    focused: Hsla,
+    rest: Hsla,
 }
 
 impl Focusable for Shell {
