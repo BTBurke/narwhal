@@ -78,6 +78,10 @@ pub struct Upstream {
     sealer: Sealer,
     store: Store,
     refreshes: RefreshCoordinator,
+    /// The last DPoP nonce each resource server gave us, by host, so a
+    /// request usually goes out with a current one instead of being
+    /// challenged first. Nonces are public values, not secrets.
+    nonces: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 
 /// A begun sign-in: send the browser to `authorization_url`, with the
@@ -108,6 +112,12 @@ pub struct Access {
 pub struct Reply {
     pub status: u16,
     pub content_type: String,
+    /// For logs: header names, and the values of `server`, `via`,
+    /// `www-authenticate`, `content-length` and `connection`.
+    pub headers: String,
+    /// For logs: the lengths of the Authorization token and DPoP proof sent,
+    /// and the host.
+    pub sent: String,
     pub body: Vec<u8>,
 }
 
@@ -164,6 +174,7 @@ impl Upstream {
             resolver,
             store,
             refreshes: RefreshCoordinator::new(),
+            nonces: Default::default(),
         })
     }
 
@@ -506,43 +517,99 @@ impl Upstream {
     /// so a caller that proxies a route can relay a refusal unchanged; only a
     /// transport failure is an error here.
     pub async fn xrpc_post(&self, id: &str, method: &str, body: &[u8]) -> anyhow::Result<Reply> {
-        use atproto_oauth::dpop::{DpopRetry, request_dpop};
-        use atproto_oauth::reqwest_chain::ChainMiddleware;
-        use atproto_oauth::reqwest_middleware::ClientBuilder;
+        use atproto_oauth::dpop::{dpop_with_nonce, is_dpop_error, request_dpop};
 
         let access = self.access(id).await?;
         let url = reqwest::Url::parse(&format!("{}/xrpc/{method}", access.pds))?;
-        let (proof, header, claims) =
-            request_dpop(&access.dpop_key, "POST", url.as_str(), &access.access_token)?;
-        let client = ClientBuilder::new(self.http.clone())
-            .with(ChainMiddleware::new(DpopRetry::new(
-                header,
-                claims,
-                access.dpop_key.clone(),
-                false,
-            )))
-            .build();
-        let response = client
-            .post(url)
-            .header("Authorization", format!("DPoP {}", access.access_token))
-            .header("DPoP", proof)
-            .header("Content-Type", "application/json")
-            .body(body.to_vec())
-            .send()
-            .await?;
-        let status = response.status().as_u16();
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
-        let body = response.bytes().await?.to_vec();
-        Ok(Reply {
-            status,
-            content_type,
-            body,
-        })
+        let host = url.host_str().unwrap_or_default().to_owned();
+        let token = access.access_token.as_str();
+
+        // The DPoP handshake by hand, so each leg can be logged: send with
+        // the last nonce this host gave us (or none); if challenged, sign
+        // again with the nonce it sent and try once more.
+        let mut nonce = self
+            .nonces
+            .lock()
+            .map(|nonces| nonces.get(&host).cloned())
+            .unwrap_or_default();
+        let mut legs = Vec::new();
+        let mut leg = 0;
+        loop {
+            leg += 1;
+            let (proof, _, _) = match &nonce {
+                Some(nonce) => {
+                    dpop_with_nonce(&access.dpop_key, "POST", url.as_str(), Some(token), nonce)?
+                }
+                None => request_dpop(&access.dpop_key, "POST", url.as_str(), token)?,
+            };
+            let response = self
+                .http
+                .post(url.clone())
+                .header("Authorization", format!("DPoP {token}"))
+                .header("DPoP", &proof)
+                .header("Content-Type", "application/json")
+                .body(body.to_vec())
+                .send()
+                .await?;
+            let status = response.status().as_u16();
+            let fresh = response
+                .headers()
+                .get("DPoP-Nonce")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            if let (Some(fresh), Ok(mut nonces)) = (&fresh, self.nonces.lock()) {
+                nonces.insert(host.clone(), fresh.clone());
+            }
+            let challenged = (status == 401 || status == 400)
+                && response
+                    .headers()
+                    .get("WWW-Authenticate")
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(is_dpop_error);
+            legs.push(format!(
+                "leg{leg}:{status}{}{}{}",
+                if nonce.is_some() { "+nonce" } else { "" },
+                if challenged { ":challenge" } else { "" },
+                if fresh.is_some() { ":fresh" } else { "" },
+            ));
+            if challenged && leg == 1 && fresh.is_some() {
+                nonce = fresh;
+                continue;
+            }
+
+            let headers = response
+                .headers()
+                .iter()
+                .map(|(name, value)| match name.as_str() {
+                    "server" | "via" | "www-authenticate" | "content-length" | "connection" => {
+                        format!("{name}={}", value.to_str().unwrap_or("?"))
+                    }
+                    other => other.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let content_type = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            // Lengths only, and the legs, for logs.
+            let sent = format!(
+                "auth={} dpop={} host={host} {}",
+                token.len(),
+                proof.len(),
+                legs.join(" ")
+            );
+            let body = response.bytes().await?.to_vec();
+            return Ok(Reply {
+                status,
+                content_type,
+                headers,
+                sent,
+                body,
+            });
+        }
     }
 
     /// A GET to an XRPC method on the user's PDS with the session's
