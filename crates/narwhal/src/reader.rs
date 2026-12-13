@@ -1,6 +1,8 @@
 //! The reading pane: a header (subject, sender, recipients, date) over the
 //! body. Markdown goes through `TextView`; plain text keeps its line breaks.
 
+use std::rc::Rc;
+
 use fixtures::{BodyFormat, ContactId, MailStore, MessageId};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, text::TextView, tooltip::Tooltip, v_flex};
@@ -89,98 +91,143 @@ impl Shell {
                 .into_any_element();
         };
 
-        if self.store.message(id).format == BodyFormat::Rfc822 {
-            return self.render_mail(id, cx);
+        let store = self.store.clone();
+        let mut wanted = Vec::new();
+        let element = render_message(&store, &mut self.reader, id, &mut |id| wanted.push(id), cx);
+        for id in wanted {
+            self.request_body(id);
         }
+        element
+    }
+}
 
-        // Bodies are generated on demand; keep the open one between frames.
-        if self.body.as_ref().is_none_or(|(cached, _)| *cached != id) {
-            self.body = Some((id, self.store.body(id).into()));
-        }
-        let body = self.body.as_ref().expect("just filled").1.clone();
+/// What one view of a message keeps between frames: its scroll position and
+/// the open body, parsed once. The reading pane has one, and so does each
+/// message window.
+#[derive(Default)]
+pub(crate) struct ReaderState {
+    pub(crate) scroll: ScrollHandle,
+    pub(crate) body: Option<(MessageId, SharedString)>,
+    /// The open real message, parsed (see [`crate::mail_body`]).
+    pub(crate) mail: Option<(MessageId, Rc<crate::mail_body::OpenMail>)>,
+}
 
-        let m = self.store.message(id);
-        let header = render_header(&HeaderData::new(&self.store, id), cx);
-        let t = cx.tokens();
-        let rd = t.components.reader.clone();
-        let ty = t.typography.reader.clone();
+impl ReaderState {
+    /// Back to the top, for a newly opened message.
+    pub(crate) fn scroll_to_top(&self) {
+        self.scroll.set_offset(point(px(0.), px(0.)));
+    }
 
-        let body = match m.format {
-            BodyFormat::Rfc822 => unreachable!("handled above"),
-            BodyFormat::Markdown => div()
+    /// Scroll by `by(page)` pixels, clamped to the content.
+    pub(crate) fn scroll_by(&self, by: impl Fn(f32) -> f32) {
+        let handle = &self.scroll;
+        let page = f32::from(handle.bounds().size.height) * 0.85;
+        let max = f32::from(handle.max_offset().y);
+        let y = (-f32::from(handle.offset().y) + by(page)).clamp(0., max);
+        handle.set_offset(point(px(0.), px(-y)));
+    }
+}
+
+/// One message, header and body, for the reading pane or a message window.
+/// A comail message whose body isn't downloaded yet calls `request_body`.
+pub(crate) fn render_message(
+    store: &MailStore,
+    state: &mut ReaderState,
+    id: MessageId,
+    request_body: &mut dyn FnMut(MessageId),
+    cx: &mut App,
+) -> AnyElement {
+    if store.message(id).format == BodyFormat::Rfc822 {
+        return crate::mail_body::render_mail(store, state, id, request_body, cx);
+    }
+
+    // Bodies are generated on demand; keep the open one between frames.
+    if state.body.as_ref().is_none_or(|(cached, _)| *cached != id) {
+        state.body = Some((id, store.body(id).into()));
+    }
+    let body = state.body.as_ref().expect("just filled").1.clone();
+
+    let m = store.message(id);
+    let header = render_header(&HeaderData::new(store, id), cx);
+    let t = cx.tokens();
+    let rd = t.components.reader.clone();
+    let ty = t.typography.reader.clone();
+
+    let body = match m.format {
+        BodyFormat::Rfc822 => unreachable!("handled above"),
+        BodyFormat::Markdown => div()
+            .text_role(&ty.body)
+            .text_color(rd.body)
+            .child(TextView::markdown(("body", id.0), body).selectable(true))
+            .into_any_element(),
+        BodyFormat::Plain => {
+            let (own, quote) = split_quote(&body);
+            v_flex()
+                .gap_5()
                 .text_role(&ty.body)
                 .text_color(rd.body)
-                .child(TextView::markdown(("body", id.0), body).selectable(true))
-                .into_any_element(),
-            BodyFormat::Plain => {
-                let (own, quote) = split_quote(&body);
-                v_flex()
-                    .gap_5()
-                    .text_role(&ty.body)
-                    .text_color(rd.body)
-                    .child(div().child(own))
-                    .when_some(quote, |col, (attribution, quoted)| {
-                        col.child(
-                            v_flex()
-                                .gap_3()
-                                .pt_4()
-                                .border_t_1()
-                                .border_color(rd.rule)
-                                .child(
-                                    div()
-                                        .text_role(&ty.meta)
-                                        .text_color(rd.meta)
-                                        .child(attribution),
-                                )
-                                .child(
-                                    div()
-                                        .pl_4()
-                                        .border_l_2()
-                                        .border_color(rd.quote_rule)
-                                        .text_color(rd.quote_text)
-                                        .child(quoted),
-                                ),
-                        )
-                    })
-                    .into_any_element()
-            }
-        };
-        let attachments = m
-            .attachments
-            .iter()
-            .map(AttachmentData::from)
-            .enumerate()
-            .map(|(ix, a)| attachment_card(ix, &a, cx));
-        let body = v_flex()
-            .gap_6()
-            .child(body)
-            .children(attachments)
-            .into_any_element();
-        let measure = reader_measure(cx);
+                .child(div().child(own))
+                .when_some(quote, |col, (attribution, quoted)| {
+                    col.child(
+                        v_flex()
+                            .gap_3()
+                            .pt_4()
+                            .border_t_1()
+                            .border_color(rd.rule)
+                            .child(
+                                div()
+                                    .text_role(&ty.meta)
+                                    .text_color(rd.meta)
+                                    .child(attribution),
+                            )
+                            .child(
+                                div()
+                                    .pl_4()
+                                    .border_l_2()
+                                    .border_color(rd.quote_rule)
+                                    .text_color(rd.quote_text)
+                                    .child(quoted),
+                            ),
+                    )
+                })
+                .into_any_element()
+        }
+    };
+    let attachments = m
+        .attachments
+        .iter()
+        .map(AttachmentData::from)
+        .enumerate()
+        .map(|(ix, a)| attachment_card(ix, &a, cx));
+    let body = v_flex()
+        .gap_6()
+        .child(body)
+        .children(attachments)
+        .into_any_element();
+    let measure = reader_measure(cx);
 
-        div()
-            .id("reader")
-            .size_full()
-            .bg(cx.tokens().components.reader.background)
-            .overflow_y_scroll()
-            .track_scroll(&self.reader_scroll)
-            .child(
-                v_flex()
-                    .w_full()
-                    .font_family(crate::theme::font(
-                        &cx.tokens().typography.fonts.reading,
-                        cx,
-                    ))
-                    .max_w(measure)
-                    .px_8()
-                    .py_6()
-                    .gap_6()
-                    .child(header)
-                    .child(body),
-            )
-            .children(crate::reader_timing::marker())
-            .into_any_element()
-    }
+    div()
+        .id("reader")
+        .size_full()
+        .bg(cx.tokens().components.reader.background)
+        .overflow_y_scroll()
+        .track_scroll(&state.scroll)
+        .child(
+            v_flex()
+                .w_full()
+                .font_family(crate::theme::font(
+                    &cx.tokens().typography.fonts.reading,
+                    cx,
+                ))
+                .max_w(measure)
+                .px_8()
+                .py_6()
+                .gap_6()
+                .child(header)
+                .child(body),
+        )
+        .children(crate::reader_timing::marker())
+        .into_any_element()
 }
 
 /// The reading column: as wide as the reader pane, which stops growing at

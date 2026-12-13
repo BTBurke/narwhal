@@ -175,7 +175,7 @@ impl Shell {
                         height,
                     )
                     .selected(this.selection.contains(id))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         let m = event.modifiers();
                         let kind = if m.shift {
                             ClickKind::Extend
@@ -185,6 +185,10 @@ impl Shell {
                             ClickKind::Replace
                         };
                         this.click_message(id, kind, cx);
+                        // A double-click opens the message in its own window.
+                        if event.click_count() >= 2 && kind == ClickKind::Replace {
+                            this.open_message_window(window, cx).ok();
+                        }
                     }))
                     .into_any_element(),
                 })

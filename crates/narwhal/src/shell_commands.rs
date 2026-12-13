@@ -58,6 +58,36 @@ impl Shell {
         }
     }
 
+    /// Run a message window's pipeline here, on its message (`id`) rather
+    /// than the selection. A picker it opens (move to folder…) opens in
+    /// this window, which comes to the front for it.
+    pub(crate) fn run_for(
+        &mut self,
+        id: MessageId,
+        steps: Vec<Step>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.target_override = Some(id);
+        self.run_steps(steps, window, cx);
+        if self.palette_mode.is_some() {
+            window.activate_window();
+        }
+    }
+
+    /// Open the message under the cursor in a window of its own.
+    pub(crate) fn open_message_window(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> StepResult {
+        let id = self.selection.primary().ok_or("no message selected")?;
+        let shell = cx.entity();
+        let main = window.window_handle();
+        cx.defer(move |cx| crate::message_window::MessageWindow::open(&shell, id, main, cx));
+        Ok(Flow::Continue)
+    }
+
     pub(crate) fn run_steps(
         &mut self,
         steps: Vec<Step>,
@@ -86,6 +116,7 @@ impl Shell {
     /// End of a pipeline: drop selected messages that left the folder, and
     /// move to the next one if that emptied the selection.
     pub(crate) fn settle(&mut self, cx: &mut Context<Self>) {
+        self.target_override = None;
         let from = self.settle_from.take();
         let Some(folder) = self.folder else {
             return;
@@ -206,6 +237,7 @@ impl Shell {
             FocusNextPane => self.cycle_pane(1, window, cx),
             FocusPreviousPane => self.cycle_pane(-1, window, cx),
             FocusSearch => Err("search isn't built yet".into()),
+            OpenMessage => self.open_message_window(window, cx),
 
             ScrollDown => self.scroll_reader(|_| LINE),
             ScrollUp => self.scroll_reader(|_| -LINE),
@@ -337,6 +369,9 @@ impl Shell {
     }
 
     fn targets(&self) -> Result<Vec<MessageId>, String> {
+        if let Some(id) = self.target_override {
+            return Ok(vec![id]);
+        }
         let ids = self.selection.ids();
         if ids.is_empty() {
             return Err("no message selected".into());
@@ -465,7 +500,7 @@ impl Shell {
         self.selection
             .click(id, kind, self.store.messages_in(folder));
         if self.selection.primary() != before {
-            self.reader_scroll.set_offset(point(px(0.), px(0.)));
+            self.reader.scroll_to_top();
         }
         self.reveal = Some(id);
     }
@@ -557,13 +592,20 @@ impl Shell {
         if pane == Pane::Folders && !self.sidebar_open(window) {
             self.toggle_sidebar(window, cx);
         }
+        // No reading pane in a narrow window: the message opens in its own.
+        if pane == Pane::Reader && !self.reader_docked(window) {
+            return self.open_message_window(window, cx);
+        }
         self.pane_focus(pane).focus(window, cx);
         cx.notify();
         Ok(Flow::Continue)
     }
 
     fn cycle_pane(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) -> StepResult {
-        let mut panes = vec![Pane::List, Pane::Reader];
+        let mut panes = vec![Pane::List];
+        if self.reader_docked(window) {
+            panes.push(Pane::Reader);
+        }
         if self.sidebar_open(window) {
             panes.insert(0, Pane::Folders);
         }
@@ -579,11 +621,7 @@ impl Shell {
 
     /// Scroll the reader by `by(page height)` pixels, down positive.
     fn scroll_reader(&mut self, by: impl Fn(f32) -> f32) -> StepResult {
-        let handle = &self.reader_scroll;
-        let page = f32::from(handle.bounds().size.height) * 0.85;
-        let max = f32::from(handle.max_offset().y);
-        let y = (-f32::from(handle.offset().y) + by(page)).clamp(0., max);
-        handle.set_offset(point(px(0.), px(-y)));
+        self.reader.scroll_by(by);
         Ok(Flow::Continue)
     }
 }

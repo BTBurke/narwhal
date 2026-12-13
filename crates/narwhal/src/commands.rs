@@ -121,6 +121,7 @@ define_commands! {
         FocusSearch "focus-search" "Search mail";
     }
     "Reading" {
+        OpenMessage "open-message" "Open in a new window";
         ScrollDown "scroll-down" "Scroll down";
         ScrollUp "scroll-up" "Scroll up";
         PageDown "page-down" "Page down";

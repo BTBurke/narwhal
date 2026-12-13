@@ -199,7 +199,7 @@ impl Shell {
             .map(|mailbox| mailbox.id);
         self.store = Rc::new(store);
         self.selection = Default::default();
-        self.mail = None;
+        self.reader.mail = None;
         self.store_changed();
     }
 }

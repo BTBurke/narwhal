@@ -8,9 +8,9 @@
 //! when there's room), then the sidebar steps out of the split and toggling
 //! it opens it over the list instead. Neither changes the saved layout.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fixtures::{MailStore, MailboxId, MessageId};
 use gpui_kit::component::{
@@ -46,6 +46,9 @@ pub enum Pane {
 }
 
 const SAVE_DELAY: Duration = Duration::from_millis(400);
+/// How long after the layout sets the list width its resize events are the
+/// layout's, not a drag.
+const SYNC_SETTLE: Duration = Duration::from_millis(500);
 /// Height of the strip above each pane that shows which one has focus.
 const FOCUS_STRIP: f32 = 3.;
 
@@ -65,11 +68,13 @@ pub struct Shell {
     pub(crate) body_requests: Option<mailsync::BodyRequests>,
     /// Messages whose body the reader has already asked for.
     pub(crate) requested_bodies: HashSet<MessageId>,
-    /// The viewport size the layout last drew at, to log when it changes.
-    laid_out_at: Option<Size<Pixels>>,
+    /// The viewport size and pane width the layout last drew at, to log
+    /// when they change (the frame's insets change the panes' width too).
+    laid_out_at: Option<(Size<Pixels>, f32)>,
     /// The list width the layout last applied itself (`sync_list_width`),
-    /// so the resize event that follows isn't saved as the user's choice.
-    list_synced: Option<f32>,
+    /// and when, so the resize events that follow aren't saved as the
+    /// user's choice.
+    list_synced: Option<(f32, Instant)>,
     pub(crate) layout: LayoutState,
     panes: Entity<ResizableState>,
     pub(crate) folder: Option<MailboxId>,
@@ -83,10 +88,20 @@ pub struct Shell {
     pub(crate) entries: Rc<Vec<Entry>>,
     /// Folder groups folded away in the sidebar.
     pub(crate) collapsed: HashSet<MailboxId>,
-    pub(crate) reader_scroll: ScrollHandle,
-    pub(crate) body: Option<(MessageId, SharedString)>,
-    /// The open real message, parsed (see [`crate::mail_body`]).
-    pub(crate) mail: Option<(MessageId, Rc<crate::mail_body::OpenMail>)>,
+    /// The reading pane's scroll position and open body.
+    pub(crate) reader: crate::reader::ReaderState,
+    /// Messages open in windows of their own; closed ones drop out when the
+    /// next one opens.
+    pub(crate) message_windows: Vec<(
+        AnyWindowHandle,
+        WeakEntity<crate::message_window::MessageWindow>,
+    )>,
+    /// Bumped for a message each time its body arrives, so a message window
+    /// knows to parse it again.
+    pub(crate) body_versions: HashMap<MessageId, u64>,
+    /// While a message window's command runs here: the message it acts on,
+    /// in place of the selection. Cleared when the pipeline ends.
+    pub(crate) target_override: Option<MessageId>,
     /// Bumped when the store changes, so the list rebuilds its entries.
     pub(crate) list_revision: u64,
     /// A message to scroll into view on the next frame.
@@ -215,9 +230,10 @@ impl Shell {
             list_key: None,
             entries: Rc::new(Vec::new()),
             collapsed: HashSet::new(),
-            reader_scroll: ScrollHandle::new(),
-            body: None,
-            mail: None,
+            reader: crate::reader::ReaderState::default(),
+            message_windows: Vec::new(),
+            body_versions: HashMap::new(),
+            target_override: None,
             list_revision: 0,
             reveal: None,
             keymap,
@@ -344,10 +360,13 @@ impl Shell {
                         return;
                     }
                     self.store_changed();
+                    for &id in &changed {
+                        *self.body_versions.entry(id).or_default() += 1;
+                    }
                     let reading = self.reading();
                     if reading.is_some_and(|id| changed.contains(&id)) {
                         // The reader rebuilds from the body that just arrived.
-                        self.mail = None;
+                        self.reader.mail = None;
                         if let Some(id) = reading {
                             self.requested_bodies.remove(&id);
                         }
@@ -409,14 +428,27 @@ impl Shell {
         px_f32(window.viewport_size().width - frame.left - frame.right) - 2.
     }
 
-    /// Too small for the sidebar even with the list at its minimum.
-    fn is_narrow(&self, window: &Window) -> bool {
+    /// Too narrow for a reading pane beside the folders and the list: the
+    /// window shows the folders and the list, and a message opens in a
+    /// window of its own.
+    pub(crate) fn is_narrow(&self, window: &Window) -> bool {
         Self::pane_width(window) < self.layout.sidebar_width + LIST_MIN + READER_THREE_PANE
+    }
+
+    /// Whether the reading pane is in the split right now.
+    pub(crate) fn reader_docked(&self, window: &Window) -> bool {
+        !self.is_narrow(window)
+    }
+
+    /// Room for the sidebar beside the list at its minimum; narrower, the
+    /// sidebar opens over the list.
+    fn sidebar_fits(&self, window: &Window) -> bool {
+        Self::pane_width(window) >= self.layout.sidebar_width + LIST_MIN
     }
 
     /// Whether the sidebar is one of the split's panes right now.
     fn sidebar_docked(&self, window: &Window) -> bool {
-        !self.layout.sidebar_collapsed && !self.is_narrow(window)
+        !self.layout.sidebar_collapsed && self.sidebar_fits(window)
     }
 
     /// The widest the list may be this frame while leaving the reader its
@@ -461,7 +493,7 @@ impl Shell {
                 to = target,
                 "list width set by the layout"
             );
-            self.list_synced = Some(target);
+            self.list_synced = Some((target, Instant::now()));
             let panes = self.panes.clone();
             window.defer(cx, move |window, cx| {
                 panes.update(cx, |panes, cx| {
@@ -479,10 +511,14 @@ impl Shell {
         }
         // A width the layout applied itself (the window's surplus, or a cap)
         // is not one the user chose: only a drag changes the saved width.
-        let synced = self.list_synced.is_some_and(|target| {
-            sizes
-                .get(1)
-                .is_some_and(|w| (px_f32(*w) - target).abs() <= 0.5)
+        // The split can pass through other widths on its way to the target
+        // (the reader's minimum pushes back for a frame), so any event soon
+        // after the layout set it counts as the layout's.
+        let synced = self.list_synced.is_some_and(|(target, at)| {
+            at.elapsed() < SYNC_SETTLE
+                || sizes
+                    .get(1)
+                    .is_some_and(|w| (px_f32(*w) - target).abs() <= 0.5)
         });
         debug!(
             sidebar = sizes.first().map_or(0., |w| px_f32(*w)),
@@ -491,8 +527,12 @@ impl Shell {
             synced,
             "panes resized"
         );
+        // Without a reading pane (a narrow window) the list fills the
+        // window: not a width to keep either.
+        let reader_shown = sizes.get(2).is_some_and(|w| px_f32(*w) > 0.);
         if let Some(&w) = sizes.get(1).filter(|w| px_f32(**w) >= LIST_MIN)
             && !synced
+            && reader_shown
         {
             self.layout.list_width = px_f32(w).min(LIST_MAX);
         }
@@ -518,7 +558,7 @@ impl Shell {
         if self.sidebar_open(window) && self.focused_pane(window, cx) == Some(Pane::Folders) {
             self.list_focus.focus(window, cx);
         }
-        if self.is_narrow(window) {
+        if !self.sidebar_fits(window) {
             self.sidebar_overlay = !self.sidebar_overlay;
         } else {
             self.layout.sidebar_collapsed = !self.layout.sidebar_collapsed;
@@ -579,7 +619,7 @@ impl Shell {
         self.selection
             .click(id, kind, self.store.messages_in(folder));
         if self.selection.primary() != before {
-            self.reader_scroll.set_offset(point(px(0.), px(0.)));
+            self.reader.scroll_to_top();
         }
         cx.notify();
     }
@@ -760,9 +800,12 @@ impl Shell {
 
     fn render_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let docked = self.sidebar_docked(window);
+        let reader_docked = self.reader_docked(window);
         let list_target = self.list_target(window);
         let list_max = self.list_max(window).max(list_target);
-        self.sync_list_width(list_target, window, cx);
+        if reader_docked {
+            self.sync_list_width(list_target, window, cx);
+        }
         let reader_min = if docked {
             READER_THREE_PANE
         } else {
@@ -775,7 +818,11 @@ impl Shell {
         };
         let sidebar = self.render_sidebar(window, cx).into_any_element();
         let list = self.render_message_list(window, cx);
-        let reader = self.render_reader(window, cx).into_any_element();
+        let reader = if reader_docked {
+            self.render_reader(window, cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
         let k = &cx.tokens().components;
         let (sidebar_bg, sidebar_border, border) =
             (k.sidebar.background, k.sidebar.border, k.reader.border);
@@ -797,15 +844,22 @@ impl Shell {
                             .child(self.pane_frame(Pane::Folders, focused, strip, sidebar)),
                     ),
             )
+            .child({
+                let panel =
+                    resizable_panel().child(self.pane_frame(Pane::List, focused, strip, list));
+                if reader_docked {
+                    panel
+                        .size(px(self.layout.list_width))
+                        .size_range(px(LIST_MIN)..px(list_max))
+                        .fixed()
+                } else {
+                    // No reading pane: the list takes the rest of the window.
+                    panel.size_range(px(LIST_MIN)..px(f32::MAX))
+                }
+            })
             .child(
                 resizable_panel()
-                    .size(px(self.layout.list_width))
-                    .size_range(px(LIST_MIN)..px(list_max))
-                    .fixed()
-                    .child(self.pane_frame(Pane::List, focused, strip, list)),
-            )
-            .child(
-                resizable_panel()
+                    .visible(reader_docked)
                     .size_range(px(reader_min)..px(READER_MAX))
                     .child(
                         div()
@@ -915,20 +969,26 @@ impl Focusable for Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        if self.laid_out_at != Some(viewport) {
-            self.laid_out_at = Some(viewport);
+        let laid_out = (viewport, Self::pane_width(window));
+        if self.laid_out_at != Some(laid_out) {
+            self.laid_out_at = Some(laid_out);
             debug!(
                 viewport_width = f32::from(viewport.width),
                 viewport_height = f32::from(viewport.height),
                 pane_width = Self::pane_width(window),
                 narrow = self.is_narrow(window),
+                sidebar_fits = self.sidebar_fits(window),
                 sidebar_docked = self.sidebar_docked(window),
                 "layout at a new size"
             );
         }
-        // Leaving narrow mode puts the sidebar back in the split.
-        if self.sidebar_overlay && !self.is_narrow(window) {
+        // Room again for the sidebar puts it back in the split.
+        if self.sidebar_overlay && self.sidebar_fits(window) {
             self.sidebar_overlay = false;
+        }
+        // The reading pane left the split: its focus goes to the list.
+        if !self.reader_docked(window) && self.reader_focus.contains_focused(window, cx) {
+            self.list_focus.focus(window, cx);
         }
         // The problem dialog holds the keys while it is open.
         if self.problems.is_open() && !self.problem_focus.contains_focused(window, cx) {

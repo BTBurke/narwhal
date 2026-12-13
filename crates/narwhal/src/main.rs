@@ -12,6 +12,7 @@ mod keymap;
 mod layout_state;
 mod mail_body;
 mod message_list;
+mod message_window;
 mod palette;
 mod problem_dialog;
 mod problems;

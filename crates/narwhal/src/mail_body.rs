@@ -10,7 +10,7 @@
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
-use fixtures::MessageId;
+use fixtures::{MailStore, MessageId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::markdown_ast::Node;
 use gpui_kit::component::{Icon, h_flex, text::TextView, tooltip::Tooltip, v_flex};
@@ -21,7 +21,9 @@ use std::rc::Rc;
 use mailbody::{IMAGE_FENCE, ImageBlock, ReaderBody, TABLE_FENCE, TableCell};
 use serde::{Deserialize, Serialize};
 
-use crate::reader::{AttachmentData, HeaderData, attachment_card, reader_measure, render_header};
+use crate::reader::{
+    AttachmentData, HeaderData, ReaderState, attachment_card, reader_measure, render_header,
+};
 use crate::remote_images::{self, ImageState};
 
 use crate::theme::{ActiveTokens as _, TextRole as _};
@@ -450,129 +452,142 @@ fn render_table(node: &gpui_kit::base::MarkdownNode, _: &mut Window, cx: &mut Ap
     v_flex().my_1().children(row_els).into_any_element()
 }
 
-impl crate::shell::Shell {
-    /// The open real message, parsed once and kept while it stays open.
-    fn open_mail(&mut self, id: MessageId, cx: &mut Context<Self>) -> Option<Rc<OpenMail>> {
-        if self.mail.as_ref().is_none_or(|(cached, _)| *cached != id) {
-            let raw = self.store.raw(id)?;
-            let header = HeaderData::new(&self.store, id);
-            let attachments = self
-                .store
-                .message(id)
-                .attachments
-                .iter()
-                .map(AttachmentData::from)
-                .collect();
-            let markdown = OpenMail::markdown(&raw, header, attachments);
-            let state = cx.new(|cx| gpui_kit::base::TextViewState::markdown(&markdown, cx));
-            self.mail = Some((
-                id,
-                Rc::new(OpenMail {
-                    state,
-                    images_seen: std::cell::Cell::new(remote_images::generation(cx)),
-                }),
-            ));
-        }
-        self.mail.as_ref().map(|(_, m)| m.clone())
+/// The open real message, parsed once and kept while it stays open.
+fn open_mail(
+    store: &MailStore,
+    state: &mut ReaderState,
+    id: MessageId,
+    cx: &mut App,
+) -> Option<Rc<OpenMail>> {
+    if state.mail.as_ref().is_none_or(|(cached, _)| *cached != id) {
+        let raw = store.raw(id)?;
+        let header = HeaderData::new(store, id);
+        let attachments = store
+            .message(id)
+            .attachments
+            .iter()
+            .map(AttachmentData::from)
+            .collect();
+        let markdown = OpenMail::markdown(&raw, header, attachments);
+        let text = cx.new(|cx| gpui_kit::base::TextViewState::markdown(&markdown, cx));
+        state.mail = Some((
+            id,
+            Rc::new(OpenMail {
+                state: text,
+                images_seen: std::cell::Cell::new(remote_images::generation(cx)),
+            }),
+        ));
     }
+    state.mail.as_ref().map(|(_, m)| m.clone())
+}
 
-    /// The reading pane for a real message. The whole message, header
-    /// included, is one `TextView` in its virtualised list mode: laying out
-    /// a long newsletter in full every frame ran at 35-40 fps in release,
-    /// the list at 55-60.
-    pub(crate) fn render_mail(&mut self, id: MessageId, cx: &mut Context<Self>) -> AnyElement {
-        if self.store.raw(id).is_none_or(|raw| raw.is_empty()) {
-            // A comail message whose body the local store hasn't downloaded
-            // yet: show its header and ask the sync worker for the body.
-            self.request_body(id);
-            return self.render_body_pending(id, cx);
-        }
-        let Some(mail) = self.open_mail(id, cx) else {
-            return div().into_any_element();
-        };
-        // An image arrived (or started loading): its block changed height,
-        // which the list only learns by measuring again.
-        let generation = remote_images::generation(cx);
-        if mail.images_seen.replace(generation) != generation {
-            mail.state
-                .update(cx, |state, cx| state.invalidate_inline_layout(cx));
-        }
-        let t = cx.tokens();
-        let rd = t.components.reader.clone();
-        let ty = t.typography.reader.clone();
-        let body = TextView::new(&mail.state)
-            .selectable(true)
-            // Mail HTML is untrusted; the converter escapes it, and this
-            // keeps anything that slips through as text.
-            .markdown_extensions(gpui_kit::base::MarkdownExtensions::default().raw_html(false))
-            .link_tooltip(|url, window, cx| url_tooltip(url, window, cx))
-            .markdown_block_parser(parse_fence)
-            .markdown_block_renderer(HEADER_FENCE, render_header_block)
-            .markdown_block_renderer(IMAGE_FENCE, render_images)
-            .markdown_block_renderer(TABLE_FENCE, render_table)
-            .markdown_block_renderer(ATTACHMENTS_FENCE, render_attachments)
-            .markdown_block_renderer(END_FENCE, |_, _, _| div().h_6())
-            .scrollable(true)
-            // The scrollbar overlays the list, which clips its rows short
-            // of their laid-out width; keep text clear of it.
-            .pr_4();
-        v_flex()
-            .id("reader")
-            .size_full()
-            .bg(rd.background)
-            .font_family(crate::theme::font(
-                &cx.tokens().typography.fonts.reading,
-                cx,
-            ))
-            .child(
-                div()
-                    .size_full()
-                    .max_w(reader_measure(cx))
-                    .pl_8()
-                    .pr_4()
-                    .text_role(&ty.body)
-                    .text_color(rd.body)
-                    .child(body),
-            )
-            .children(crate::reader_timing::marker())
-            .into_any_element()
+/// The reading pane for a real message. The whole message, header
+/// included, is one `TextView` in its virtualised list mode: laying out
+/// a long newsletter in full every frame ran at 35-40 fps in release,
+/// the list at 55-60.
+pub(crate) fn render_mail(
+    store: &MailStore,
+    state: &mut ReaderState,
+    id: MessageId,
+    request_body: &mut dyn FnMut(MessageId),
+    cx: &mut App,
+) -> AnyElement {
+    if store.raw(id).is_none_or(|raw| raw.is_empty()) {
+        // A comail message whose body the local store hasn't downloaded
+        // yet: show its header and ask the sync worker for the body.
+        request_body(id);
+        return render_body_pending(store, state, id, cx);
     }
+    let Some(mail) = open_mail(store, state, id, cx) else {
+        return div().into_any_element();
+    };
+    // An image arrived (or started loading): its block changed height,
+    // which the list only learns by measuring again.
+    let generation = remote_images::generation(cx);
+    if mail.images_seen.replace(generation) != generation {
+        mail.state
+            .update(cx, |state, cx| state.invalidate_inline_layout(cx));
+    }
+    let t = cx.tokens();
+    let rd = t.components.reader.clone();
+    let ty = t.typography.reader.clone();
+    let body = TextView::new(&mail.state)
+        .selectable(true)
+        // Mail HTML is untrusted; the converter escapes it, and this
+        // keeps anything that slips through as text.
+        .markdown_extensions(gpui_kit::base::MarkdownExtensions::default().raw_html(false))
+        .link_tooltip(|url, window, cx| url_tooltip(url, window, cx))
+        .markdown_block_parser(parse_fence)
+        .markdown_block_renderer(HEADER_FENCE, render_header_block)
+        .markdown_block_renderer(IMAGE_FENCE, render_images)
+        .markdown_block_renderer(TABLE_FENCE, render_table)
+        .markdown_block_renderer(ATTACHMENTS_FENCE, render_attachments)
+        .markdown_block_renderer(END_FENCE, |_, _, _| div().h_6())
+        .scrollable(true)
+        // The scrollbar overlays the list, which clips its rows short
+        // of their laid-out width; keep text clear of it.
+        .pr_4();
+    v_flex()
+        .id("reader")
+        .size_full()
+        .bg(rd.background)
+        .font_family(crate::theme::font(
+            &cx.tokens().typography.fonts.reading,
+            cx,
+        ))
+        .child(
+            div()
+                .size_full()
+                .max_w(reader_measure(cx))
+                .pl_8()
+                .pr_4()
+                .text_role(&ty.body)
+                .text_color(rd.body)
+                .child(body),
+        )
+        .children(crate::reader_timing::marker())
+        .into_any_element()
+}
 
-    /// A comail message whose body is still downloading: its header, then a
-    /// short placeholder in place of the body.
-    fn render_body_pending(&self, id: MessageId, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let rd = t.components.reader.clone();
-        let ty = t.typography.reader.clone();
-        let header = render_header(&HeaderData::new(&self.store, id), cx);
-        div()
-            .id("reader")
-            .size_full()
-            .bg(rd.background)
-            .overflow_y_scroll()
-            .track_scroll(&self.reader_scroll)
-            .child(
-                v_flex()
-                    .w_full()
-                    .font_family(crate::theme::font(
-                        &cx.tokens().typography.fonts.reading,
-                        cx,
-                    ))
-                    .max_w(reader_measure(cx))
-                    .px_8()
-                    .py_6()
-                    .gap_6()
-                    .child(header)
-                    .child(
-                        div()
-                            .text_role(&ty.body)
-                            .text_color(rd.meta)
-                            .child("Downloading this message…"),
-                    ),
-            )
-            .children(crate::reader_timing::marker())
-            .into_any_element()
-    }
+/// A comail message whose body is still downloading: its header, then a
+/// short placeholder in place of the body.
+fn render_body_pending(
+    store: &MailStore,
+    state: &ReaderState,
+    id: MessageId,
+    cx: &mut App,
+) -> AnyElement {
+    let t = cx.tokens();
+    let rd = t.components.reader.clone();
+    let ty = t.typography.reader.clone();
+    let header = render_header(&HeaderData::new(store, id), cx);
+    div()
+        .id("reader")
+        .size_full()
+        .bg(rd.background)
+        .overflow_y_scroll()
+        .track_scroll(&state.scroll)
+        .child(
+            v_flex()
+                .w_full()
+                .font_family(crate::theme::font(
+                    &cx.tokens().typography.fonts.reading,
+                    cx,
+                ))
+                .max_w(reader_measure(cx))
+                .px_8()
+                .py_6()
+                .gap_6()
+                .child(header)
+                .child(
+                    div()
+                        .text_role(&ty.body)
+                        .text_color(rd.meta)
+                        .child("Downloading this message…"),
+                ),
+        )
+        .children(crate::reader_timing::marker())
+        .into_any_element()
 }
 
 /// Above the body: the sender's hosted copy, then the images line.

@@ -1,0 +1,303 @@
+//! A message in a window of its own: double-click a message, or open it
+//! (`open-message`, Enter) when the window is too narrow for a reading pane.
+//!
+//! The window shares the main window's store and write path: its message
+//! commands (archive, move, delete, read, star) run in the main window with
+//! this message as their target, so they are queued and confirmed by sync
+//! like any other change. The window closes when its message leaves the
+//! folder it was opened from or is deleted, by a command here, one in the
+//! main window, or sync. One window per message: opening it again raises it.
+
+use std::cell::Cell;
+
+use fixtures::{MailboxId, MessageId};
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::*;
+use tracing::debug;
+
+use crate::band::Band;
+use crate::commands::{self, Cmd, Run, Step};
+use crate::reader::{ReaderState, render_message};
+use crate::shell::Shell;
+use crate::theme::{ActiveTokens as _, TextRole as _};
+
+/// Scroll step for the line-scroll commands, as in the reading pane.
+const LINE: f32 = 40.;
+
+pub(crate) struct MessageWindow {
+    shell: WeakEntity<Shell>,
+    /// The main window, where this window's message commands run.
+    main: AnyWindowHandle,
+    id: MessageId,
+    /// The folder the message was in when opened; it closes when it leaves.
+    folder: MailboxId,
+    reader: ReaderState,
+    /// The shell's body version for `id` the open body was parsed from.
+    body_version: u64,
+    focus: FocusHandle,
+    /// Set once the window asked to close, so it asks only once.
+    closing: Cell<bool>,
+    _observe: Subscription,
+}
+
+impl MessageWindow {
+    /// Open `id` in a window, or raise the window that already shows it.
+    pub(crate) fn open(shell: &Entity<Shell>, id: MessageId, main: AnyWindowHandle, cx: &mut App) {
+        let open = shell.read(cx).message_windows.clone();
+        let mut live = Vec::new();
+        let mut raised = false;
+        for (handle, view) in open {
+            // A closed window's view is gone.
+            let Some(shows) = view.upgrade().map(|v| v.read(cx).id) else {
+                continue;
+            };
+            if shows == id && !raised {
+                raised = handle
+                    .update(cx, |_, window, _| window.activate_window())
+                    .is_ok();
+            }
+            live.push((handle, view));
+        }
+        if !raised {
+            match Self::open_new(shell, id, main, cx) {
+                Ok((handle, view)) => live.push((handle, view.downgrade())),
+                Err(err) => tracing::warn!(error = %err, "could not open a message window"),
+            }
+        }
+        debug!(
+            message = id.0,
+            raised,
+            windows = live.len(),
+            "open message window"
+        );
+        shell.update(cx, |shell, _| shell.message_windows = live);
+    }
+
+    fn open_new(
+        shell: &Entity<Shell>,
+        id: MessageId,
+        main: AnyWindowHandle,
+        cx: &mut App,
+    ) -> anyhow::Result<(AnyWindowHandle, Entity<MessageWindow>)> {
+        let store = shell.read(cx).store.clone();
+        let title: SharedString = match store.message(id).subject.trim() {
+            "" => "(no subject)".into(),
+            s => s.to_owned().into(),
+        };
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(860.), px(900.)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(420.), px(320.))),
+            app_id: Some("at.narwhal.Narwhal".into()),
+            window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title),
+                traffic_light_position: Some(point(px(16.), px(23.))),
+                ..gpui_kit::component::TitleBar::title_bar_options()
+            }),
+            ..gpui_kit::component::TitleBar::window_options()
+        };
+        let shell = shell.clone();
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| {
+                let focus = cx.focus_handle();
+                focus.focus(window, cx);
+                let observe = cx.observe(&shell, |_, _, cx| cx.notify());
+                let folder = shell.read(cx).store.message(id).mailbox;
+                MessageWindow {
+                    shell: shell.downgrade(),
+                    main,
+                    id,
+                    folder,
+                    reader: ReaderState::default(),
+                    body_version: 0,
+                    focus,
+                    closing: Cell::new(false),
+                    _observe: observe,
+                }
+            })
+        })
+    }
+
+    fn close(&self, window: &mut Window) {
+        if !self.closing.replace(true) {
+            window.remove_window();
+        }
+    }
+
+    /// Show the next (`by` = 1) or previous message in this window's folder.
+    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
+        let store = shell.read(cx).store.clone();
+        let ids = store.messages_in(self.folder);
+        let Some(ix) = ids.iter().position(|&m| m == self.id) else {
+            return;
+        };
+        let Some(&next) = ix.checked_add_signed(by).and_then(|ix| ids.get(ix)) else {
+            return;
+        };
+        self.id = next;
+        self.reader = ReaderState::default();
+        self.body_version = 0;
+        window.set_window_title(store.message(next).subject.trim());
+        cx.notify();
+    }
+
+    fn run_action(&mut self, run: &Run, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
+        let keymap = shell.read(cx).keymap.clone();
+        let steps = match commands::parse(&run.pipeline, &|name| keymap.user(name)) {
+            Ok(steps) => steps,
+            Err(_) => return,
+        };
+        for (i, step) in steps.iter().enumerate() {
+            use Cmd::*;
+            match step.cmd {
+                ScrollDown => self.reader.scroll_by(|_| LINE),
+                ScrollUp => self.reader.scroll_by(|_| -LINE),
+                PageDown => self.reader.scroll_by(|page| page),
+                PageUp => self.reader.scroll_by(|page| -page),
+                ScrollToTop => self.reader.scroll_by(|_| f32::NEG_INFINITY),
+                ScrollToBottom => self.reader.scroll_by(|_| f32::INFINITY),
+                NextMessage => self.step(1, window, cx),
+                PreviousMessage => self.step(-1, window, cx),
+                Dismiss => {
+                    self.close(window);
+                    return;
+                }
+                cmd if is_message_command(cmd) => {
+                    // The rest of the pipeline runs in the main window, on
+                    // this message: a chain like [report-spam,
+                    // permanent-delete] stays one pipeline.
+                    let rest: Vec<Step> = steps[i..].to_vec();
+                    let id = self.id;
+                    self.main
+                        .update(cx, |_, window, cx| {
+                            shell.update(cx, |shell, cx| shell.run_for(id, rest, window, cx))
+                        })
+                        .ok();
+                    return;
+                }
+                CommandPalette | Quit | ReloadConfig | SendReport | SignIn | SignOut => {
+                    // App-wide: hand over to the main window.
+                    let rest: Vec<Step> = steps[i..].to_vec();
+                    self.main
+                        .update(cx, |_, window, cx| {
+                            window.activate_window();
+                            shell.update(cx, |shell, cx| shell.run_steps(rest, window, cx))
+                        })
+                        .ok();
+                    return;
+                }
+                // Folder, list and pane commands belong to the main window.
+                _ => {}
+            }
+        }
+        cx.notify();
+    }
+}
+
+/// Commands that act on the selected messages.
+fn is_message_command(cmd: Cmd) -> bool {
+    commands::COMMANDS
+        .iter()
+        .any(|spec| spec.cmd == cmd && spec.group == "Messages")
+}
+
+impl Render for MessageWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(shell) = self.shell.upgrade() else {
+            self.close(window);
+            return div().into_any_element();
+        };
+        let (store, version) = {
+            let shell = shell.read(cx);
+            (
+                shell.store.clone(),
+                shell.body_versions.get(&self.id).copied().unwrap_or(0),
+            )
+        };
+        // Archived, moved or deleted, here or elsewhere: nothing left to show.
+        if !store.exists(self.id) || store.message(self.id).mailbox != self.folder {
+            debug!(
+                message = self.id.0,
+                "message left its folder: closing its window"
+            );
+            self.close(window);
+            return div().into_any_element();
+        }
+        // A body arrived or changed since this one was parsed.
+        if version != self.body_version {
+            self.body_version = version;
+            self.reader.mail = None;
+            self.reader.body = None;
+        }
+
+        let mut wanted = Vec::new();
+        let message = render_message(
+            &store,
+            &mut self.reader,
+            self.id,
+            &mut |id| wanted.push(id),
+            cx,
+        );
+        if !wanted.is_empty() {
+            shell.update(cx, |shell, _| {
+                for id in wanted {
+                    shell.request_body(id);
+                }
+            });
+        }
+
+        let t = cx.tokens();
+        let (bg, fg) = (t.colors.surface.app, t.colors.text.primary);
+        let font = crate::theme::font(&t.typography.fonts.ui, cx);
+        let ui = t.typography.ui.clone();
+        // The subject heads the message; the band says where it's from.
+        let title: SharedString = store.mailbox(self.folder).name.clone().into();
+
+        v_flex()
+            .id("message-window")
+            .key_context("Window")
+            .on_action(cx.listener(Self::run_action))
+            .size_full()
+            .bg(bg)
+            .text_color(fg)
+            .font_family(font)
+            .child(
+                Band::new().child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .px_4()
+                        .text_role(&ui.body)
+                        .child(div().truncate().child(title)),
+                ),
+            )
+            .child(
+                div().flex_1().min_h_0().key_context("Mail").child(
+                    // Focus sits here, so the message view's keys apply
+                    // as well as the mail and window ones above it.
+                    div()
+                        .size_full()
+                        .key_context("MessageView")
+                        .track_focus(&self.focus)
+                        .child(message),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Focusable for MessageWindow {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
