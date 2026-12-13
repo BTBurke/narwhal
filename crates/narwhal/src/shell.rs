@@ -282,11 +282,11 @@ impl Shell {
             }
             AccountEvent::Failed(message) => self.notify_user(message, cx),
             AccountEvent::Sync(event) => match event {
-                mailsync::Event::WriteRejected { reason, .. } => {
-                    self.notify_user(format!("A change was undone: {reason}"), cx);
-                    self.reproject(cx);
-                }
+                // Only a lapsed session needs the user; everything else is
+                // retried by the worker or settled by sync, and is in the log.
+                // A dropped change just shows the confirmed state again.
                 mailsync::Event::Synced { .. }
+                | mailsync::Event::WriteRejected { .. }
                 | mailsync::Event::Changed
                 | mailsync::Event::WriteConfirmed { .. }
                 | mailsync::Event::WriteCorrected { .. } => self.reproject(cx),
@@ -312,8 +312,10 @@ impl Shell {
                     }
                     cx.notify();
                 }
-                mailsync::Event::SignInNeeded => self.notify_user("Sign in again", cx),
-                mailsync::Event::Error(message) => self.notify_user(message, cx),
+                mailsync::Event::SignInNeeded => self.notify_user(
+                    "Your session has lapsed: open the palette and run “Sign in…”",
+                    cx,
+                ),
                 // Progress is only a count; the store's changes come with
                 // `BodyArrived`.
                 _ => {}

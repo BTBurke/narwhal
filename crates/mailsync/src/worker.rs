@@ -206,6 +206,11 @@ fn change_kind(change: &Change) -> &'static str {
     }
 }
 
+/// How many attempts a write the PDS refuses by name (a 4xx with an XRPC
+/// error) gets before the change is dropped: a refusal can be momentary, so
+/// it is tried again, but one the PDS repeats is final.
+const NAMED_REFUSAL_ATTEMPTS: i64 = 3;
+
 impl Worker {
     /// Open the account's cache and prepare to sync it. `sign_in` must already
     /// hold the restored (or freshly signed-in) account.
@@ -586,17 +591,36 @@ impl Worker {
                     "the write answered HTTP {status}"
                 )));
             }
+            // A refusal from the PDS names an XRPC error. A 4xx without one
+            // came from something in between (a proxy that couldn't pass the
+            // request on): the PDS never decided, so the write is retried
+            // like a network failure, for as long as it takes. A named
+            // refusal is retried too, up to NAMED_REFUSAL_ATTEMPTS.
+            let body = response.json::<serde_json::Value>().ok();
+            let name = body
+                .as_ref()
+                .and_then(|body| body["error"].as_str())
+                .unwrap_or_default();
+            if name.is_empty() || intent.attempts + 1 < NAMED_REFUSAL_ATTEMPTS {
+                let _ = self
+                    .cache
+                    .note_error(&intent.operation_id, &format!("HTTP {status} {name}"));
+                warn!(
+                    status,
+                    xrpc_error = if name.is_empty() { "-" } else { name },
+                    "write refused; will retry"
+                );
+                return Err(Failure::Transport(format!(
+                    "the write answered HTTP {status} {name}"
+                )));
+            }
             // The XRPC error name and message say why; they carry no record
             // value (short_text trims them).
-            let why = response
-                .json::<serde_json::Value>()
-                .ok()
-                .map(|body| {
-                    let name = body["error"].as_str().unwrap_or_default();
-                    let message = body["message"].as_str().unwrap_or_default();
-                    format!(": {name} {message}")
-                })
+            let message = body
+                .as_ref()
+                .and_then(|body| body["message"].as_str())
                 .unwrap_or_default();
+            let why = format!(": {name} {message}");
             return self
                 .reject_intent(
                     intent,
@@ -654,7 +678,7 @@ impl Worker {
         self.cache
             .drop_pending(&intent.operation_id)
             .map_err(store)?;
-        warn!(reason, "write rejected");
+        error!(reason, "write rejected; the change is dropped");
         let _ = self.events.send(Event::WriteRejected {
             operation_id: intent.operation_id.clone(),
             reason: short_text(reason),

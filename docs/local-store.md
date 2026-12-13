@@ -287,8 +287,16 @@ when poked through its `Changes` handle (the app calls `poke` after `submit`). F
 
 A transport failure, a 5xx, a 408 or a 429 keeps the intent (its `last_error` says why) and the next
 attempt starts again at step 1, so a write whose response was lost is found by its claim and not
-written twice. A 4xx from the PDS, or a batch `comail` refuses to build, drops the intent (the view
-reverts to confirmed state) with an event carrying a short safe reason. `SignInAgain` stops the
+written twice, for as long as it takes (backoff 5 s doubling to 5 min). A 4xx without an XRPC error
+body is treated the same way: it comes from a proxy in front of the PDS (pds.rip's Caddy answers an
+empty 400 now and then), so the PDS never decided. A 4xx with an XRPC error is retried too, and on
+the third such refusal the intent is dropped; so is one whose batch `comail` refuses to build or
+whose message is gone. A dropped intent reverts the view to confirmed state and sends
+`WriteRejected` with a short safe reason, logged at error level.
+
+The app shows the user none of this: only a lapsed session (`SignInNeeded`) needs them. Transient
+failures are retried, conflicts with newer writes are settled by the correction above, and
+everything is in the log (see "Logs" below). `SignInAgain` stops the
 worker.
 
 The worker reports `Changed` when the view changed, `WriteConfirmed { operation_id }`,

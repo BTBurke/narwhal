@@ -417,14 +417,21 @@ async fn worker(
             return;
         }
     };
-    let host = match mailsync::space_host(&did, &http).await {
-        Ok(host) => host,
-        Err(error) => {
-            error!(error = %format!("{error:#}"), "could not find the mailbox host");
-            let _ = events.send(AccountEvent::Failed(format!(
-                "could not find the mailbox host: {error}"
-            )));
-            return;
+    // Resolving the mailbox host needs the network: a failure is retried
+    // with backoff (sign-out or quit ends the wait), never shown.
+    let mut delay = Duration::from_secs(5);
+    let host = loop {
+        match mailsync::space_host(&did, &http).await {
+            Ok(host) => break host,
+            Err(error) => {
+                warn!(
+                    error = %format!("{error:#}"),
+                    retry_in_s = delay.as_secs(),
+                    "could not find the mailbox host; will retry"
+                );
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(300));
+            }
         }
     };
     debug!(did = %did, host = %host.url, "mailbox host resolved");

@@ -129,6 +129,9 @@ async fn pds_apply_writes(State(pds): State<Pds>, body: Bytes) -> Response {
                 .into_response();
         }
     };
+    if pds.mock.take_bare_refusal() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     match pds.mock.apply_batch(&input) {
         Ok(()) => {
             if pds.mock.take_drop_response() {
@@ -367,6 +370,9 @@ struct RepoState {
     writes_calls: usize,
     /// Answer the next `applyWrites` with this status, without applying it.
     apply_status: Option<u16>,
+    /// Answer the next `applyWrites` calls with a bare 400 (no body, as a
+    /// proxy in front of the PDS does), this many times.
+    bare_refusals: u32,
     /// Drop the connection after the next batch lands.
     drop_response: bool,
     /// Before the next batch lands, another writer's move of the same message
@@ -395,6 +401,7 @@ impl Mock {
             ops_calls: 0,
             writes_calls: 0,
             apply_status: None,
+            bare_refusals: 0,
             drop_response: false,
             overwrite_next: None,
             fail_status: None,
@@ -425,6 +432,13 @@ impl Mock {
 
     fn set(&self, change: impl FnOnce(&mut RepoState)) {
         change(&mut self.0.lock().unwrap());
+    }
+
+    fn take_bare_refusal(&self) -> bool {
+        let mut state = self.0.lock().unwrap();
+        let bare = state.bare_refusals > 0;
+        state.bare_refusals = state.bare_refusals.saturating_sub(1);
+        bare
     }
 
     fn take_drop_response(&self) -> bool {
@@ -1346,7 +1360,7 @@ async fn a_lost_write_response_is_found_by_its_claim() {
 }
 
 #[tokio::test]
-async fn a_400_rejects_the_intent_and_the_view_reverts() {
+async fn a_repeated_400_rejects_the_intent_and_the_view_reverts() {
     with_timeout(async {
         let mut live = live().await;
         live.worker.sync_records().await.expect("the first sync");
@@ -1357,10 +1371,18 @@ async fn a_400_rejects_the_intent_and_the_view_reverts() {
             .expect("submit");
         live.mock.set(|state| state.apply_status = Some(400));
 
+        // A refusal the PDS names is tried three times, then dropped.
+        for _ in 1..3 {
+            assert!(
+                live.worker.push_pending().await.is_err(),
+                "a named refusal is retried first"
+            );
+            assert_eq!(live.worker.counts().unwrap().pending, 1);
+        }
         live.worker
             .push_pending()
             .await
-            .expect("a 400 is not transport");
+            .expect("the third refusal drops the change");
         assert_eq!(live.worker.counts().unwrap().pending, 0);
         assert_eq!(live.mock.state().writes_calls, 0);
         assert!(
@@ -1384,6 +1406,85 @@ async fn a_400_rejects_the_intent_and_the_view_reverts() {
                 |event| matches!(event, Event::WriteRejected { operation_id, reason }
                     if *operation_id == operation && !reason.is_empty())
             ),
+            "{events:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bare_400_is_retried_not_undone() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync_records().await.expect("the first sync");
+        let logical = live.fixture.messages[0].0.clone();
+        let operation = live
+            .worker
+            .submit(&logical, &comail::Change::move_to(trash()))
+            .expect("submit");
+        live.mock.set(|state| state.bare_refusals = 1);
+
+        let failure = live
+            .worker
+            .push_pending()
+            .await
+            .expect_err("a bare 400 is retried like a network failure");
+        assert!(matches!(failure, Failure::Transport(_)), "{failure:?}");
+        assert_eq!(live.worker.counts().unwrap().pending, 1, "still queued");
+        assert!(
+            listed(&live.worker, &trash(), &logical),
+            "the view keeps the change"
+        );
+
+        live.worker.push_pending().await.expect("the retry lands");
+        assert_eq!(live.worker.counts().unwrap().pending, 0);
+        assert!(listed(&live.worker, &trash(), &logical));
+        let events = drain(&mut live.events);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::WriteRejected { .. })),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(
+                |event| matches!(event, Event::WriteConfirmed { operation_id, .. }
+                    if *operation_id == operation)
+            ),
+            "{events:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn bare_400s_keep_the_change_queued() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync_records().await.expect("the first sync");
+        let logical = live.fixture.messages[0].0.clone();
+        live.worker
+            .submit(&logical, &comail::Change::move_to(trash()))
+            .expect("submit");
+        live.mock.set(|state| state.bare_refusals = 20);
+
+        for _ in 0..20 {
+            assert!(live.worker.push_pending().await.is_err());
+        }
+        assert_eq!(live.worker.counts().unwrap().pending, 1, "never given up");
+        assert!(listed(&live.worker, &trash(), &logical));
+
+        live.worker
+            .push_pending()
+            .await
+            .expect("it lands in the end");
+        assert_eq!(live.worker.counts().unwrap().pending, 0);
+        assert!(listed(&live.worker, &trash(), &logical));
+        let events = drain(&mut live.events);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::WriteRejected { .. })),
             "{events:?}"
         );
     })
