@@ -1,8 +1,9 @@
 # Mail on the device
 
-Status: design, 2026-12-12. Not built yet: today `crates/narwhal/src/comail_dev.rs` reads a mailbox
-with a password session into memory at every launch. This is what replaces it (issues App 6 and App 7
-under epic 9680321).
+Status: built, 2026-12-13: `crates/mailcache` (the store), `crates/mailsync` (the sync worker), and
+the app's projection of the store (`crates/narwhal/src/projection.rs`, `account.rs`). The app shows
+comail mail when `MAIL_SERVER_URL` names the sign-in server; "Sign in…" and "Sign out" are palette
+commands, and signing out deletes the account's directory.
 
 The goal: the app opens instantly with the mail it had, catches up in the background, and a fresh
 device shows its Inbox before it has downloaded everything else. Mail lives only on the device

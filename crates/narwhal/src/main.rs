@@ -2,9 +2,9 @@
 //! tracked in the `bug` tracker under the "Design spike" issue.
 
 mod account;
+mod account_commands;
 mod assets;
 mod band;
-mod comail_dev;
 mod commands;
 mod eml;
 mod empty;
@@ -36,11 +36,13 @@ use crate::shell::Shell;
 
 fn main() {
     let started = Instant::now();
-    // A signed-in account replaces the synthetic mailbox: its warm cache is
-    // projected before the window opens and syncs in the background. With no
-    // account this is exactly the synthetic app as before.
-    let mut account = account::Account::open();
-    let mut store = if account.is_some() {
+    // With a sign-in server (MAIL_SERVER_URL) the app shows comail mail: the
+    // stored account's warm cache is projected before the window opens and
+    // syncs in the background, or the mailbox stays empty until "Sign in…".
+    // Without one this is exactly the synthetic app as before.
+    let comail = account::Config::from_env();
+    let mut account = comail.as_ref().and_then(account::Config::restore);
+    let mut store = if comail.is_some() {
         fixtures::empty()
     } else {
         let store = fixtures::generate(&GenerateOptions::default());
@@ -61,19 +63,6 @@ fn main() {
             started.elapsed()
         );
         store.import("Test mail", messages);
-    }
-    if let Some(handle) = comail_dev::handle_from_args() {
-        let started = Instant::now();
-        match comail_dev::load(&handle) {
-            Ok(folders) => {
-                let account = store.import(&format!("comail {handle}"), Vec::new());
-                for folder in folders {
-                    store.import_into(Some(account), &folder.name, folder.messages);
-                }
-                eprintln!("comail: loaded {handle} in {:?}", started.elapsed());
-            }
-            Err(err) => eprintln!("comail: {handle}: {err:#}"),
-        }
     }
     let account = account.take().map(|mut account| {
         let started = Instant::now();
@@ -140,7 +129,7 @@ fn main() {
                 ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Shell::new(store, account, layout, keymap, window, cx))
+                cx.new(|cx| Shell::new(store, comail, account, layout, keymap, window, cx))
             })
             .expect("failed to open window");
             cx.activate(true);

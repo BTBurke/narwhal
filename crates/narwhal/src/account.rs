@@ -21,7 +21,7 @@ use fixtures::MailStore;
 use mailcache::Cache;
 use mailsync::{BodyRequests, Event as SyncEvent};
 use signin::{FileStorage, KeyringStorage, SignIn, SignedIn, Storage};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::projection::Projection;
 
@@ -38,19 +38,17 @@ pub enum AccountEvent {
     Failed(String),
 }
 
-/// A signed-in account before its worker starts.
-pub struct Account {
+/// The sign-in server this launch uses, from `MAIL_SERVER_URL`. With one, the
+/// app shows comail mail (or an empty mailbox until someone signs in);
+/// without one it runs on synthetic mail.
+pub struct Config {
     sign_in: Arc<SignIn>,
-    signed: SignedIn,
     accounts_dir: PathBuf,
-    cache: Cache,
-    projection: Projection,
 }
 
-impl Account {
-    /// Open the account described by the environment, or `None` when this
-    /// launch has no signed-in account. This does no network I/O.
-    pub fn open() -> Option<Account> {
+impl Config {
+    /// The configuration from the environment, or `None` for synthetic mail.
+    pub fn from_env() -> Option<Config> {
         let server = std::env::var("MAIL_SERVER_URL").ok()?;
         if server.trim().is_empty() {
             return None;
@@ -73,14 +71,21 @@ impl Account {
             }
             Err(_) => Arc::new(KeyringStorage::new()),
         };
-        let sign_in = match SignIn::new(server, storage) {
-            Ok(sign_in) => Arc::new(sign_in),
+        match SignIn::new(server, storage) {
+            Ok(sign_in) => Some(Config {
+                sign_in: Arc::new(sign_in),
+                accounts_dir,
+            }),
             Err(error) => {
                 eprintln!("comail: could not use the sign-in server: {error}");
-                return None;
+                None
             }
-        };
-        let signed = match sign_in.restore(DEFAULT_ACCOUNT) {
+        }
+    }
+
+    /// The stored sign-in, if there is one. No network I/O.
+    pub fn restore(&self) -> Option<Account> {
+        let signed = match self.sign_in.restore(DEFAULT_ACCOUNT) {
             Ok(Some(signed)) => signed,
             Ok(None) => return None,
             Err(error) => {
@@ -88,22 +93,107 @@ impl Account {
                 return None;
             }
         };
-        let cache = match Cache::open(accounts_dir.join(&signed.did), &signed.did) {
-            Ok(cache) => cache,
+        match self.account(signed) {
+            Ok(account) => Some(account),
             Err(error) => {
-                eprintln!("comail: the local store could not be opened: {error}");
-                return None;
+                eprintln!("comail: {error}");
+                None
             }
-        };
-        Some(Account {
-            sign_in,
+        }
+    }
+
+    /// Sign `handle` in on a background thread. The authorization URL arrives
+    /// on `urls` (the app opens it in the browser); the result is sent on
+    /// `done`, as a short safe reason on failure.
+    pub fn sign_in(
+        &self,
+        handle: String,
+        urls: mpsc::UnboundedSender<String>,
+        done: oneshot::Sender<Result<SignedIn, String>>,
+    ) {
+        let sign_in = Arc::clone(&self.sign_in);
+        let spawned = std::thread::Builder::new()
+            .name("sign-in".into())
+            .spawn(move || {
+                let result = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime
+                        .block_on(sign_in.sign_in(DEFAULT_ACCOUNT, &handle, move |authorize| {
+                            let _ = urls.send(authorize.url.clone());
+                            Ok(())
+                        }))
+                        .map_err(|error| error.to_string()),
+                    Err(_) => Err("the sign-in could not start".to_owned()),
+                };
+                let _ = done.send(result);
+            });
+        if let Err(_error) = spawned {
+            eprintln!("comail: the sign-in thread could not start");
+        }
+    }
+
+    /// The account a sign-in just made.
+    pub fn account(&self, signed: SignedIn) -> Result<Account, String> {
+        let cache = Cache::open(self.accounts_dir.join(&signed.did), &signed.did)
+            .map_err(|error| format!("the local store could not be opened: {error}"))?;
+        Ok(Account {
+            sign_in: Arc::clone(&self.sign_in),
             signed,
-            accounts_dir,
+            accounts_dir: self.accounts_dir.clone(),
             cache,
             projection: Projection::new(),
         })
     }
 
+    /// Sign out: stop `session`'s worker, forget the stored sign-in and
+    /// delete the account's local store (`docs/local-store.md`). The slow
+    /// part runs on a background thread; `done` gets the outcome.
+    pub fn sign_out(&self, session: Session, done: oneshot::Sender<Result<(), String>>) {
+        let sign_in = Arc::clone(&self.sign_in);
+        let Session {
+            cache,
+            stop,
+            thread,
+            ..
+        } = session;
+        let dir = cache.dir().to_owned();
+        // The app's own connection goes first, then the worker's.
+        drop(cache);
+        drop(stop);
+        let spawned = std::thread::Builder::new()
+            .name("sign-out".into())
+            .spawn(move || {
+                if let Some(thread) = thread {
+                    let _ = thread.join();
+                }
+                let result = sign_in
+                    .sign_out(DEFAULT_ACCOUNT)
+                    .map_err(|error| format!("could not forget the sign-in: {error}"))
+                    .and_then(|()| match std::fs::remove_dir_all(&dir) {
+                        Ok(()) => Ok(()),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        Err(error) => Err(format!("could not delete the local mail: {error}")),
+                    });
+                let _ = done.send(result);
+            });
+        if spawned.is_err() {
+            eprintln!("comail: the sign-out thread could not start");
+        }
+    }
+}
+
+/// A signed-in account before its worker starts.
+pub struct Account {
+    sign_in: Arc<SignIn>,
+    signed: SignedIn,
+    accounts_dir: PathBuf,
+    cache: Cache,
+    projection: Projection,
+}
+
+impl Account {
     /// Project the warm store into `store` before any network I/O.
     pub fn project(&mut self, store: &mut MailStore) -> mailcache::Result<()> {
         self.projection.project(&self.cache, store)
@@ -119,6 +209,7 @@ impl Account {
             projection,
         } = self;
         let (events, receiver) = mpsc::unbounded_channel();
+        let (stop, stopped) = oneshot::channel::<()>();
         let thread_events = events.clone();
         let did = signed.did.clone();
         let spawned = std::thread::Builder::new()
@@ -136,17 +227,30 @@ impl Account {
                         return;
                     }
                 };
-                runtime.block_on(worker(sign_in, did, accounts_dir, thread_events));
+                // Sign-out drops `stop`: the worker's future is dropped at
+                // its next await, which closes its store connections.
+                runtime.block_on(async move {
+                    tokio::select! {
+                        () = worker(sign_in, did, accounts_dir, thread_events) => {}
+                        _ = stopped => {}
+                    }
+                });
             });
-        if spawned.is_err() {
-            let _ = events.send(AccountEvent::Failed(
-                "the sync worker thread could not start".into(),
-            ));
-        }
+        let thread = match spawned {
+            Ok(thread) => Some(thread),
+            Err(_) => {
+                let _ = events.send(AccountEvent::Failed(
+                    "the sync worker thread could not start".into(),
+                ));
+                None
+            }
+        };
         Session {
             cache,
             projection,
             events: Some(receiver),
+            stop,
+            thread,
         }
     }
 }
@@ -156,6 +260,9 @@ pub struct Session {
     cache: Cache,
     projection: Projection,
     events: Option<mpsc::UnboundedReceiver<AccountEvent>>,
+    /// Dropping it stops the worker.
+    stop: oneshot::Sender<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Session {

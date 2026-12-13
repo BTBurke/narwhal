@@ -49,6 +49,8 @@ pub enum ArgKind {
     Folder,
     /// `system`, `light` or `dark`.
     Theme,
+    /// An Atmosphere handle, `alice.example.com`.
+    Handle,
 }
 
 macro_rules! define_commands {
@@ -135,6 +137,10 @@ define_commands! {
         CycleTheme "cycle-theme" "Cycle theme";
         SetTheme "set-theme" "Switch theme…" arg Theme;
         ViewSettings "view-settings" "View settings";
+    }
+    "Account" {
+        SignIn "sign-in" "Sign in…" arg Handle;
+        SignOut "sign-out" "Sign out";
     }
     "App" {
         CommandPalette "command-palette" "Command palette";

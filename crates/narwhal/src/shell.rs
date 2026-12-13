@@ -22,7 +22,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::account::{AccountEvent, Session};
+use crate::account::{AccountEvent, Config, Session};
 use crate::band::Band;
 use crate::keymap::Keymap;
 use crate::layout_state::{
@@ -46,8 +46,12 @@ const SAVE_DELAY: Duration = Duration::from_millis(400);
 
 pub struct Shell {
     pub(crate) store: Rc<MailStore>,
-    /// The signed-in account, when this launch has one.
+    /// The sign-in server, when this launch shows comail mail.
+    pub(crate) comail: Option<Config>,
+    /// The signed-in account, when there is one.
     pub(crate) account: Option<Session>,
+    /// A sign-in or sign-out is running.
+    pub(crate) account_busy: bool,
     /// The worker's body queue, once it is open.
     pub(crate) body_requests: Option<mailsync::BodyRequests>,
     /// Messages whose body the reader has already asked for.
@@ -95,6 +99,7 @@ pub struct Shell {
 impl Shell {
     pub fn new(
         store: Rc<MailStore>,
+        comail: Option<Config>,
         account: Option<Session>,
         layout: LayoutState,
         keymap: Rc<Keymap>,
@@ -155,7 +160,9 @@ impl Shell {
 
         let mut this = Self {
             store,
+            comail,
             account: None,
+            account_busy: false,
             body_requests: None,
             requested_bodies: HashSet::new(),
             layout,
@@ -193,24 +200,33 @@ impl Shell {
             }
             this.notice = Some(format!("Settings: {first}").into());
         }
-        if let Some(mut account) = account {
-            if let Some(events) = account.take_events() {
-                cx.spawn(async move |this, cx| {
-                    let mut events = events;
-                    while let Some(event) = events.recv().await {
-                        if this
-                            .update(cx, |this, cx| this.account_event(event, cx))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                })
-                .detach();
-            }
-            this.account = Some(account);
+        if let Some(account) = account {
+            this.attach_account(account, cx);
+        } else if this.comail.is_some() {
+            this.notice = Some("Not signed in: open the palette and run “Sign in…”".into());
         }
         this
+    }
+
+    /// Take `account`'s events and keep it as the current account.
+    pub(crate) fn attach_account(&mut self, mut account: Session, cx: &mut Context<Self>) {
+        if let Some(events) = account.take_events() {
+            cx.spawn(async move |this, cx| {
+                let mut events = events;
+                while let Some(event) = events.recv().await {
+                    if this
+                        .update(cx, |this, cx| this.account_event(event, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        self.body_requests = None;
+        self.requested_bodies.clear();
+        self.account = Some(account);
     }
 
     /// What the sync worker told us: refresh the store, the list and the

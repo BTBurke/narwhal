@@ -34,7 +34,7 @@ pub enum Flow {
     Paused,
 }
 
-type StepResult = Result<Flow, String>;
+pub(crate) type StepResult = Result<Flow, String>;
 
 impl Shell {
     /// The [`Run`] action: from a key, or picked in the palette.
@@ -110,6 +110,9 @@ impl Shell {
                     rest: rest.to_vec(),
                 },
                 ArgKind::Theme => PaletteMode::Themes {
+                    rest: rest.to_vec(),
+                },
+                ArgKind::Handle => PaletteMode::Handle {
                     rest: rest.to_vec(),
                 },
                 ArgKind::None => unreachable!(),
@@ -241,6 +244,9 @@ impl Shell {
                 self.toggle_settings(cx);
                 Ok(Flow::Continue)
             }
+
+            SignIn => self.sign_in(arg.unwrap_or_default(), cx),
+            SignOut => self.sign_out(cx),
 
             CommandPalette => {
                 self.open_palette(PaletteMode::Commands, window, cx);

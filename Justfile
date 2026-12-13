@@ -17,10 +17,6 @@ default:
 dev *ARGS:
     {{in_shell}} cargo run -p narwhal -- {{ARGS}}
 
-# Run the app with a comail account's mailbox loaded (dev only: password session)
-comail HANDLE PASSWORD_FILE *ARGS:
-    {{in_shell}} env MAIL_COMAIL_PASSWORD_FILE={{PASSWORD_FILE}} cargo run -p narwhal -- --comail {{HANDLE}} {{ARGS}}
-
 # Run the sign-in server on this workspace's dev port (MAIL_SERVER_PORT)
 server *ARGS:
     {{in_shell}} cargo run -p narwhal-server -- {{ARGS}}

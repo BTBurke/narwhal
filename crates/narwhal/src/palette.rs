@@ -28,6 +28,10 @@ pub enum PaletteMode {
     Themes {
         rest: Vec<Step>,
     },
+    /// Type the handle to sign in, then run `rest`.
+    Handle {
+        rest: Vec<Step>,
+    },
 }
 
 /// Commands that make no sense picked from the palette itself.
@@ -208,6 +212,26 @@ impl Shell {
                 });
                 (vec![CommandGroup::new().items(items)], "Switch theme…")
             }
+            PaletteMode::Handle { rest } => {
+                // The one row follows what is typed; filtering is off.
+                let handle = self.palette.read(cx).query(cx).trim().to_owned();
+                let handle = handle.strip_prefix('@').unwrap_or(&handle).to_owned();
+                let items =
+                    (!handle.is_empty() && !handle.contains(char::is_whitespace)).then(|| {
+                        let mut steps = vec![Step::with_arg(Cmd::SignIn, handle.clone())];
+                        steps.extend(rest.iter().cloned());
+                        self.command_row(
+                            format!("Sign in as {handle}").into(),
+                            None,
+                            &commands::join(&steps),
+                            false,
+                        )
+                    });
+                (
+                    vec![CommandGroup::new().items(items)],
+                    "Your handle, e.g. alice.example.com",
+                )
+            }
         }
     }
 
@@ -215,6 +239,7 @@ impl Shell {
     pub(crate) fn render_palette(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let mode = self.palette_mode.as_ref()?;
         let (groups, placeholder) = self.palette_entries(mode, cx);
+        let typing = matches!(mode, PaletteMode::Handle { .. });
         let t = cx.tokens();
         let (bg, border, scrim, radius) = (
             t.components.menu.background,
@@ -230,6 +255,12 @@ impl Shell {
             .bordered(false)
             .large()
             .max_h(px(420.))
+            .when(typing, |palette| {
+                let shell = cx.entity().downgrade();
+                palette.filterable(false).on_query(move |_, _, cx| {
+                    shell.update(cx, |_, cx| cx.notify()).ok();
+                })
+            })
             .on_cancel(move |window, cx| {
                 shell
                     .update(cx, |this, cx| this.close_palette(true, window, cx))
