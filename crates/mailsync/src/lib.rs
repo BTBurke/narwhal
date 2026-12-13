@@ -44,4 +44,4 @@ mod worker;
 
 pub use events::Event;
 pub use resolve::{SpaceHost, document_url, resolve_document, service_endpoint, space_host};
-pub use worker::{BodyRequests, Failure, Outcome, Settings, Worker};
+pub use worker::{BodyRequests, Changes, Failure, Outcome, Settings, Worker};

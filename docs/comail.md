@@ -104,6 +104,11 @@ A state change (move, flag, delete) is one batch of a new revision plus its clai
   (silently, about half the time); a minimal assignment from us never undoes its changes;
 - `merge: true` with no fields only to join several heads without changing anything.
 
+`comail::intent::change` builds and validates this batch; its JSON body is what
+`com.atproto.space.applyWrites` takes. The app does not call the PDS itself: `crates/server` proxies
+`applyWrites` for the signed-in account's mailbox space with its OAuth session
+(`docs/signing-in.md`, "Writing").
+
 Rules that would break comail's reads if we got them wrong (its validator rejects the whole
 mailbox, "SnapshotFailed"): no unknown or null fields, exact record keys, sorted unique arrays,
 RFC 3339 `createdAt`, folders that exist, no live fields after a tombstone, revision heights exact.
@@ -152,10 +157,12 @@ comail publishes no SMTP submission, IMAP or JMAP endpoint (no SRV records, no `
 ## Writing safely
 
 The pattern is a sync engine's (Replicache-style): the client keeps local intents, pushes them, syncs,
-and rebases what's still pending on top of the confirmed state.
+and rebases what's still pending on top of the confirmed state. `docs/local-store.md` "Writing" is
+how the device does it.
 
 1. **Queue intents, not revisions.** "Move X to Archive", "set `$seen` on Y". Apply them to the local
-   view immediately (optimistic), and keep them until confirmed.
+   view immediately (optimistic), and keep them until confirmed. Each intent carries its operation
+   id; the claim written with the revision is its receipt.
 2. **Catch up before writing.** `getLatestCommit` gives the repo's `rev` and `data` (SHA-256 of its
    LtHash state). If they match ours, we're current. Otherwise `listRepoOps` since our `rev`, apply the
    ops, and check our LtHash equals `data`: proof the view is complete.
@@ -163,11 +170,13 @@ and rebases what's still pending on top of the confirmed state.
    `revision` = max + 1, and carries only the fields the intent changes.
 4. **Check after writing.** `com.atproto.space.applyWrites` has no `swapCommit` (unlike
    `com.atproto.repo.applyWrites`) and returns no commit `rev`, so a write can't be made conditional.
-   Afterwards, `listRepoOps` from the `rev` we built on: if ops other than ours are in between,
-   re-reduce, and if the intent no longer holds, write one corrective revision. Retry once, not in a
-   loop.
+   Afterwards, `listRepoOps` from the `rev` we built on: the claim arriving means confirmed; if ops
+   other than ours are in between, re-reduce, and if the intent no longer holds, write one corrective
+   revision. Retry once, not in a loop: a correction is never corrected.
 
-The only race left is two writers acting within the same round trip, which converges.
+The only race left is two writers acting within the same round trip, which converges. A push always
+starts by catching up, so a write whose response was lost is found by its claim and never written a
+second time.
 
 ## Nothing is ever deleted
 

@@ -18,7 +18,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use atproto_identity::key::KeyData;
-use mailcache::{Cache, Counts, Op as CacheOp};
+use comail::intent::Change;
+use comail::reduce::MessageState;
+use mailcache::{Cache, Counts, Op as CacheOp, Pending};
 use signin::{Error as SignInError, Notice, Notices, SignIn};
 use spaces::{Authorize, Client, Credential};
 use tokio::sync::mpsc;
@@ -95,8 +97,22 @@ pub struct Worker {
     events: mpsc::UnboundedSender<Event>,
     requests: mpsc::UnboundedSender<String>,
     requests_rx: mpsc::UnboundedReceiver<String>,
+    changes: mpsc::UnboundedSender<()>,
+    changes_rx: mpsc::UnboundedReceiver<()>,
     poll_interval: Duration,
     max_parallel: usize,
+}
+
+/// A send-only handle for asking a running worker to push pending intents now
+/// (the app calls this after [`Cache::submit`](mailcache::Cache::submit)).
+#[derive(Clone, Debug)]
+pub struct Changes(mpsc::UnboundedSender<()>);
+
+impl Changes {
+    /// Ask the worker to push what is queued.
+    pub fn poke(&self) {
+        let _ = self.0.send(());
+    }
 }
 
 /// A send-only handle for asking a running worker to fetch one body now (the
@@ -170,6 +186,7 @@ impl Worker {
             .build()
             .map_err(|_| Failure::Store("could not build the HTTP client".into()))?;
         let (requests, requests_rx) = mpsc::unbounded_channel();
+        let (changes, changes_rx) = mpsc::unbounded_channel();
         Ok(Worker {
             sign_in,
             did: settings.did,
@@ -182,6 +199,8 @@ impl Worker {
             events,
             requests,
             requests_rx,
+            changes,
+            changes_rx,
             poll_interval: settings.poll_interval,
             max_parallel: settings.max_parallel.max(1),
         })
@@ -190,6 +209,12 @@ impl Worker {
     /// A handle other tasks can use to request one body ahead of the queue.
     pub fn body_requests(&self) -> BodyRequests {
         BodyRequests(self.requests.clone())
+    }
+
+    /// A handle other tasks can use to wake the worker after submitting an
+    /// intent.
+    pub fn changes(&self) -> Changes {
+        Changes(self.changes.clone())
     }
 
     /// Ask for one body now. Equivalent to [`BodyRequests::request`].
@@ -209,11 +234,19 @@ impl Worker {
             .map_err(|error| Failure::Store(error.to_string()))
     }
 
-    /// Run one sync and then download the bodies it queued.
+    /// Run one sync and then download the bodies it queued, and push any
+    /// intents waiting.
     pub async fn sync(&mut self) -> Result<Outcome, Failure> {
         let result = async {
             let mut outcome = self.sync_records().await?;
             self.download_bodies().await?;
+            match self.push_pending().await {
+                Ok(()) => {}
+                // The view is fine and the intent stays queued; the next
+                // trigger retries it.
+                Err(Failure::SignInAgain) => return Err(Failure::SignInAgain),
+                Err(failure) => self.report(&failure),
+            }
             outcome.counts = self.counts()?;
             Ok(outcome)
         }
@@ -312,9 +345,215 @@ impl Worker {
         Ok(stored)
     }
 
+    /// Queue a change optimistically: the derived view shows it at once and
+    /// it stays queued until the PDS confirms it (`docs/local-store.md`,
+    /// "Writing"). Returns the intent's operation id.
+    pub fn submit(&mut self, logical_id: &str, change: &Change) -> Result<String, Failure> {
+        let operation_id = self
+            .cache
+            .submit(logical_id, change)
+            .map_err(|error| Failure::Store(error.to_string()))?;
+        let _ = self.events.send(Event::Changed);
+        Ok(operation_id)
+    }
+
+    /// Push queued intents one at a time, oldest first, until none is left or
+    /// a transport failure stops the round. Every attempt starts by catching
+    /// up, so a write whose response was lost is found by its claim and not
+    /// written twice.
+    pub async fn push_pending(&mut self) -> Result<(), Failure> {
+        loop {
+            let pending = self
+                .cache
+                .pending()
+                .map_err(|error| Failure::Store(error.to_string()))?;
+            let Some(intent) = pending.into_iter().next() else {
+                return Ok(());
+            };
+            if !self.push_one(&intent).await? {
+                // Sent but not confirmed by the catch-up: leave it queued and
+                // stop, rather than writing it again in this round.
+                return Ok(());
+            }
+        }
+    }
+
+    /// One intent through the write path. Returns whether the round may move
+    /// on (the intent was confirmed or dropped); `false` means it was sent but
+    /// not yet confirmed, and the round stops.
+    async fn push_one(&mut self, intent: &Pending) -> Result<bool, Failure> {
+        // 1. A push never builds on an unverified view.
+        self.sync_records().await?;
+
+        // 2. The claim is already in the records: confirmed (this is what
+        //    makes a retry after a lost response safe).
+        if self
+            .cache
+            .has_operation(&intent.logical_id, &intent.operation_id)
+            .map_err(store)?
+        {
+            return self.confirm_intent(intent).map(|()| true);
+        }
+
+        // 3. Build only on confirmed state, with no pending intent applied.
+        let Some(state) = self
+            .cache
+            .confirmed_state(&intent.logical_id)
+            .map_err(store)?
+        else {
+            return self
+                .reject_intent(intent, "the message no longer exists")
+                .map(|()| true);
+        };
+        if state.tombstone {
+            // Moot: a tombstone can't be undone.
+            return self.drop_intent(intent).map(|()| true);
+        }
+        if satisfied(&state, &intent.change) {
+            // Already what the intent asks for: no write (every write is two
+            // permanent records).
+            return self.confirm_intent(intent).map(|()| true);
+        }
+
+        let snapshot = self
+            .cache
+            .cursor()
+            .map_err(store)?
+            .map(|cursor| cursor.rev)
+            .unwrap_or_default();
+        let created_at = comail::intent::timestamp(jiff::Timestamp::now());
+        let batch = match comail::intent::change(
+            &self.did,
+            &state,
+            &intent.operation_id,
+            &intent.change,
+            &created_at,
+            &snapshot,
+        ) {
+            Ok(batch) => batch,
+            Err(error) => {
+                return self
+                    .reject_intent(intent, &format!("the change was refused: {error}"))
+                    .map(|()| true);
+            }
+        };
+
+        self.cache.mark_sent(&intent.operation_id).map_err(store)?;
+        let url = format!(
+            "{}/xrpc/com.atproto.space.applyWrites",
+            self.sign_in.server()
+        );
+        let body = batch.apply_writes_input(&self.did);
+        let response = match self.sign_in.request_json("POST", &url, &body).await {
+            Ok(response) => response,
+            Err(SignInError::SignInAgain) => return Err(Failure::SignInAgain),
+            Err(error) => {
+                let _ = self.cache.note_error(&intent.operation_id, "network");
+                return Err(Failure::Transport(error.to_string()));
+            }
+        };
+        let status = response.status();
+        if !response.is_success() {
+            if (500..=599).contains(&status) || status == 408 || status == 429 {
+                let _ = self
+                    .cache
+                    .note_error(&intent.operation_id, &format!("HTTP {status}"));
+                return Err(Failure::Transport(format!(
+                    "the write answered HTTP {status}"
+                )));
+            }
+            return self
+                .reject_intent(intent, &format!("the PDS refused it (HTTP {status})"))
+                .map(|()| true);
+        }
+
+        // 4. Catch up from the rev the write was built on. The claim should
+        //    arrive; then check the intent still holds.
+        self.sync_records().await?;
+        if !self
+            .cache
+            .has_operation(&intent.logical_id, &intent.operation_id)
+            .map_err(store)?
+        {
+            let _ = self
+                .cache
+                .note_error(&intent.operation_id, "the write is not confirmed yet");
+            return Ok(false);
+        }
+        let holds = self
+            .cache
+            .confirmed_state(&intent.logical_id)
+            .map_err(store)?
+            .is_some_and(|state| state.tombstone || satisfied(&state, &intent.change));
+        if holds {
+            self.confirm_intent(intent)?;
+        } else {
+            self.correct_intent(intent)?;
+        }
+        Ok(true)
+    }
+
+    /// The claim came back: drop the intent, which re-derives the view, and
+    /// say so.
+    fn confirm_intent(&mut self, intent: &Pending) -> Result<(), Failure> {
+        self.cache
+            .drop_pending(&intent.operation_id)
+            .map_err(store)?;
+        let _ = self.events.send(Event::WriteConfirmed {
+            operation_id: intent.operation_id.clone(),
+        });
+        let _ = self.events.send(Event::Changed);
+        Ok(())
+    }
+
+    /// The write was refused: drop the intent (the view reverts) and say why.
+    fn reject_intent(&mut self, intent: &Pending, reason: &str) -> Result<(), Failure> {
+        self.cache
+            .drop_pending(&intent.operation_id)
+            .map_err(store)?;
+        let _ = self.events.send(Event::WriteRejected {
+            operation_id: intent.operation_id.clone(),
+            reason: short_text(reason),
+        });
+        let _ = self.events.send(Event::Changed);
+        Ok(())
+    }
+
+    /// The intent is moot (the message is deleted in confirmed state): drop it
+    /// without a write.
+    fn drop_intent(&mut self, intent: &Pending) -> Result<(), Failure> {
+        self.cache
+            .drop_pending(&intent.operation_id)
+            .map_err(store)?;
+        let _ = self.events.send(Event::Changed);
+        Ok(())
+    }
+
+    /// The write was confirmed but another writer's revision at the same
+    /// height overwrote its field. Queue one correction for the same change,
+    /// and never correct a correction.
+    fn correct_intent(&mut self, intent: &Pending) -> Result<(), Failure> {
+        // Queue the correction before dropping the original, so the view never
+        // falls back to the overwritten confirmed state in between.
+        if intent.corrects.is_none() {
+            self.cache
+                .submit_correction(&intent.logical_id, &intent.change, &intent.operation_id)
+                .map_err(|error| Failure::Store(error.to_string()))?;
+            let _ = self.events.send(Event::WriteCorrected {
+                operation_id: intent.operation_id.clone(),
+            });
+        }
+        self.cache
+            .drop_pending(&intent.operation_id)
+            .map_err(store)?;
+        let _ = self.events.send(Event::Changed);
+        Ok(())
+    }
+
     /// Run until the notices stop: sync at start, on connection and on a
     /// newer revision for this account's space, poll slowly, and serve body
-    /// requests. A transport failure backs off; a finished session ends it.
+    /// requests and push pokes. A transport failure backs off; a finished
+    /// session ends it.
     pub async fn run(mut self, mut notices: Notices) {
         let mut retry_at: Option<Instant> = None;
         let mut backoff = INITIAL_BACKOFF;
@@ -332,6 +571,7 @@ impl Worker {
                 Notice(Option<signin::Result<Notice>>),
                 Poll,
                 Request(String),
+                Push,
                 Stop,
             }
             let trigger = {
@@ -340,6 +580,10 @@ impl Worker {
                     _ = poll.tick() => Trigger::Poll,
                     request = self.requests_rx.recv() => match request {
                         Some(cid) => Trigger::Request(cid),
+                        None => Trigger::Stop,
+                    },
+                    change = self.changes_rx.recv() => match change {
+                        Some(()) => Trigger::Push,
                         None => Trigger::Stop,
                     },
                 }
@@ -371,6 +615,14 @@ impl Worker {
                     }
                 }
                 Trigger::Request(cid) => self.serve_request(&cid).await,
+                Trigger::Push => {
+                    if let Err(failure) = self.push_pending().await {
+                        self.report(&failure);
+                        if matches!(failure, Failure::SignInAgain) {
+                            break;
+                        }
+                    }
+                }
                 // A notice kind this build doesn't know yet: ignore it.
                 Trigger::Notice(Some(Ok(_))) => {}
             }
@@ -771,6 +1023,53 @@ fn body_error_reason(error: &mailcache::Error) -> String {
         mailcache::Error::Invalid(_) => "invalid body".to_owned(),
         _ => "store error".to_owned(),
     }
+}
+
+/// Whether confirmed state already has what the intent asks for. Only the
+/// fields the change carries count.
+fn satisfied(state: &MessageState, change: &Change) -> bool {
+    if change.tombstone {
+        return state.tombstone;
+    }
+    if state.tombstone {
+        // A tombstone can't be undone; nothing else the intent asks for
+        // matters.
+        return true;
+    }
+    if let Some(ids) = &change.mailbox_ids {
+        let mut want = ids.clone();
+        want.sort();
+        want.dedup();
+        if state.mailbox_ids != want {
+            return false;
+        }
+    }
+    for (name, present) in &change.keywords {
+        if state.has_keyword(name) != *present {
+            return false;
+        }
+    }
+    if let Some(delete_pending) = change.delete_pending
+        && state.delete_pending != delete_pending
+    {
+        return false;
+    }
+    if let Some(version) = &change.version
+        && &state.version != version
+    {
+        return false;
+    }
+    true
+}
+
+/// A reason safe to print: one line, at most 200 characters, never a record
+/// value (callers only pass statuses and our own messages).
+fn short_text(reason: &str) -> String {
+    reason
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect()
 }
 
 #[cfg(test)]

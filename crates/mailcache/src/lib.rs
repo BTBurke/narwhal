@@ -95,6 +95,23 @@ pub struct Queued {
     pub attempts: i64,
 }
 
+/// A change the user made locally that the PDS has not confirmed yet
+/// (`docs/local-store.md`, "Writing").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    /// The operation id the write carries (a UUID).
+    pub operation_id: String,
+    pub logical_id: String,
+    pub change: comail::intent::Change,
+    pub created_at: String,
+    /// Whether it has been sent at least once (still unconfirmed).
+    pub sent: bool,
+    pub attempts: i64,
+    pub last_error: Option<String>,
+    /// The operation this intent corrects, if it is a correction.
+    pub corrects: Option<String>,
+}
+
 /// How much the two files hold.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -105,6 +122,8 @@ pub struct Counts {
     pub problems: u64,
     pub blobs: u64,
     pub queued: u64,
+    /// Intents queued or sent but not confirmed.
+    pub pending: u64,
 }
 
 /// One `listRepoOps` entry: the op and the value the host inlined for it, if
@@ -200,6 +219,15 @@ impl Cache {
                 blobs::now()
             ],
         )?;
+        // A claim the snapshot already holds confirms its intent, exactly as a
+        // claim arriving through a sync page does.
+        let mut confirmed = BTreeSet::new();
+        for (entry, _) in &snapshot.entries {
+            if let comail::Record::MessageOperation(operation) = &entry.record {
+                confirmed.insert(operation.operation_id.clone());
+            }
+        }
+        derive::confirm_pending(&tx, &confirmed)?;
         derive::rebuild_all(&tx, &self.blobs, &self.did)?;
         tx.commit()?;
         Ok(())
@@ -311,6 +339,7 @@ impl Cache {
             problems: count(&self.state, "SELECT COUNT(*) FROM problems")?,
             blobs: count(&self.blobs, "SELECT COUNT(*) FROM blobs")?,
             queued: count(&self.blobs, "SELECT COUNT(*) FROM queue")?,
+            pending: count(&self.state, "SELECT COUNT(*) FROM pending")?,
         })
     }
 
@@ -340,6 +369,165 @@ impl Cache {
     /// A stored body, through incremental blob I/O.
     pub fn read_body(&self, cid: &str) -> Result<Option<Vec<u8>>> {
         blobs::read_body(&self.blobs, cid)
+    }
+
+    /// Queue a change optimistically: insert it as a pending intent and
+    /// re-derive its message, all in one short transaction, so the derived
+    /// tables show it at once. Returns the intent's operation id.
+    ///
+    /// Safe from a second `Cache` on the same directory: the state file is WAL
+    /// and the transaction is `IMMEDIATE`.
+    pub fn submit(&mut self, logical_id: &str, change: &comail::intent::Change) -> Result<String> {
+        self.insert_intent(logical_id, change, None)
+    }
+
+    /// Queue a corrective intent: the same change as `corrects`, queued
+    /// because the original's write was overwritten by a concurrent revision.
+    pub fn submit_correction(
+        &mut self,
+        logical_id: &str,
+        change: &comail::intent::Change,
+        corrects: &str,
+    ) -> Result<String> {
+        self.insert_intent(logical_id, change, Some(corrects))
+    }
+
+    fn insert_intent(
+        &mut self,
+        logical_id: &str,
+        change: &comail::intent::Change,
+        corrects: Option<&str>,
+    ) -> Result<String> {
+        let tx = self
+            .state
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let operation_id = new_operation_id(&tx)?;
+        tx.execute(
+            "INSERT INTO pending (operation_id, logical_id, change, created_at, state, attempts, last_error, corrects)
+             VALUES (?1, ?2, ?3, ?4, 'queued', 0, NULL, ?5)",
+            params![
+                operation_id,
+                logical_id,
+                serde_json::to_string(change)?,
+                blobs::now(),
+                corrects
+            ],
+        )?;
+        let subjects = BTreeSet::from([logical_id.to_owned()]);
+        derive::rebuild_subset(&tx, &self.blobs, &self.did, &subjects, &BTreeSet::new())?;
+        tx.commit()?;
+        Ok(operation_id)
+    }
+
+    /// Drop one pending intent and re-derive its message: the view falls back
+    /// to confirmed state plus whatever intents remain.
+    pub fn drop_pending(&mut self, operation_id: &str) -> Result<()> {
+        let tx = self
+            .state
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let logical_id: Option<String> = tx
+            .query_row(
+                "SELECT logical_id FROM pending WHERE operation_id = ?1",
+                [operation_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        tx.execute(
+            "DELETE FROM pending WHERE operation_id = ?1",
+            [operation_id],
+        )?;
+        if let Some(logical_id) = logical_id {
+            let subjects = BTreeSet::from([logical_id]);
+            derive::rebuild_subset(&tx, &self.blobs, &self.did, &subjects, &BTreeSet::new())?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Every pending intent, oldest first.
+    pub fn pending(&self) -> Result<Vec<Pending>> {
+        let mut stmt = self.state.prepare(
+            "SELECT operation_id, logical_id, change, created_at, state, attempts, last_error, corrects
+               FROM pending ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+            ))
+        })?;
+        let mut pending = Vec::new();
+        for row in rows {
+            let (
+                operation_id,
+                logical_id,
+                change,
+                created_at,
+                state,
+                attempts,
+                last_error,
+                corrects,
+            ) = row?;
+            pending.push(Pending {
+                operation_id,
+                logical_id,
+                change: serde_json::from_str(&change)?,
+                created_at,
+                sent: state == "sent",
+                attempts,
+                last_error,
+                corrects,
+            });
+        }
+        Ok(pending)
+    }
+
+    /// Mark an intent as sent (once more), before its write leaves the device.
+    pub fn mark_sent(&mut self, operation_id: &str) -> Result<()> {
+        self.state.execute(
+            "UPDATE pending SET state = 'sent', attempts = attempts + 1 WHERE operation_id = ?1",
+            [operation_id],
+        )?;
+        Ok(())
+    }
+
+    /// Record why the last attempt failed. `reason` must be short and safe:
+    /// never a record value or a body.
+    pub fn note_error(&mut self, operation_id: &str, reason: &str) -> Result<()> {
+        self.state.execute(
+            "UPDATE pending SET last_error = ?2 WHERE operation_id = ?1",
+            params![operation_id, short(reason)],
+        )?;
+        Ok(())
+    }
+
+    /// Whether a message's operation claim is among its confirmed records.
+    pub fn has_operation(&self, logical_id: &str, operation_id: &str) -> Result<bool> {
+        let rkey = comail::ids::message_operation_rkey(&self.did, logical_id, operation_id);
+        let found: Option<i64> = self
+            .state
+            .query_row(
+                "SELECT 1 FROM records WHERE collection = ?1 AND rkey = ?2",
+                params![comail::records::collection::MESSAGE_OPERATION, rkey],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// One message's confirmed state, with no pending intent applied: what a
+    /// write is built on.
+    pub fn confirmed_state(
+        &self,
+        logical_id: &str,
+    ) -> Result<Option<comail::reduce::MessageState>> {
+        derive::confirmed_state(&self.state, &self.did, logical_id)
     }
 }
 
@@ -457,6 +645,7 @@ impl Sync<'_> {
         let mut subjects = BTreeSet::new();
         let mut rkeys = BTreeSet::new();
         let mut folders = BTreeSet::new();
+        let mut claims = BTreeSet::new();
         let mut writes: Vec<Write> = Vec::new();
 
         for ((collection, rkey), stage) in &self.staged {
@@ -479,6 +668,9 @@ impl Sync<'_> {
                         "{collection}/{rkey}: the inlined value is not a record"
                     ))
                 })?;
+                if let comail::Record::MessageOperation(operation) = &record {
+                    claims.insert(operation.operation_id.clone());
+                }
                 let subject = derive::record_subject(&record);
                 if let Some(subject) = &subject {
                     subjects.insert(subject.clone());
@@ -563,6 +755,9 @@ impl Sync<'_> {
                 params![&did, &head.space, &rev, &set_hash, blobs::now()],
             )?;
         }
+        // A claim in this page confirms its intent in this same transaction,
+        // before the message is re-derived below.
+        derive::confirm_pending(&self.tx, &claims)?;
         derive::rebuild_subset(&self.tx, self.blobs, &did, &subjects, &rkeys)?;
         self.tx.commit()?;
         Ok(())
@@ -613,6 +808,35 @@ fn stored_subject(conn: &Connection, collection: &str, rkey: &str) -> Result<Opt
 fn count(conn: &Connection, sql: &str) -> Result<u64> {
     let value: i64 = conn.query_row(sql, [], |row| row.get(0))?;
     Ok(value.max(0) as u64)
+}
+
+/// A UUID v4 for a new intent. comail writes UUIDs as operation ids; SQLite's
+/// `randomblob` keeps this crate free of another randomness dependency and
+/// gives the version and variant bits here.
+fn new_operation_id(conn: &Connection) -> Result<String> {
+    let bytes: Vec<u8> = conn.query_row("SELECT randomblob(16)", [], |row| row.get(0))?;
+    let mut bytes = <[u8; 16]>::try_from(bytes.as_slice())
+        .map_err(|_| Error::Recovery("randomblob gave the wrong number of bytes".into()))?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
+}
+
+/// A stored reason: one line, at most 200 characters.
+fn short(reason: &str) -> String {
+    reason
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect()
 }
 
 fn folder_rank(role: Option<&str>) -> usize {

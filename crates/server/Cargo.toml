@@ -33,6 +33,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 
 [dev-dependencies]
+comail.workspace = true
 futures-util = "0.3"
 http-body-util = "0.1"
 tokio-tungstenite = "0.29"

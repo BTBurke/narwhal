@@ -1,12 +1,20 @@
 //! `mailsync`: the development and live-check CLI for the sync worker.
 //!
-//! It never prints a token, key, record value or body: counts, revs, CIDs and
-//! short reasons only (`docs/local-store.md`, "Privacy").
+//! It never prints a token, key or body. Events and counts carry counts, revs,
+//! CIDs and short reasons only (`docs/local-store.md`, "Privacy"). The one
+//! exception is `list`, which prints subjects and folder names: that is the
+//! user's own mail, on their own terminal, and never a log.
 //!
 //! ```text
 //! mailsync --server https://mail.example.com sign-in someone.example [--print-url]
 //! mailsync --server https://mail.example.com sync
+//! mailsync --server https://mail.example.com watch
 //! mailsync counts
+//! mailsync list [FOLDER]
+//! mailsync pending
+//! mailsync seen|unseen|star|unstar LOGICAL_ID
+//! mailsync move LOGICAL_ID FOLDER
+//! mailsync delete LOGICAL_ID
 //! mailsync sign-out
 //! ```
 //!
@@ -18,6 +26,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use anyhow::{Context, anyhow};
+use mailsync::{Event, Settings, Worker};
 use signin::{FileStorage, KeyringStorage, SignIn, SignedIn, Storage};
 
 const DEFAULT_ACCOUNT: &str = "default";
@@ -39,7 +48,24 @@ async fn run() -> anyhow::Result<()> {
         }
         Subcommand::SignIn(handle) => sign_in(&args, &handle).await,
         Subcommand::Sync => sync(&args).await,
+        Subcommand::Watch => watch(&args).await,
         Subcommand::Counts => counts(&args).await,
+        Subcommand::List { folder } => list(&args, folder.as_deref()),
+        Subcommand::Pending => pending(&args),
+        Subcommand::Seen(logical) => {
+            write(&args, &logical, comail::Change::keyword("$seen", true)).await
+        }
+        Subcommand::Unseen(logical) => {
+            write(&args, &logical, comail::Change::keyword("$seen", false)).await
+        }
+        Subcommand::Star(logical) => {
+            write(&args, &logical, comail::Change::keyword("$flagged", true)).await
+        }
+        Subcommand::Unstar(logical) => {
+            write(&args, &logical, comail::Change::keyword("$flagged", false)).await
+        }
+        Subcommand::Delete(logical) => write(&args, &logical, comail::Change::delete()).await,
+        Subcommand::Move { logical, folder } => move_message(&args, &logical, &folder).await,
         Subcommand::SignOut => sign_out(&args),
     }
 }
@@ -64,7 +90,16 @@ enum StoreKind {
 enum Subcommand {
     SignIn(String),
     Sync,
+    Watch,
     Counts,
+    List { folder: Option<String> },
+    Pending,
+    Seen(String),
+    Unseen(String),
+    Star(String),
+    Unstar(String),
+    Move { logical: String, folder: String },
+    Delete(String),
     SignOut,
     Help,
 }
@@ -75,7 +110,13 @@ mailsync: sync a signed-in account's mailbox to the local store
 Usage:
   mailsync [OPTIONS] sign-in <handle>
   mailsync [OPTIONS] sync
+  mailsync [OPTIONS] watch
   mailsync [OPTIONS] counts
+  mailsync [OPTIONS] list [folder]
+  mailsync [OPTIONS] pending
+  mailsync [OPTIONS] seen|unseen|star|unstar <logical id>
+  mailsync [OPTIONS] move <logical id> <folder name or id>
+  mailsync [OPTIONS] delete <logical id>
   mailsync [OPTIONS] sign-out
 
 Options:
@@ -140,6 +181,12 @@ fn parse<I: Iterator<Item = String>>(mut args: I) -> anyhow::Result<Args> {
         }
     }
 
+    let one = |what: &str| {
+        positionals
+            .get(1)
+            .cloned()
+            .ok_or_else(|| anyhow!("{what} needs a logical message id"))
+    };
     let command = match positionals.first().map(String::as_str) {
         Some("sign-in") => {
             let handle = positionals
@@ -151,7 +198,24 @@ fn parse<I: Iterator<Item = String>>(mut args: I) -> anyhow::Result<Args> {
             Subcommand::SignIn(handle.clone())
         }
         Some("sync") => Subcommand::Sync,
+        Some("watch") => Subcommand::Watch,
         Some("counts") => Subcommand::Counts,
+        Some("list") => Subcommand::List {
+            folder: positionals.get(1).cloned(),
+        },
+        Some("pending") => Subcommand::Pending,
+        Some("seen") => Subcommand::Seen(one("seen")?),
+        Some("unseen") => Subcommand::Unseen(one("unseen")?),
+        Some("star") => Subcommand::Star(one("star")?),
+        Some("unstar") => Subcommand::Unstar(one("unstar")?),
+        Some("delete") => Subcommand::Delete(one("delete")?),
+        Some("move") => Subcommand::Move {
+            logical: one("move")?,
+            folder: positionals
+                .get(2)
+                .cloned()
+                .ok_or_else(|| anyhow!("move needs a logical id and a folder"))?,
+        },
         Some("sign-out") => Subcommand::SignOut,
         Some(other) => return Err(anyhow!("unknown command {other}")),
         None => return Err(anyhow!("a command is needed; try --help")),
@@ -202,6 +266,13 @@ fn restored(args: &Args) -> anyhow::Result<(SignIn, SignedIn, PathBuf)> {
     Ok((sign_in, signed, accounts))
 }
 
+fn open_cache(args: &Args) -> anyhow::Result<(mailcache::Cache, SignedIn)> {
+    let (_sign_in, signed, accounts) = restored(args)?;
+    let cache = mailcache::Cache::open(accounts.join(&signed.did), &signed.did)
+        .context("opening the store")?;
+    Ok((cache, signed))
+}
+
 async fn sign_in(args: &Args, handle: &str) -> anyhow::Result<()> {
     let (sign_in, _storage, _accounts) = setup(args)?;
     let print_url = args.print_url;
@@ -215,7 +286,14 @@ async fn sign_in(args: &Args, handle: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn sync(args: &Args) -> anyhow::Result<()> {
+/// A ready worker, its events and the session it runs on.
+struct Running {
+    worker: Worker,
+    events: tokio::sync::mpsc::UnboundedReceiver<Event>,
+    sign_in: Arc<SignIn>,
+}
+
+async fn running(args: &Args) -> anyhow::Result<Running> {
     let (sign_in, signed, accounts) = restored(args)?;
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
@@ -224,22 +302,26 @@ async fn sync(args: &Args) -> anyhow::Result<()> {
     let host = mailsync::space_host(&signed.did, &http)
         .await
         .context("finding the space host")?;
-    let settings = mailsync::Settings::new(signed.did, host.url, host.kem, accounts);
-    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
-    let mut worker =
-        mailsync::Worker::open(Arc::new(sign_in), settings, events).context("opening the store")?;
-    let outcome = worker.sync().await?;
-    while let Ok(event) = received.try_recv() {
-        match event {
-            mailsync::Event::Error(error) => eprintln!("warning: {error}"),
-            mailsync::Event::SignInNeeded => eprintln!("warning: sign in again"),
-            _ => {}
-        }
-    }
+    let settings = Settings::new(signed.did, host.url, host.kem, accounts);
+    let (events, received) = tokio::sync::mpsc::unbounded_channel();
+    let sign_in = Arc::new(sign_in);
+    let worker =
+        Worker::open(Arc::clone(&sign_in), settings, events).context("opening the store")?;
+    Ok(Running {
+        worker,
+        events: received,
+        sign_in,
+    })
+}
+
+async fn sync(args: &Args) -> anyhow::Result<()> {
+    let mut running = running(args).await?;
+    let outcome = running.worker.sync().await?;
+    drain(&mut running.events);
     let counts = outcome.counts;
     println!(
         "Synced at {} ({}): {} records, {} folders, {} messages ({} live), \
-         {} bodies stored, {} queued.",
+         {} bodies stored, {} queued, {} pending writes.",
         outcome.rev,
         if outcome.full { "full" } else { "incremental" },
         counts.records,
@@ -248,14 +330,39 @@ async fn sync(args: &Args) -> anyhow::Result<()> {
         counts.live_messages,
         counts.blobs,
         counts.queued,
+        counts.pending,
     );
     Ok(())
 }
 
+/// Run the worker with live notices until Ctrl-C, printing every event.
+async fn watch(args: &Args) -> anyhow::Result<()> {
+    let running = running(args).await?;
+    let notices = running.sign_in.notices().context("opening live updates")?;
+    let worker = running.worker;
+    let mut events = running.events;
+    let task = tokio::spawn(worker.run(notices));
+    println!("Watching for changes (Ctrl-C stops).");
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            event = events.recv() => match event {
+                Some(event) => {
+                    if let Some(line) = describe(&event) {
+                        println!("{line}");
+                    }
+                }
+                None => break,
+            },
+        }
+    }
+    task.abort();
+    println!("Stopped.");
+    Ok(())
+}
+
 async fn counts(args: &Args) -> anyhow::Result<()> {
-    let (_sign_in, signed, accounts) = restored(args)?;
-    let cache = mailcache::Cache::open(accounts.join(&signed.did), &signed.did)
-        .context("opening the store")?;
+    let (cache, _signed) = open_cache(args)?;
     let counts = cache.counts().context("reading the store")?;
     let connection = rusqlite::Connection::open_with_flags(
         cache.dir().join("state.sqlite"),
@@ -283,7 +390,200 @@ async fn counts(args: &Args) -> anyhow::Result<()> {
     println!("problems: {}", counts.problems);
     println!("bodies stored: {}", counts.blobs);
     println!("bodies queued: {}", counts.queued);
+    println!("writes pending: {}", counts.pending);
     Ok(())
+}
+
+/// One folder's live messages, or every folder's. Logical id, folder,
+/// keywords and subject: the user's own mail, on their own terminal.
+fn list(args: &Args, folder: Option<&str>) -> anyhow::Result<()> {
+    let (cache, _signed) = open_cache(args)?;
+    let folders = cache.folders().context("reading the store")?;
+    let selected = match folder {
+        Some(wanted) => vec![resolve_folder(&cache, wanted)?],
+        None => folders
+            .iter()
+            .filter(|folder| folder.live)
+            .cloned()
+            .collect(),
+    };
+    for folder in selected {
+        for message in cache.messages_in(&folder.folder_id)? {
+            println!(
+                "{}  {}  [{}]  {}",
+                message.logical_id,
+                folder.name,
+                message.keywords.join(","),
+                message.subject.as_deref().unwrap_or("(no subject)"),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn pending(args: &Args) -> anyhow::Result<()> {
+    let (cache, _signed) = open_cache(args)?;
+    let pending = cache.pending().context("reading the store")?;
+    if pending.is_empty() {
+        println!("No pending writes.");
+        return Ok(());
+    }
+    for intent in pending {
+        println!(
+            "{}  {}  {}  attempts {}  {}{}",
+            intent.operation_id,
+            intent.logical_id,
+            if intent.sent { "sent" } else { "queued" },
+            intent.attempts,
+            intent
+                .last_error
+                .as_deref()
+                .map(|error| format!("last error: {error}"))
+                .unwrap_or_default(),
+            intent
+                .corrects
+                .as_deref()
+                .map(|corrects| format!("  corrects {corrects}"))
+                .unwrap_or_default(),
+        );
+    }
+    Ok(())
+}
+
+/// Submit a change, push it, and say what became of it.
+async fn write(args: &Args, logical_id: &str, change: comail::Change) -> anyhow::Result<()> {
+    let mut running = running(args).await?;
+    // Catch up first: the intent must be built on a verified view.
+    running.worker.sync_records().await?;
+    let operation_id = running.worker.submit(logical_id, &change)?;
+    println!("Queued {operation_id}.");
+    let outcome = push_and_report(&mut running, &operation_id).await?;
+    println!("{logical_id}: {outcome}");
+    Ok(())
+}
+
+async fn move_message(args: &Args, logical_id: &str, folder: &str) -> anyhow::Result<()> {
+    let mut running = running(args).await?;
+    running.worker.sync_records().await?;
+    let target = resolve_folder(running.worker.cache(), folder)?;
+    write_with(
+        &mut running,
+        logical_id,
+        comail::Change::move_to(target.folder_id),
+    )
+    .await
+}
+
+async fn write_with(
+    running: &mut Running,
+    logical_id: &str,
+    change: comail::Change,
+) -> anyhow::Result<()> {
+    let operation_id = running.worker.submit(logical_id, &change)?;
+    println!("Queued {operation_id}.");
+    let outcome = push_and_report(running, &operation_id).await?;
+    println!("{logical_id}: {outcome}");
+    Ok(())
+}
+
+/// Push until the intent is decided, then report it.
+async fn push_and_report(running: &mut Running, operation_id: &str) -> anyhow::Result<String> {
+    let failure = running.worker.push_pending().await.err();
+    let mut outcome = None;
+    while let Ok(event) = running.events.try_recv() {
+        match event {
+            Event::WriteConfirmed { operation_id: id } if id == operation_id => {
+                outcome = Some("confirmed".to_owned());
+            }
+            Event::WriteRejected {
+                operation_id: id,
+                reason,
+            } if id == operation_id => outcome = Some(format!("rejected: {reason}")),
+            Event::WriteCorrected { operation_id: id } if id == operation_id => {
+                outcome = Some("corrected (one corrective write was queued)".to_owned());
+            }
+            Event::Error(error) => eprintln!("warning: {error}"),
+            _ => {}
+        }
+    }
+    if let Some(outcome) = outcome {
+        return Ok(outcome);
+    }
+    let still_pending = running
+        .worker
+        .cache()
+        .pending()?
+        .iter()
+        .any(|intent| intent.operation_id == operation_id);
+    Ok(match (still_pending, failure) {
+        (true, Some(failure)) => format!("still pending ({failure}); it will be retried"),
+        (true, None) => "still pending; it will be retried".to_owned(),
+        (false, _) => "done".to_owned(),
+    })
+}
+
+fn resolve_folder(cache: &mailcache::Cache, wanted: &str) -> anyhow::Result<mailcache::Folder> {
+    let folders = cache.folders().context("reading the store")?;
+    if let Some(folder) = folders
+        .iter()
+        .find(|folder| folder.live && folder.folder_id == wanted)
+    {
+        return Ok(folder.clone());
+    }
+    if let Some(folder) = folders
+        .iter()
+        .find(|folder| folder.live && folder.name.eq_ignore_ascii_case(wanted))
+    {
+        return Ok(folder.clone());
+    }
+    let names: Vec<&str> = folders
+        .iter()
+        .filter(|folder| folder.live)
+        .map(|folder| folder.name.as_str())
+        .collect();
+    Err(anyhow!(
+        "no live folder `{wanted}`; folders are: {}",
+        names.join(", ")
+    ))
+}
+
+fn describe(event: &Event) -> Option<String> {
+    match event {
+        Event::Synced { rev, counts, full } => Some(format!(
+            "synced {rev} ({}): {} live messages, {} pending writes",
+            if *full { "full" } else { "incremental" },
+            counts.live_messages,
+            counts.pending,
+        )),
+        Event::BodiesProgress { stored, queued } => {
+            Some(format!("bodies: {stored} stored, {queued} queued"))
+        }
+        Event::BodyArrived { cid } => Some(format!("body {cid} arrived")),
+        Event::Changed => Some("the view changed".to_owned()),
+        Event::WriteConfirmed { operation_id } => Some(format!("write {operation_id} confirmed")),
+        Event::WriteRejected {
+            operation_id,
+            reason,
+        } => Some(format!("write {operation_id} rejected: {reason}")),
+        Event::WriteCorrected { operation_id } => Some(format!("write {operation_id} corrected")),
+        Event::SignInNeeded => Some("sign in again".to_owned()),
+        Event::Error(error) => Some(format!("warning: {error}")),
+        _ => None,
+    }
+}
+
+fn drain(events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>) {
+    while let Ok(event) = events.try_recv() {
+        match event {
+            Event::Error(error) => eprintln!("warning: {error}"),
+            Event::SignInNeeded => eprintln!("warning: sign in again"),
+            Event::WriteRejected {
+                operation_id,
+                reason,
+            } => eprintln!("warning: write {operation_id} rejected: {reason}"),
+            _ => {}
+        }
+    }
 }
 
 fn sign_out(args: &Args) -> anyhow::Result<()> {

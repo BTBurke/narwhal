@@ -315,6 +315,25 @@ impl SignIn {
     /// is retried once. `url` must be on the configured server, so the access
     /// token is never sent elsewhere.
     pub async fn request(&self, method: &str, url: &str) -> Result<Response> {
+        self.send(method, url, None).await
+    }
+
+    /// Like [`SignIn::request`], with a JSON body sent as
+    /// `Content-Type: application/json`. The same proof, refresh and
+    /// nonce-retry rules apply; the proof covers the method and URL, as DPoP
+    /// asks.
+    pub async fn request_json(
+        &self,
+        method: &str,
+        url: &str,
+        body: &serde_json::Value,
+    ) -> Result<Response> {
+        let body =
+            serde_json::to_vec(body).map_err(|_| Error::Config("the request body is not JSON"))?;
+        self.send(method, url, Some(body)).await
+    }
+
+    async fn send(&self, method: &str, url: &str, body: Option<Vec<u8>>) -> Result<Response> {
         let method = Method::from_bytes(method.as_bytes())
             .map_err(|_| Error::Config("not an HTTP method"))?;
         if !self.on_server(url) {
@@ -327,21 +346,26 @@ impl SignIn {
             let key = key.clone();
             let token = token.clone();
             let method = method.clone();
+            let body = body.clone();
             move |nonce: Option<String>| {
                 let http = http.clone();
                 let key = key.clone();
                 let token = token.clone();
                 let method = method.clone();
                 let url = url.clone();
+                let body = body.clone();
                 async move {
                     let proof = proof(&key, method.as_str(), &url, Some(&token), nonce.as_deref())?;
-                    let response = http
+                    let mut request = http
                         .request(method, &url)
                         .header("Authorization", format!("DPoP {token}"))
-                        .header("DPoP", proof)
-                        .send()
-                        .await
-                        .map_err(network_error)?;
+                        .header("DPoP", proof);
+                    if let Some(body) = body {
+                        request = request
+                            .header("Content-Type", "application/json")
+                            .body(body);
+                    }
+                    let response = request.send().await.map_err(network_error)?;
                     read_wire(response).await
                 }
             }

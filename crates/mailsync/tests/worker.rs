@@ -77,17 +77,27 @@ async fn start_server() -> Harness {
     }
 }
 
-// --- a fake PDS that issues delegation tokens -----------------------------
+// --- a fake PDS that issues delegation tokens and accepts writes ----------
 
-#[derive(Clone, Default)]
-struct Pds(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+#[derive(Clone)]
+struct Pds {
+    queries: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
+    mock: Mock,
+}
 
-async fn start_pds() -> (Url, Pds) {
-    let pds = Pds::default();
+async fn start_pds(mock: Mock) -> (Url, Pds) {
+    let pds = Pds {
+        queries: Arc::new(Mutex::new(Vec::new())),
+        mock,
+    };
     let app = Router::new()
         .route(
             "/xrpc/com.atproto.space.getDelegationToken",
             get(pds_delegation),
+        )
+        .route(
+            "/xrpc/com.atproto.space.applyWrites",
+            post(pds_apply_writes),
         )
         .with_state(pds.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -102,8 +112,37 @@ async fn pds_delegation(
     State(pds): State<Pds>,
     Query(query): Query<BTreeMap<String, String>>,
 ) -> Response {
-    pds.0.lock().unwrap().push(query);
+    pds.queries.lock().unwrap().push(query);
     Json(json!({ "token": "delegation-token" })).into_response()
+}
+
+/// `applyWrites` as the PDS does it: one atomic batch of creates, appended to
+/// the repo the space host serves.
+async fn pds_apply_writes(State(pds): State<Pds>, body: Bytes) -> Response {
+    let input: Value = match serde_json::from_slice(&body) {
+        Ok(input) => input,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "InvalidRequest" })),
+            )
+                .into_response();
+        }
+    };
+    match pds.mock.apply_batch(&input) {
+        Ok(()) => {
+            if pds.mock.take_drop_response() {
+                // The batch landed, but the client never hears it.
+                panic!("the mock drops the applyWrites response");
+            }
+            Json(json!({})).into_response()
+        }
+        Err(status) => (
+            StatusCode::from_u16(status).unwrap(),
+            Json(json!({ "error": "InvalidRequest", "message": "the batch was refused" })),
+        )
+            .into_response(),
+    }
 }
 
 // --- sign-in, with a PDS session pointing at the fake PDS -----------------
@@ -324,6 +363,15 @@ struct RepoState {
     blob_requests: Vec<String>,
     repo_calls: usize,
     ops_calls: usize,
+    /// How many `applyWrites` batches this repo accepted.
+    writes_calls: usize,
+    /// Answer the next `applyWrites` with this status, without applying it.
+    apply_status: Option<u16>,
+    /// Drop the connection after the next batch lands.
+    drop_response: bool,
+    /// Before the next batch lands, another writer's move of the same message
+    /// to this folder, at the same height with a higher operation id.
+    overwrite_next: Option<String>,
     fail_status: Option<u16>,
     bad_head: bool,
 }
@@ -345,6 +393,10 @@ impl Mock {
             blob_requests: Vec::new(),
             repo_calls: 0,
             ops_calls: 0,
+            writes_calls: 0,
+            apply_status: None,
+            drop_response: false,
+            overwrite_next: None,
             fail_status: None,
             bad_head: false,
         })))
@@ -373,6 +425,76 @@ impl Mock {
 
     fn set(&self, change: impl FnOnce(&mut RepoState)) {
         change(&mut self.0.lock().unwrap());
+    }
+
+    fn take_drop_response(&self) -> bool {
+        let mut state = self.0.lock().unwrap();
+        std::mem::take(&mut state.drop_response)
+    }
+
+    /// Apply one `applyWrites` batch to the repo. Returns the status to answer
+    /// with when the batch is refused.
+    fn apply_batch(&self, input: &Value) -> Result<(), u16> {
+        let mut state = self.0.lock().unwrap();
+        if let Some(status) = state.apply_status {
+            return Err(status);
+        }
+        state.writes_calls += 1;
+        let mut entries = state.entries.clone();
+
+        // Our batch, decoded.
+        let writes: Vec<(String, ComailRecord)> = input["writes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|write| {
+                let collection = write["collection"].as_str().unwrap_or_default();
+                let rkey = write["rkey"].as_str().unwrap_or_default().to_owned();
+                let record = ComailRecord::decode(collection, &write["value"])
+                    .expect("the batch holds records");
+                (rkey, record)
+            })
+            .collect();
+        let ours = writes
+            .iter()
+            .find_map(|(_, record)| match record {
+                ComailRecord::MessageRevision(revision) => Some(revision),
+                _ => None,
+            })
+            .expect("a change batch holds a revision");
+
+        // A concurrent writer's revision of the same message, at the same
+        // height, carrying a field ours also carries but agreeing on nothing
+        // else: with a higher operation id it wins the field.
+        if let Some(folder_id) = state.overwrite_next.take() {
+            let mailbox = Mailbox::reduce(DID, entries.clone());
+            let foreign_id = format!("foreign-{}", ours.operation_id);
+            let foreign = comail::intent::change(
+                DID,
+                &mailbox.messages[&ours.logical_message_id],
+                &foreign_id,
+                &comail::Change::move_to(folder_id),
+                "2026-12-12T13:00:00Z",
+                "snapshot",
+            )
+            .expect("the foreign change builds");
+            merge(&mut entries, &foreign);
+        }
+
+        for (rkey, record) in writes {
+            merge(
+                &mut entries,
+                &Batch {
+                    writes: vec![(rkey, record)],
+                },
+            );
+        }
+
+        let rev = tid(state.writes_calls);
+        state.previous = std::mem::take(&mut state.entries);
+        state.previous_rev = std::mem::replace(&mut state.rev, rev);
+        state.entries = entries;
+        Ok(())
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, RepoState> {
@@ -639,7 +761,7 @@ fn worker(
 
 fn pds_saw_space(pds: &Pds) -> bool {
     let space = comail::mailbox_space(DID);
-    pds.0
+    pds.queries
         .lock()
         .unwrap()
         .iter()
@@ -652,11 +774,11 @@ fn pds_saw_space(pds: &Pds) -> bool {
 async fn first_run_recovers_then_new_ops_are_incremental() {
     with_timeout(async {
         let harness = start_server().await;
-        let (pds_url, pds) = start_pds().await;
-        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
 
         let fixture = fixture();
         let mock = Mock::new(&fixture);
+        let (pds_url, pds) = start_pds(mock.clone()).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (mut worker, mut events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
@@ -721,11 +843,11 @@ async fn first_run_recovers_then_new_ops_are_incremental() {
 async fn a_mismatched_head_falls_back_to_full_recovery() {
     with_timeout(async {
         let harness = start_server().await;
-        let (pds_url, _pds) = start_pds().await;
-        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
 
         let fixture = fixture();
         let mock = Mock::new(&fixture);
+        let (pds_url, _pds) = start_pds(mock.clone()).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (mut worker, _events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
@@ -768,11 +890,11 @@ async fn a_mismatched_head_falls_back_to_full_recovery() {
 async fn a_503_keeps_the_store_and_the_next_sync_retries() {
     with_timeout(async {
         let harness = start_server().await;
-        let (pds_url, _pds) = start_pds().await;
-        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
 
         let fixture = fixture();
         let mock = Mock::new(&fixture);
+        let (pds_url, _pds) = start_pds(mock.clone()).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (mut worker, _events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
@@ -822,11 +944,11 @@ async fn a_503_keeps_the_store_and_the_next_sync_retries() {
 async fn bodies_download_in_queue_order_and_a_request_jumps_it() {
     with_timeout(async {
         let harness = start_server().await;
-        let (pds_url, _pds) = start_pds().await;
-        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
 
         let fixture = fixture();
         let mock = Mock::new(&fixture);
+        let (pds_url, _pds) = start_pds(mock.clone()).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (mut worker, _events, requests) = worker(sign_in, &mock, base, dir.path(), 1);
@@ -853,11 +975,11 @@ async fn bodies_download_in_queue_order_and_a_request_jumps_it() {
 async fn sign_in_again_reaches_the_caller() {
     with_timeout(async {
         let harness = start_server().await;
-        let (pds_url, _pds) = start_pds().await;
-        let (sign_in, record, clock, _storage) = signed_in(&harness, &pds_url).await;
 
         let fixture = fixture();
         let mock = Mock::new(&fixture);
+        let (pds_url, _pds) = start_pds(mock.clone()).await;
+        let (sign_in, record, clock, _storage) = signed_in(&harness, &pds_url).await;
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (mut worker, mut events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
@@ -884,6 +1006,478 @@ async fn sign_in_again_reaches_the_caller() {
             }
         }
         assert!(saw_sign_in, "the caller heard SignInNeeded");
+    })
+    .await;
+}
+
+// --- writing: optimistic intents, push, confirmation ----------------------
+
+struct Live {
+    _harness: Harness,
+    fixture: Fixture,
+    mock: Mock,
+    worker: Worker,
+    events: tokio::sync::mpsc::UnboundedReceiver<Event>,
+    _dir: tempfile::TempDir,
+}
+
+async fn live() -> Live {
+    let harness = start_server().await;
+    let fixture = fixture();
+    let mock = Mock::new(&fixture);
+    let (pds_url, _pds) = start_pds(mock.clone()).await;
+    let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
+    let base = start_mock(mock.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (worker, events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
+    Live {
+        _harness: harness,
+        fixture,
+        mock,
+        worker,
+        events,
+        _dir: dir,
+    }
+}
+
+fn listed(worker: &Worker, folder_id: &str, logical_id: &str) -> bool {
+    worker
+        .cache()
+        .messages_in(folder_id)
+        .unwrap()
+        .iter()
+        .any(|message| message.logical_id == logical_id)
+}
+
+fn drain(events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>) -> Vec<Event> {
+    let mut seen = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        seen.push(event);
+    }
+    seen
+}
+
+/// A valid TID for a rev, distinct and increasing per `n`.
+fn tid(n: usize) -> String {
+    const ALPHABET: &[u8] = b"234567abcdefghijklmnopqrstuvwxyz";
+    let n = n.max(1);
+    format!(
+        "3mwcj3b6vak{}{}",
+        ALPHABET[(n / 32) % 32] as char,
+        ALPHABET[n % 32] as char
+    )
+}
+
+fn inbox() -> String {
+    comail::ids::standard_folder_id(DID, Role::Inbox)
+}
+
+fn trash() -> String {
+    comail::ids::standard_folder_id(DID, Role::Trash)
+}
+
+fn archive() -> String {
+    comail::ids::standard_folder_id(DID, Role::Archive)
+}
+
+#[tokio::test]
+async fn move_to_trash_is_shown_at_once_and_confirmed_by_the_claim() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync_records().await.expect("the first sync");
+        let logical = live.fixture.messages[0].0.clone();
+        let trash = trash();
+
+        let operation = live
+            .worker
+            .submit(&logical, &comail::Change::move_to(trash.clone()))
+            .expect("submit");
+        // Optimistic: shown in Trash before any network.
+        assert_eq!(live.worker.counts().unwrap().pending, 1);
+        assert!(listed(&live.worker, &trash, &logical));
+        assert!(!listed(&live.worker, &inbox(), &logical));
+        assert_eq!(live.mock.state().writes_calls, 0, "no write yet");
+
+        live.worker.push_pending().await.expect("push");
+        assert_eq!(live.worker.counts().unwrap().pending, 0);
+        assert_eq!(live.mock.state().writes_calls, 1);
+        let confirmed = live.worker.cache().confirmed_state(&logical).unwrap().unwrap();
+        assert_eq!(confirmed.mailbox_ids, vec![trash.clone()]);
+        assert!(listed(&live.worker, &trash, &logical));
+        assert!(!listed(&live.worker, &inbox(), &logical));
+
+        let events = drain(&mut live.events);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::WriteConfirmed { operation_id } if *operation_id == operation)),
+            "{events:?}"
+        );
+        assert!(events.iter().any(|event| matches!(event, Event::Changed)), "{events:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn mark_read_star_and_delete_land_the_same_way() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync_records().await.expect("the first sync");
+        let logical = live.fixture.messages[0].0.clone();
+
+        // Read.
+        live.worker
+            .submit(&logical, &comail::Change::keyword("$seen", true))
+            .expect("submit read");
+        assert!(
+            live.worker
+                .cache()
+                .message(&logical)
+                .unwrap()
+                .unwrap()
+                .keywords
+                .contains(&"$seen".to_owned()),
+            "the view shows it read at once"
+        );
+        live.worker.push_pending().await.expect("push read");
+        assert_eq!(live.worker.counts().unwrap().pending, 0);
+        assert!(
+            live.worker
+                .cache()
+                .confirmed_state(&logical)
+                .unwrap()
+                .unwrap()
+                .keywords
+                .contains(&"$seen".to_owned())
+        );
+
+        // Star.
+        live.worker
+            .submit(&logical, &comail::Change::keyword("$flagged", true))
+            .expect("submit star");
+        live.worker.push_pending().await.expect("push star");
+        assert_eq!(live.worker.counts().unwrap().pending, 0);
+        let confirmed = live
+            .worker
+            .cache()
+            .confirmed_state(&logical)
+            .unwrap()
+            .unwrap();
+        assert!(confirmed.keywords.contains(&"$seen".to_owned()));
+        assert!(confirmed.keywords.contains(&"$flagged".to_owned()));
+
+        // Delete: a tombstone.
+        live.worker
+            .submit(&logical, &comail::Change::delete())
+            .expect("submit delete");
+        assert!(!live.worker.cache().message(&logical).unwrap().unwrap().live);
+        live.worker.push_pending().await.expect("push delete");
+        assert_eq!(live.worker.counts().unwrap().pending, 0);
+        assert!(
+            live.worker
+                .cache()
+                .confirmed_state(&logical)
+                .unwrap()
+                .unwrap()
+                .tombstone
+        );
+        assert!(!live.worker.cache().message(&logical).unwrap().unwrap().live);
+        assert_eq!(live.mock.state().writes_calls, 3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_foreign_revision_is_rebased_and_the_write_builds_on_the_new_heads() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync_records().await.expect("the first sync");
+        let logical = live.fixture.messages[0].0.clone();
+        let inbox = inbox().clone();
+
+        // Ours: mark it read.
+        live.worker
+            .submit(&logical, &comail::Change::keyword("$seen", true))
+            .expect("submit");
+
+        // Another writer moves it to the Archive before our push.
+        let state = live
+            .worker
+            .cache()
+            .confirmed_state(&logical)
+            .unwrap()
+            .unwrap();
+        let foreign = comail::intent::change(
+            DID,
+            &state,
+            "foreign-move",
+            &comail::Change::move_to(archive()),
+            "2026-12-12T12:00:00Z",
+            "snapshot",
+        )
+        .unwrap();
+        let foreign_rkeys: Vec<String> = foreign
+            .writes
+            .iter()
+            .map(|(rkey, _)| rkey.clone())
+            .collect();
+        let mut next = live.fixture.entries.clone();
+        merge(&mut next, &foreign);
+        live.mock.advance(next, &tid(1));
+
+        live.worker.push_pending().await.expect("push");
+        assert_eq!(live.worker.counts().unwrap().pending, 0);
+
+        // The view is Archive + read, and the write named the foreign
+        // revision as its parent.
+        let confirmed = live
+            .worker
+            .cache()
+            .confirmed_state(&logical)
+            .unwrap()
+            .unwrap();
+        assert_eq!(confirmed.mailbox_ids, vec![archive()]);
+        assert!(confirmed.keywords.contains(&"$seen".to_owned()));
+        assert!(listed(&live.worker, &archive(), &logical));
+        assert!(!listed(&live.worker, &inbox, &logical));
+
+        let state = live.mock.state();
+        let ours = state
+            .entries
+            .iter()
+            .find_map(|entry| match &entry.record {
+                ComailRecord::MessageRevision(revision)
+                    if revision.logical_message_id == logical
+                        && revision.operation_id != "initial"
+                        && revision.operation_id != "foreign-move" =>
+                {
+                    Some(revision.clone())
+                }
+                _ => None,
+            })
+            .expect("our revision landed");
+        assert!(
+            ours.parents
+                .iter()
+                .any(|parent| foreign_rkeys.contains(parent)),
+            "our write builds on the foreign head: {:?}",
+            ours.parents
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_overwritten_move_gets_exactly_one_correction() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync_records().await.expect("the first sync");
+        let logical = live.fixture.messages[0].0.clone();
+        let trash = trash();
+        let operation = live
+            .worker
+            .submit(&logical, &comail::Change::move_to(trash.clone()))
+            .expect("submit");
+
+        // A concurrent writer's move to the Archive lands at the same height
+        // with a higher operation id, so it overwrites ours.
+        live.mock.set(|state| state.overwrite_next = Some(archive()));
+
+        live.worker.push_pending().await.expect("push");
+        assert_eq!(live.worker.counts().unwrap().pending, 0);
+        assert_eq!(
+            live.mock.state().writes_calls,
+            2,
+            "the write, then exactly one correction"
+        );
+        let confirmed = live.worker.cache().confirmed_state(&logical).unwrap().unwrap();
+        assert_eq!(confirmed.mailbox_ids, vec![trash.clone()]);
+        assert!(listed(&live.worker, &trash, &logical));
+
+        let events = drain(&mut live.events);
+        assert!(
+            events.iter().any(
+                |event| matches!(event, Event::WriteCorrected { operation_id } if *operation_id == operation)
+            ),
+            "{events:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_lost_write_response_is_found_by_its_claim() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync_records().await.expect("the first sync");
+        let logical = live.fixture.messages[0].0.clone();
+        let trash = trash();
+
+        live.worker
+            .submit(&logical, &comail::Change::move_to(trash.clone()))
+            .expect("submit");
+        live.mock.set(|state| state.drop_response = true);
+
+        let failure = live
+            .worker
+            .push_pending()
+            .await
+            .expect_err("the response was lost");
+        assert!(matches!(failure, Failure::Transport(_)), "{failure:?}");
+        assert_eq!(live.worker.counts().unwrap().pending, 1, "still queued");
+        assert_eq!(live.mock.state().writes_calls, 1, "the batch landed");
+
+        // The retry catches up, finds the claim, and writes nothing more.
+        live.worker.push_pending().await.expect("the retry");
+        assert_eq!(live.worker.counts().unwrap().pending, 0);
+        assert_eq!(live.mock.state().writes_calls, 1, "no second write");
+        assert!(listed(&live.worker, &trash, &logical));
+        assert_eq!(
+            live.worker
+                .cache()
+                .confirmed_state(&logical)
+                .unwrap()
+                .unwrap()
+                .mailbox_ids,
+            vec![trash]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_400_rejects_the_intent_and_the_view_reverts() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync_records().await.expect("the first sync");
+        let logical = live.fixture.messages[0].0.clone();
+        let operation = live
+            .worker
+            .submit(&logical, &comail::Change::move_to(trash()))
+            .expect("submit");
+        live.mock.set(|state| state.apply_status = Some(400));
+
+        live.worker
+            .push_pending()
+            .await
+            .expect("a 400 is not transport");
+        assert_eq!(live.worker.counts().unwrap().pending, 0);
+        assert_eq!(live.mock.state().writes_calls, 0);
+        assert!(
+            listed(&live.worker, &inbox(), &logical),
+            "the view reverted to confirmed state"
+        );
+        assert!(!listed(&live.worker, &trash(), &logical));
+        assert_eq!(
+            live.worker
+                .cache()
+                .confirmed_state(&logical)
+                .unwrap()
+                .unwrap()
+                .mailbox_ids,
+            vec![inbox().clone()]
+        );
+
+        let events = drain(&mut live.events);
+        assert!(
+            events.iter().any(
+                |event| matches!(event, Event::WriteRejected { operation_id, reason }
+                    if *operation_id == operation && !reason.is_empty())
+            ),
+            "{events:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn two_intents_on_one_message_both_land_in_order() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync_records().await.expect("the first sync");
+        let logical = live.fixture.messages[0].0.clone();
+        let trash = trash();
+
+        live.worker
+            .submit(&logical, &comail::Change::keyword("$seen", true))
+            .expect("submit read");
+        live.worker
+            .submit(&logical, &comail::Change::move_to(trash.clone()))
+            .expect("submit move");
+        // Both are visible at once: read and in Trash.
+        let view = live.worker.cache().message(&logical).unwrap().unwrap();
+        assert!(view.keywords.contains(&"$seen".to_owned()));
+        assert!(listed(&live.worker, &trash, &logical));
+        assert_eq!(live.worker.counts().unwrap().pending, 2);
+
+        live.worker.push_pending().await.expect("push both");
+        assert_eq!(live.worker.counts().unwrap().pending, 0);
+        assert_eq!(live.mock.state().writes_calls, 2, "one write each");
+        let confirmed = live
+            .worker
+            .cache()
+            .confirmed_state(&logical)
+            .unwrap()
+            .unwrap();
+        assert_eq!(confirmed.mailbox_ids, vec![trash.clone()]);
+        assert!(confirmed.keywords.contains(&"$seen".to_owned()));
+        assert!(listed(&live.worker, &trash, &logical));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn full_recovery_keeps_pending_intents_and_reapplies_them() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync_records().await.expect("the first sync");
+        let logical = live.fixture.messages[0].0.clone();
+        let trash = trash();
+
+        live.worker
+            .submit(&logical, &comail::Change::move_to(trash.clone()))
+            .expect("submit");
+
+        // A foreign change arrives, but the incremental page's head is bad, so
+        // the worker recovers fully instead.
+        let state = live
+            .worker
+            .cache()
+            .confirmed_state(&live.fixture.messages[1].0)
+            .unwrap()
+            .unwrap();
+        let foreign = comail::intent::change(
+            DID,
+            &state,
+            "foreign-seen",
+            &comail::Change::keyword("$seen", true),
+            "2026-12-12T12:00:00Z",
+            "snapshot",
+        )
+        .unwrap();
+        let mut next = live.fixture.entries.clone();
+        merge(&mut next, &foreign);
+        live.mock.advance(next, &tid(2));
+        live.mock.set(|state| state.bad_head = true);
+
+        live.worker.sync_records().await.expect("recovery");
+        assert_eq!(live.worker.counts().unwrap().pending, 1, "kept");
+        assert!(listed(&live.worker, &trash, &logical), "re-applied");
+        assert_eq!(
+            live.worker
+                .cache()
+                .confirmed_state(&logical)
+                .unwrap()
+                .unwrap()
+                .mailbox_ids,
+            vec![inbox().clone()]
+        );
+
+        // The push then confirms it on the recovered state.
+        live.mock.set(|state| state.bad_head = false);
+        live.worker.push_pending().await.expect("push");
+        assert_eq!(live.worker.counts().unwrap().pending, 0);
+        assert!(listed(&live.worker, &trash, &logical));
     })
     .await;
 }

@@ -1,9 +1,10 @@
 # Mail on the device
 
-Status: built, 2026-12-13: `crates/mailcache` (the store), `crates/mailsync` (the sync worker), and
-the app's projection of the store (`crates/narwhal/src/projection.rs`, `account.rs`). The app shows
-comail mail when `MAIL_SERVER_URL` names the sign-in server; "Sign in…" and "Sign out" are palette
-commands, and signing out deletes the account's directory.
+Status: built, 2026-12-13: `crates/mailcache` (the store, pending writes), `crates/mailsync` (the
+sync worker, pushing writes), and the app's projection of the store
+(`crates/narwhal/src/projection.rs`, `account.rs`). The app shows comail mail when `MAIL_SERVER_URL`
+names the sign-in server; "Sign in…" and "Sign out" are palette commands, and signing out deletes
+the account's directory.
 
 The goal: the app opens instantly with the mail it had, catches up in the background, and a fresh
 device shows its Inbox before it has downloaded everything else. Mail lives only on the device
@@ -103,6 +104,17 @@ CREATE TABLE message_folders (
   folder_id  TEXT NOT NULL,
   PRIMARY KEY (folder_id, logical_id)
 ) WITHOUT ROWID;
+CREATE TABLE pending (             -- changes made locally, not confirmed yet
+  id           INTEGER PRIMARY KEY AUTOINCREMENT, -- insertion order
+  operation_id TEXT NOT NULL UNIQUE,              -- a UUID; the claim's rkey derives from it
+  logical_id   TEXT NOT NULL,
+  change       TEXT NOT NULL,                     -- comail::intent::Change as JSON
+  created_at   TEXT NOT NULL,
+  state        TEXT NOT NULL,                     -- queued | sent
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  last_error   TEXT,
+  corrects     TEXT                               -- the operation this one repairs
+);
 CREATE TABLE problems (           -- records the reducer refused, for diagnostics
   subject TEXT NOT NULL,
   error   TEXT NOT NULL
@@ -225,6 +237,62 @@ message is opened:
 A body is immutable (named by its CID), so it is never re-downloaded once stored. A size cap that
 evicts old bodies from large folders is possible later; an evicted body can always be fetched again.
 
+## Writing
+
+Moves, flags and deletes are optimistic. The user's change is applied to the view at once, pushed in
+the background, and confirmed by what the PDS's op log reports back. That is a sync engine's pattern
+(Replicache-style); comail's side of it is `docs/comail.md` "Writing safely".
+
+**Pending intents.** `state.sqlite` has the `pending` table above: one row per change made locally
+that the PDS hasn't confirmed. `change` is `comail::intent::Change` as JSON, `operation_id` a UUID
+(the JSON body written for it names the same id), `id` the insertion order (operation ids are
+random). `corrects` names the operation a corrective intent repairs.
+
+`Cache::submit(logical_id, change)` inserts an intent and re-derives that message in one short
+`IMMEDIATE` transaction, so the derived tables show it immediately. The app can write through its own
+`Cache` while the worker syncs on another: the state file is WAL with a `busy_timeout`, and the
+transaction is short. `Cache::drop_pending` removes one; `Cache::pending` lists them oldest first;
+`Counts::pending` counts them. `Cache::confirmed_state(logical_id)` gives the reduced state with no
+pending intent applied: that is what a write is built on.
+
+**The view is confirmed + pending.** Whenever a message is re-derived (a sync, a submit, a
+confirmation, a drop) its confirmed records are reduced as before and then its pending intents are
+applied to the resulting `MessageState`, in order. That single rule is the rebase: new confirmed
+state from any writer arrives, and what is still pending is re-applied on top. A pending intent on a
+message that is tombstoned in confirmed state applies as nothing (a tombstone can't be undone).
+
+**Confirmation.** A pending intent's claim (`messageStateOperation`) is its receipt: the operation
+id is fixed and the claim's rkey derives from it, so a retried batch can't create a second. When a
+sync page brings a claim whose operation id is pending, `Sync::finish` deletes the intent in the same
+transaction, before the message is re-derived: the view never shows a confirmed change twice, nor
+drops back to the old state in between. Full recovery (`replace_all`) keeps the pending table, drops
+any intent whose claim the snapshot holds, and re-applies the rest.
+
+**Push.** `mailsync::Worker` pushes queued intents one at a time, oldest first, after each sync and
+when poked through its `Changes` handle (the app calls `poke` after `submit`). For one intent:
+
+1. catch up with an incremental sync; a push never builds on an unverified view;
+2. if the claim is already in `records`, the write is confirmed: drop the intent (this is what makes
+   a retry after a lost response safe);
+3. take `confirmed_state`; if the message is tombstoned the intent is moot and dropped; if the state
+   already has what it asks for, drop it without writing (every write is two permanent records);
+4. build the batch with `comail::intent::change` (the intent's operation id, the rev just caught up
+   to, now), mark the intent `sent`, and POST it through our server's `applyWrites` proxy;
+5. sync from the rev the batch was built on; the claim confirms it. Then check the intent still holds
+   in confirmed state: a concurrent revision at the same height with a higher operation id may have
+   overwritten its field. If it does not hold, exactly one corrective intent is queued (`corrects` =
+   the original, same change); a correction is never itself corrected.
+
+A transport failure, a 5xx, a 408 or a 429 keeps the intent (its `last_error` says why) and the next
+attempt starts again at step 1, so a write whose response was lost is found by its claim and not
+written twice. A 4xx from the PDS, or a batch `comail` refuses to build, drops the intent (the view
+reverts to confirmed state) with an event carrying a short safe reason. `SignInAgain` stops the
+worker.
+
+The worker reports `Changed` when the view changed, `WriteConfirmed { operation_id }`,
+`WriteRejected { operation_id, reason }` and `WriteCorrected { operation_id }`. Reasons are statuses
+and short messages; never a record value.
+
 ## Privacy
 
 - This is real mail on disk. The account directory is `0700`; there is no encryption at rest beyond
@@ -248,7 +316,10 @@ evicts old bodies from large folders is possible later; an evicted body can alwa
   `Error::needs_full_recovery` says when to fall back); `rebuild` re-derives offline;
   `enqueue_bodies` / `next_batch` / `store_body` / `failed` drive downloads (queue priority: Inbox,
   other standard folders, custom, Junk and Trash; newest first in each; backoff from 30 s to 6 h).
-- The sync worker that ties them together lives in the app.
+  Writing is `submit` / `submit_correction` / `drop_pending` / `pending` / `confirmed_state`, with
+  the pending-intent table and the confirmed + pending re-derivation described above.
+- `crates/mailsync`: the worker that ties them together. It syncs, downloads bodies, pushes queued
+  intents, and reports events. The app wires it to gpui later.
 
 ## Open questions
 

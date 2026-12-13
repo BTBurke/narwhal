@@ -30,6 +30,30 @@ pub enum Event {
         /// The body's CID.
         cid: String,
     },
+    /// The view changed: an intent was submitted, confirmed, corrected or
+    /// rejected, so the derived tables may show something else now.
+    Changed,
+    /// A pending write's claim came back through `listRepoOps`: the PDS has
+    /// it.
+    WriteConfirmed {
+        /// The operation id the write carried.
+        operation_id: String,
+    },
+    /// A write was refused (a 4xx from the PDS, or a batch comail would not
+    /// build) and its intent dropped; the view fell back to confirmed state.
+    WriteRejected {
+        /// The operation id the write carried.
+        operation_id: String,
+        /// A short, safe reason: a status, never a record value.
+        reason: String,
+    },
+    /// A write was confirmed but no longer holds in the confirmed state
+    /// (another writer overwrote its field). One corrective intent was queued
+    /// with the same change.
+    WriteCorrected {
+        /// The operation id of the write that was overwritten.
+        operation_id: String,
+    },
     /// The session ended: the caller has to sign in again. No retry helps.
     SignInNeeded,
     /// A failure the caller may want to show. It is a short, safe reason.

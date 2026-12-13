@@ -109,6 +109,9 @@ Built (issue 3, `crates/server/src/authz.rs`):
   token presented again ends the grant (it leaked). Tokens are stored as SHA-256 hashes.
 - One grant per device sign-in, tied to its own PDS session; revoking a token ends its grant.
 - `GET /xrpc/com.atproto.server.getSession` (DPoP-authenticated) answers the signed-in DID.
+- `POST /xrpc/com.atproto.space.applyWrites` (DPoP-authenticated, 1 MiB cap) proxies a batch to the
+  user's PDS for their own mailbox space and repo, relaying the PDS's status and body
+  ([Writing](#writing)).
 
 ### 2. Our server → user's PDS
 
@@ -172,6 +175,22 @@ don't take ordinary service-auth tokens for client reads. They have their own:
 So the app asks our server for a delegation token (step 1, which needs the session), then does
 steps 2-4 itself with its own key. Neither the key nor the mail reaches our server, and the big
 transfers (the first snapshot, attachments) come straight from the repo host.
+
+## Writing
+
+Space writes need the user's OAuth session, so they go through our server. The app POSTs a comail
+batch to `POST /xrpc/com.atproto.space.applyWrites` on our server, authenticated like the delegation
+token (its device access token plus a DPoP proof). The server checks that the batch names the
+signed-in account's own mailbox space and repo and refuses anything else (`403`, XRPC error body),
+then forwards the JSON body unchanged to the user's PDS with that device's upstream session and
+relays the PDS's status and body back. The route caps the body at 1 MiB (`Bytes` / a batch of small
+records, never a message body) and logs neither the batch nor the answer: only the usual line with
+method, path, status and time. It is `Upstream::xrpc_post` next to `xrpc_get`, with the same DPoP
+nonce retry.
+
+The device keeps its changes as pending intents and pushes them with this route
+(`docs/local-store.md`, "Writing"); a confirmation comes back through `listRepoOps` as the claim
+written with the revision.
 
 ## Live updates
 

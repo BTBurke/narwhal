@@ -194,7 +194,12 @@ pub fn store(did: &str, s: Store<'_>) -> Result<Batch, Invalid> {
 }
 
 /// A change to one message. Only what is set here is written.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// Serialisable so a client can keep it as a pending intent
+/// (`docs/local-store.md`, "Writing"). Fields added later default, so an
+/// intent queued by an older build still loads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Change {
     /// The message's new folders (a move).
     pub mailbox_ids: Option<Vec<String>>,

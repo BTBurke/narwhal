@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 
+use comail::intent::Change;
 use comail::records::Message;
 use comail::reduce::{MessageState, Problem};
 use comail::{Entry, Mailbox, Record, Role, ids};
@@ -61,8 +62,9 @@ pub(crate) fn rebuild_subset(
     for subject in subjects {
         delete_message(conn, subject)?;
         if let Some(state) = mailbox.messages.get(subject) {
-            let version = version_of(&mailbox, state)?;
-            insert_message(conn, blobs_db, state, version)?;
+            let state = apply_pending(conn, state)?;
+            let version = version_of(&mailbox, &state)?;
+            insert_message(conn, blobs_db, &state, version)?;
         }
     }
     // Problems are per subject; regenerate the ones this reduction can see and
@@ -94,8 +96,9 @@ fn replace_all(
     conn.execute("DELETE FROM problems", [])?;
     replace_folders(conn, &mailbox)?;
     for state in mailbox.messages.values() {
-        let version = version_of(&mailbox, state)?;
-        insert_message(conn, blobs_db, state, version)?;
+        let state = apply_pending(conn, state)?;
+        let version = version_of(&mailbox, &state)?;
+        insert_message(conn, blobs_db, &state, version)?;
     }
     let covered: BTreeSet<String> = mailbox
         .problems
@@ -103,6 +106,83 @@ fn replace_all(
         .map(|problem| problem.subject.clone())
         .collect();
     insert_problems(conn, &mailbox.problems, &covered)
+}
+
+/// Apply every pending intent for `state`'s message, oldest first.
+///
+/// This is the rebase: the derived tables always show confirmed state with
+/// our still-pending intents on top (`docs/local-store.md`, "Writing").
+pub(crate) fn apply_pending(conn: &Connection, state: &MessageState) -> Result<MessageState> {
+    let mut stmt = conn.prepare("SELECT change FROM pending WHERE logical_id = ?1 ORDER BY id")?;
+    let rows = stmt.query_map([&state.logical_message_id], |row| row.get::<_, String>(0))?;
+    let mut state = state.clone();
+    for row in rows {
+        let change: Change = serde_json::from_str(&row?).map_err(|_| {
+            Error::Recovery(format!(
+                "{}: a pending intent is not JSON",
+                state.logical_message_id
+            ))
+        })?;
+        apply_change(&mut state, &change);
+    }
+    Ok(state)
+}
+
+/// One intent applied to a state the way comail's reducer would apply it: a
+/// field it carries is overwritten, a keyword is set or cleared, a tombstone
+/// sticks. A message already tombstoned in confirmed state takes nothing.
+pub(crate) fn apply_change(state: &mut MessageState, change: &Change) {
+    if state.tombstone {
+        return;
+    }
+    if let Some(ids) = &change.mailbox_ids {
+        state.mailbox_ids.clone_from(ids);
+        state.mailbox_ids.sort();
+        state.mailbox_ids.dedup();
+    }
+    for (name, present) in &change.keywords {
+        state.keywords.retain(|keyword| keyword != name);
+        if *present {
+            state.keywords.push(name.clone());
+        }
+    }
+    state.keywords.sort();
+    if let Some(pending) = change.delete_pending {
+        state.delete_pending = pending;
+    }
+    if let Some(version) = &change.version {
+        state.version.clone_from(version);
+    }
+    if change.tombstone {
+        state.tombstone = true;
+        state.delete_pending = false;
+    }
+}
+
+/// Drop the intents the listed operation ids confirm. The caller re-derives
+/// the touched messages in the same transaction, so the view never shows a
+/// confirmed change twice nor falls back to the old state in between.
+pub(crate) fn confirm_pending(conn: &Connection, operation_ids: &BTreeSet<String>) -> Result<()> {
+    for operation_id in operation_ids {
+        conn.execute(
+            "DELETE FROM pending WHERE operation_id = ?1",
+            [operation_id],
+        )?;
+    }
+    Ok(())
+}
+
+/// One message's confirmed state, with no pending intent applied: what a write
+/// is built on.
+pub(crate) fn confirmed_state(
+    conn: &Connection,
+    did: &str,
+    logical_id: &str,
+) -> Result<Option<MessageState>> {
+    let subjects = BTreeSet::from([logical_id.to_owned()]);
+    let entries = load_selected(conn, &subjects, &BTreeSet::new())?;
+    let mailbox = Mailbox::reduce(did, entries);
+    Ok(mailbox.messages.get(logical_id).cloned())
 }
 
 fn replace_folders(conn: &Connection, mailbox: &Mailbox) -> Result<()> {

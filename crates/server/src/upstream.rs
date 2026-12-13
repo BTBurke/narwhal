@@ -103,6 +103,13 @@ pub struct Access {
     pub dpop_key: KeyData,
 }
 
+/// A PDS's answer, status and body as it sent them.
+#[derive(Debug, Clone)]
+pub struct Reply {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
 /// Secrets kept encrypted in an `oauth_requests` row.
 #[derive(Serialize, Deserialize)]
 struct RequestSecrets {
@@ -479,6 +486,40 @@ impl Upstream {
             }
             _ => bail!("refresh: unexpected outcome"),
         }
+    }
+
+    /// A POST to an XRPC method on the user's PDS with the session's
+    /// DPoP-bound token. The status and body come back as the PDS sent them,
+    /// so a caller that proxies a route can relay a refusal unchanged; only a
+    /// transport failure is an error here.
+    pub async fn xrpc_post(&self, id: &str, method: &str, body: &[u8]) -> anyhow::Result<Reply> {
+        use atproto_oauth::dpop::{DpopRetry, request_dpop};
+        use atproto_oauth::reqwest_chain::ChainMiddleware;
+        use atproto_oauth::reqwest_middleware::ClientBuilder;
+
+        let access = self.access(id).await?;
+        let url = reqwest::Url::parse(&format!("{}/xrpc/{method}", access.pds))?;
+        let (proof, header, claims) =
+            request_dpop(&access.dpop_key, "POST", url.as_str(), &access.access_token)?;
+        let client = ClientBuilder::new(self.http.clone())
+            .with(ChainMiddleware::new(DpopRetry::new(
+                header,
+                claims,
+                access.dpop_key.clone(),
+                false,
+            )))
+            .build();
+        let response = client
+            .post(url)
+            .header("Authorization", format!("DPoP {}", access.access_token))
+            .header("DPoP", proof)
+            .header("Content-Type", "application/json")
+            .body(body.to_vec())
+            .send()
+            .await?;
+        let status = response.status().as_u16();
+        let body = response.bytes().await?.to_vec();
+        Ok(Reply { status, body })
     }
 
     /// A GET to an XRPC method on the user's PDS with the session's

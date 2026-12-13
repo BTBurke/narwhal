@@ -15,7 +15,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::Router;
-use axum::extract::{Form, Path, Query, Request, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Form, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -97,6 +98,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/xrpc/com.atproto.space.getDelegationToken",
             get(get_delegation_token),
+        )
+        .route(
+            "/xrpc/com.atproto.space.applyWrites",
+            post(apply_writes).layer(DefaultBodyLimit::max(MAX_WRITE_BODY)),
         )
         .route(
             "/xrpc/com.atproto.space.notifySpaceUpdate",
@@ -395,6 +400,61 @@ async fn get_delegation_token(
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         axum::Json(serde_json::json!({ "token": token })),
+    )
+        .into_response())
+}
+
+/// The most a write may be: one batch of small records, never a body.
+const MAX_WRITE_BODY: usize = 1024 * 1024;
+
+/// Relay one `applyWrites` batch to the signed-in account's PDS with this
+/// device's session. The body is forwarded byte for byte; only the space and
+/// repo are checked here, and neither the batch nor the answer is logged or
+/// stored (`AGENTS.md`, "Secrets and logs").
+async fn apply_writes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    let authz = authz(&state).map_err(IntoResponse::into_response)?;
+    let grant = authz
+        .authenticate(&headers, "POST", "/xrpc/com.atproto.space.applyWrites")
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let input: serde_json::Value = serde_json::from_slice(&body).map_err(|_| {
+        xrpc_error(
+            StatusCode::BAD_REQUEST,
+            "InvalidRequest",
+            "the body is not JSON",
+        )
+    })?;
+    let mailbox = register::mailbox_space(&grant.did);
+    if input["space"].as_str() != Some(mailbox.as_str())
+        || input["repo"].as_str() != Some(grant.did.as_str())
+    {
+        return Err(xrpc_error(
+            StatusCode::FORBIDDEN,
+            "Forbidden",
+            "only the signed-in account's mailbox space and repo",
+        ));
+    }
+    let upstream = upstream(&state).map_err(IntoResponse::into_response)?;
+    let reply = upstream
+        .xrpc_post(&grant.session_id, "com.atproto.space.applyWrites", &body)
+        .await
+        .map_err(|e| {
+            tracing::warn!(error = %format!("{e:#}"), "applyWrites");
+            xrpc_error(
+                StatusCode::BAD_GATEWAY,
+                "UpstreamFailure",
+                "the PDS did not answer the write",
+            )
+        })?;
+    let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    Ok((
+        status,
+        [(header::CONTENT_TYPE, "application/json")],
+        reply.body,
     )
         .into_response())
 }

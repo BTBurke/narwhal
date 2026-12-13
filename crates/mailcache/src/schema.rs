@@ -1,16 +1,14 @@
 //! `state.sqlite` and `blobs.sqlite`: schema versioning and migrations.
 //!
 //! `user_version` says which schema a file holds. A file from a newer build is
-//! refused rather than guessed at; an older one is migrated in order. There is
-//! only v1 so far, but the step exists so the first change after release is a
-//! migration and not a surprise.
+//! refused rather than guessed at; an older one is migrated in order.
 
 use rusqlite::Connection;
 
 use crate::error::{Error, Result};
 
 /// Current schema version of both files.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 pub(crate) fn prepare(conn: &Connection) -> Result<()> {
     conn.execute_batch(
@@ -24,6 +22,7 @@ pub(crate) fn prepare(conn: &Connection) -> Result<()> {
 pub(crate) fn migrate_state(conn: &Connection) -> Result<()> {
     migrate(conn, SCHEMA_VERSION, |version, conn| match version {
         1 => v1_state(conn),
+        2 => v2_state(conn),
         other => Err(Error::Recovery(format!(
             "state.sqlite has no migration to schema {other}"
         ))),
@@ -33,6 +32,8 @@ pub(crate) fn migrate_state(conn: &Connection) -> Result<()> {
 pub(crate) fn migrate_blobs(conn: &Connection) -> Result<()> {
     migrate(conn, SCHEMA_VERSION, |version, conn| match version {
         1 => v1_blobs(conn),
+        // 2 added the pending-intent table to state.sqlite only.
+        2 => Ok(()),
         other => Err(Error::Recovery(format!(
             "blobs.sqlite has no migration to schema {other}"
         ))),
@@ -109,6 +110,30 @@ fn v1_state(conn: &Connection) -> Result<()> {
            subject TEXT NOT NULL,
            error   TEXT NOT NULL
          );",
+    )?;
+    Ok(())
+}
+
+/// Pending intents: the changes the user has made locally that the PDS has
+/// not confirmed yet (`docs/local-store.md`, "Writing").
+///
+/// `id` is the insertion order (`operation_id` is random, so it can't order
+/// them); `change` is `comail::intent::Change` as JSON. `corrects` names the
+/// operation of a write this one repairs, and is never itself corrected.
+fn v2_state(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pending (
+           id           INTEGER PRIMARY KEY AUTOINCREMENT,
+           operation_id TEXT NOT NULL UNIQUE,
+           logical_id   TEXT NOT NULL,
+           change       TEXT NOT NULL,
+           created_at   TEXT NOT NULL,
+           state        TEXT NOT NULL CHECK (state IN ('queued', 'sent')),
+           attempts     INTEGER NOT NULL DEFAULT 0,
+           last_error   TEXT,
+           corrects     TEXT
+         );
+         CREATE INDEX IF NOT EXISTS pending_message ON pending (logical_id);",
     )?;
     Ok(())
 }
