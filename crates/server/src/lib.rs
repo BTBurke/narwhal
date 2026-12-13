@@ -473,6 +473,16 @@ async fn apply_writes(
             )
         })?;
     let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    if !status.is_success() {
+        // What came back, never what it says: the code is a fixed name.
+        tracing::warn!(
+            status = reply.status,
+            content_type = %reply.content_type,
+            bytes = reply.body.len(),
+            code = reply.error_code().as_deref().unwrap_or("-"),
+            "applyWrites refused upstream"
+        );
+    }
     Ok((
         status,
         [(header::CONTENT_TYPE, "application/json")],

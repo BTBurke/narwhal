@@ -107,7 +107,20 @@ pub struct Access {
 #[derive(Debug, Clone)]
 pub struct Reply {
     pub status: u16,
+    pub content_type: String,
     pub body: Vec<u8>,
+}
+
+impl Reply {
+    /// The XRPC error code of a refusal (`InvalidRequest`, ...): a fixed
+    /// name, never the message, safe to log.
+    pub fn error_code(&self) -> Option<String> {
+        let body: serde_json::Value = serde_json::from_slice(&self.body).ok()?;
+        let code = body["error"].as_str()?;
+        code.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            .then(|| code.chars().take(64).collect())
+    }
 }
 
 /// Secrets kept encrypted in an `oauth_requests` row.
@@ -518,8 +531,18 @@ impl Upstream {
             .send()
             .await?;
         let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
         let body = response.bytes().await?.to_vec();
-        Ok(Reply { status, body })
+        Ok(Reply {
+            status,
+            content_type,
+            body,
+        })
     }
 
     /// A GET to an XRPC method on the user's PDS with the session's
