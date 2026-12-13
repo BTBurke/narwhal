@@ -1,0 +1,12 @@
+[package]
+name = "applog"
+description = "logfmt logging for Narwhal's client crates: one line per event, timestamps in UTC"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff.workspace = true
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

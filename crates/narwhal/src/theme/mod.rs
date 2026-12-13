@@ -148,7 +148,7 @@ fn parse(source: &str, expect: Appearance, adjust: Adjust) -> Result<Tokens> {
         tokens.appearance
     );
     for problem in resolve::check(&tokens) {
-        eprintln!("theme \"{}\": low contrast, {problem}", tokens.name);
+        tracing::warn!(theme = %tokens.name, problem = %problem, "low contrast");
     }
     Ok(tokens)
 }
@@ -208,7 +208,7 @@ pub fn init(setting: AppearanceSetting, text_scale: u16, cx: &mut App) {
         Some(dir) => match read_dir(dir).and_then(|s| resolve_pair(&s, adjust).map(|p| (s, p))) {
             Ok(loaded) => loaded,
             Err(err) => {
-                eprintln!("theme: {err:#}; using the built-in themes");
+                tracing::warn!(error = %format!("{err:#}"), "theme; using the built-in themes");
                 load_builtin(adjust)
             }
         },
@@ -263,7 +263,7 @@ pub fn set_text_scale(percent: u16, cx: &mut App) -> u16 {
             theme.dark = Rc::new(dark);
             apply(cx);
         }
-        Err(err) => eprintln!("theme: {err:#}"),
+        Err(err) => tracing::warn!(error = %format!("{err:#}"), "theme"),
     }
     percent
 }
@@ -282,7 +282,7 @@ fn modified(dir: &Path) -> Vec<Option<SystemTime>> {
 /// Polls the theme files and re-applies them when one changes. A file that
 /// doesn't resolve is reported and the running theme kept.
 fn watch(dir: PathBuf, cx: &mut App) {
-    eprintln!("theme: watching {}", dir.display());
+    tracing::info!(dir = %dir.display(), "theme watching");
     cx.spawn(async move |cx| {
         let mut seen = modified(&dir);
         loop {
@@ -297,7 +297,7 @@ fn watch(dir: PathBuf, cx: &mut App) {
             let sources = match read_dir(&dir) {
                 Ok(s) => s,
                 Err(err) => {
-                    eprintln!("theme: {err:#}");
+                    tracing::warn!(error = %format!("{err:#}"), "theme");
                     continue;
                 }
             };
@@ -309,9 +309,9 @@ fn watch(dir: PathBuf, cx: &mut App) {
                         theme.light = Rc::new(light);
                         theme.dark = Rc::new(dark);
                         apply(cx);
-                        eprintln!("theme: reloaded");
+                        tracing::info!("theme reloaded");
                     }
-                    Err(err) => eprintln!("theme: {err:#}"),
+                    Err(err) => tracing::warn!(error = %format!("{err:#}"), "theme"),
                 }
             });
         }

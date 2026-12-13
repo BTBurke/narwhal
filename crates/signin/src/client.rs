@@ -6,8 +6,9 @@
 //! carries.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use atproto_identity::key::{KeyData, KeyType, generate_key, identify_key};
 use atproto_oauth::dpop::{auth_dpop, dpop_with_nonce, request_dpop};
@@ -16,6 +17,7 @@ use reqwest::{Method, StatusCode, Url};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tracing::{Instrument, debug, info, warn};
 
 use crate::clock::{Clock, SystemClock};
 use crate::error::{Error, Result};
@@ -177,6 +179,17 @@ impl SignIn {
     where
         F: FnOnce(&Authorize) -> Result<()>,
     {
+        let span = tracing::info_span!("sign_in", handle = %handle);
+        self.sign_in_inner(account, handle, open)
+            .instrument(span)
+            .await
+    }
+
+    async fn sign_in_inner<F>(&self, account: &str, handle: &str, open: F) -> Result<SignedIn>
+    where
+        F: FnOnce(&Authorize) -> Result<()>,
+    {
+        debug!("sign-in started");
         if account.is_empty() {
             return Err(Error::Config("the account name is empty"));
         }
@@ -224,9 +237,12 @@ impl SignIn {
             url: self.authorize_url(&request_uri)?,
             redirect_uri: redirect_uri.clone(),
         };
+        debug!("authorization request pushed");
         open(&authorize)?;
+        debug!("sign-in browser opened");
 
         let callback = self.await_callback(&listener, &state).await?;
+        info!("sign-in callback received");
 
         let form = [
             ("grant_type", "authorization_code"),
@@ -257,6 +273,7 @@ impl SignIn {
             key,
             record: record.clone(),
         });
+        debug!(did = %did, "signed in");
 
         Ok(SignedIn {
             did,
@@ -341,13 +358,14 @@ impl SignIn {
         }
         let (key, token) = self.access().await?;
         let url = url.to_owned();
+        let log_url = url.clone();
         let make = {
             let http = self.http.clone();
             let key = key.clone();
             let token = token.clone();
             let method = method.clone();
             let body = body.clone();
-            move |nonce: Option<String>| {
+            move |nonce: Option<String>, request_id: String| {
                 let http = http.clone();
                 let key = key.clone();
                 let token = token.clone();
@@ -359,6 +377,7 @@ impl SignIn {
                     let mut request = http
                         .request(method, &url)
                         .header("Authorization", format!("DPoP {token}"))
+                        .header("X-Request-Id", request_id)
                         .header("DPoP", proof);
                     if let Some(body) = body {
                         request = request
@@ -370,7 +389,9 @@ impl SignIn {
                 }
             }
         };
-        let wire = self.retry_with_nonce(make).await?;
+        let wire = self
+            .retry_with_nonce(method.as_str(), log_url.as_str(), make)
+            .await?;
         Ok(Response {
             status: wire.status,
             body: wire.body,
@@ -412,20 +433,43 @@ impl SignIn {
     /// token. Nothing here reports a token.
     async fn refresh(&self) -> Result<(KeyData, String)> {
         let account = lock(&self.account).clone().ok_or(Error::NotSignedIn)?;
+        debug!(did = %account.record.did, "token refresh due");
         let form = [
             ("grant_type", "refresh_token"),
             ("client_id", CLIENT_ID),
             ("refresh_token", account.record.refresh_token.as_str()),
         ];
-        let wire = self
+        let wire = match self
             .send_form(
                 &format!("{}/oauth/token", self.server),
                 &form,
                 &account.key,
                 None,
             )
-            .await?;
-        let tokens = self.parse_tokens(&wire, true)?;
+            .await
+        {
+            Ok(wire) => wire,
+            Err(Error::SignInAgain) => {
+                warn!(did = %account.record.did, "token refresh refused; sign in again");
+                return Err(Error::SignInAgain);
+            }
+            Err(error) => {
+                warn!(did = %account.record.did, error = %error, "token refresh failed");
+                return Err(error);
+            }
+        };
+        let status = wire.status.as_u16();
+        let tokens = match self.parse_tokens(&wire, true) {
+            Ok(tokens) => tokens,
+            Err(Error::SignInAgain) => {
+                warn!(status, "token refresh refused; sign in again");
+                return Err(Error::SignInAgain);
+            }
+            Err(error) => {
+                warn!(status, error = %error, "token refresh failed");
+                return Err(error);
+            }
+        };
         if let Some(sub) = &tokens.sub
             && sub != &account.record.did
         {
@@ -448,6 +492,7 @@ impl SignIn {
             key: account.key.clone(),
             record,
         });
+        debug!(status, "token refreshed");
         Ok((account.key, access))
     }
 
@@ -487,7 +532,7 @@ impl SignIn {
                 .collect();
             let key = key.clone();
             let access = access.map(str::to_owned);
-            move |nonce: Option<String>| {
+            move |nonce: Option<String>, request_id: String| {
                 let http = http.clone();
                 let url = url.clone();
                 let form = form.clone();
@@ -495,7 +540,10 @@ impl SignIn {
                 let access = access.clone();
                 async move {
                     let proof = proof(&key, "POST", &url, access.as_deref(), nonce.as_deref())?;
-                    let mut request = http.post(&url).header("DPoP", proof);
+                    let mut request = http
+                        .post(&url)
+                        .header("X-Request-Id", request_id)
+                        .header("DPoP", proof);
                     if let Some(token) = &access {
                         request = request.header("Authorization", format!("DPoP {token}"));
                     }
@@ -504,26 +552,95 @@ impl SignIn {
                 }
             }
         };
-        self.retry_with_nonce(make).await
+        self.retry_with_nonce("POST", url, make).await
     }
 
     /// One request, then one retry if the server asked for its nonce.
-    async fn retry_with_nonce<F, Fut>(&self, make: F) -> Result<Wire>
+    async fn retry_with_nonce<F, Fut>(&self, method: &str, url: &str, make: F) -> Result<Wire>
     where
-        F: Fn(Option<String>) -> Fut,
+        F: Fn(Option<String>, String) -> Fut,
         Fut: Future<Output = Result<Wire>>,
     {
+        let path = path_only(url);
         let cached = self.nonce();
-        let wire = make(cached).await?;
+        let request_id = new_request_id();
+        let started = Instant::now();
+        let wire = match make(cached, request_id.clone()).await {
+            Ok(wire) => wire,
+            Err(error) => {
+                warn!(
+                    req = %request_id,
+                    method,
+                    path = %path,
+                    ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "request failed"
+                );
+                return Err(error);
+            }
+        };
         self.remember_nonce(wire.nonce.as_deref());
+        debug!(
+            req = %request_id,
+            method,
+            path = %path,
+            status = wire.status.as_u16(),
+            ms = started.elapsed().as_millis() as u64,
+            nonce_retry = false,
+            "request"
+        );
+        if !wire.status.is_success() && !wire.is_nonce_error() {
+            warn!(
+                req = %request_id,
+                method,
+                path = %path,
+                status = wire.status.as_u16(),
+                ms = started.elapsed().as_millis() as u64,
+                "request refused"
+            );
+        }
         if !wire.is_nonce_error() {
             return Ok(wire);
         }
         let Some(fresh) = wire.nonce.clone() else {
             return Ok(wire);
         };
-        let retry = make(Some(fresh)).await?;
+        let request_id = new_request_id();
+        let started = Instant::now();
+        let retry = match make(Some(fresh), request_id.clone()).await {
+            Ok(wire) => wire,
+            Err(error) => {
+                warn!(
+                    req = %request_id,
+                    method,
+                    path = %path,
+                    ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "request failed"
+                );
+                return Err(error);
+            }
+        };
         self.remember_nonce(retry.nonce.as_deref());
+        debug!(
+            req = %request_id,
+            method,
+            path = %path,
+            status = retry.status.as_u16(),
+            ms = started.elapsed().as_millis() as u64,
+            nonce_retry = true,
+            "request"
+        );
+        if !retry.status.is_success() && !retry.is_nonce_error() {
+            warn!(
+                req = %request_id,
+                method,
+                path = %path,
+                status = retry.status.as_u16(),
+                ms = started.elapsed().as_millis() as u64,
+                "request refused"
+            );
+        }
         Ok(retry)
     }
 
@@ -783,6 +900,29 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The path of a URL, never its query string (requests carry codes and tokens
+/// in query parameters on some endpoints).
+fn path_only(url: &str) -> String {
+    if let Ok(parsed) = Url::parse(url) {
+        return parsed.path().to_owned();
+    }
+    url.split(['?', '#']).next().unwrap_or(url).to_owned()
+}
+
+/// A short random correlation id for one request to our server. It goes in
+/// `X-Request-Id` and in the debug line; the server logs the same value.
+pub(crate) fn new_request_id() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos() as u64);
+    let mut x = now ^ COUNTER.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed) | 1;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    format!("{:012x}", x & 0xffff_ffff_ffff)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -802,28 +942,32 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
         let wire = client
-            .retry_with_nonce(move |nonce: Option<String>| {
-                let counter = counter.clone();
-                async move {
-                    if counter.fetch_add(1, Ordering::SeqCst) == 0 {
-                        assert!(nonce.is_none());
-                        Ok(Wire {
-                            status: StatusCode::BAD_REQUEST,
-                            nonce: Some("first".into()),
-                            challenge: None,
-                            body: br#"{"error":"use_dpop_nonce"}"#.to_vec(),
-                        })
-                    } else {
-                        assert_eq!(nonce.as_deref(), Some("first"));
-                        Ok(Wire {
-                            status: StatusCode::OK,
-                            nonce: Some("second".into()),
-                            challenge: None,
-                            body: b"{}".to_vec(),
-                        })
+            .retry_with_nonce(
+                "POST",
+                "https://mail.example.com/oauth/token",
+                move |nonce: Option<String>, _req: String| {
+                    let counter = counter.clone();
+                    async move {
+                        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                            assert!(nonce.is_none());
+                            Ok(Wire {
+                                status: StatusCode::BAD_REQUEST,
+                                nonce: Some("first".into()),
+                                challenge: None,
+                                body: br#"{"error":"use_dpop_nonce"}"#.to_vec(),
+                            })
+                        } else {
+                            assert_eq!(nonce.as_deref(), Some("first"));
+                            Ok(Wire {
+                                status: StatusCode::OK,
+                                nonce: Some("second".into()),
+                                challenge: None,
+                                body: b"{}".to_vec(),
+                            })
+                        }
                     }
-                }
-            })
+                },
+            )
             .await
             .unwrap();
         assert_eq!(wire.status, StatusCode::OK);
@@ -837,18 +981,22 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
         let wire = client
-            .retry_with_nonce(move |_nonce: Option<String>| {
-                let counter = counter.clone();
-                async move {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                    Ok(Wire {
-                        status: StatusCode::BAD_REQUEST,
-                        nonce: Some("another".into()),
-                        challenge: None,
-                        body: br#"{"error":"use_dpop_nonce"}"#.to_vec(),
-                    })
-                }
-            })
+            .retry_with_nonce(
+                "POST",
+                "https://mail.example.com/oauth/token",
+                move |_nonce: Option<String>, _req: String| {
+                    let counter = counter.clone();
+                    async move {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        Ok(Wire {
+                            status: StatusCode::BAD_REQUEST,
+                            nonce: Some("another".into()),
+                            challenge: None,
+                            body: br#"{"error":"use_dpop_nonce"}"#.to_vec(),
+                        })
+                    }
+                },
+            )
             .await
             .unwrap();
         assert_eq!(wire.status, StatusCode::BAD_REQUEST);

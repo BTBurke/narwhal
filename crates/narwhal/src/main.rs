@@ -36,6 +36,38 @@ use crate::shell::Shell;
 
 fn main() {
     let started = Instant::now();
+    let is_debug = debug_enabled();
+    let data_dir = dirs::data_dir().map(|dir| dir.join("narwhal"));
+    let log_file = data_dir
+        .as_ref()
+        .map(|dir| dir.join("logs").join("narwhal.log"));
+    if let Some(path) = &log_file {
+        eprintln!("narwhal: logging to {}", path.display());
+    }
+    if let Err(error) = applog::init(applog::Options {
+        debug: is_debug,
+        file: log_file.clone(),
+        stderr: true,
+    }) {
+        eprintln!("narwhal: could not start logging: {error}");
+    }
+    let server = std::env::var("MAIL_SERVER_URL").unwrap_or_default();
+    let data_dir_text = data_dir
+        .as_ref()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_default();
+    let log_text = log_file
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        server = %server,
+        data_dir = %data_dir_text,
+        log = %log_text,
+        debug_on = is_debug,
+        "narwhal starting"
+    );
     // With a sign-in server (MAIL_SERVER_URL) the app shows comail mail: the
     // stored account's warm cache is projected before the window opens and
     // syncs in the background, or the mailbox stays empty until "Sign in…".
@@ -46,29 +78,32 @@ fn main() {
         fixtures::empty()
     } else {
         let store = fixtures::generate(&GenerateOptions::default());
-        eprintln!(
-            "synthetic mail: {} messages in {:?}",
-            store.messages().len(),
-            started.elapsed()
+        tracing::info!(
+            messages = store.messages().len(),
+            ms = started.elapsed().as_millis() as u64,
+            "synthetic mail"
         );
         store
     };
     if let Some(dir) = eml::dir_from_args() {
         let started = Instant::now();
         let messages = eml::load(&dir);
-        eprintln!(
-            "eml: {} messages from {} in {:?}",
-            messages.len(),
-            dir.display(),
-            started.elapsed()
+        tracing::info!(
+            messages = messages.len(),
+            dir = %dir.display(),
+            ms = started.elapsed().as_millis() as u64,
+            "eml loaded"
         );
         store.import("Test mail", messages);
     }
     let account = account.take().map(|mut account| {
         let started = Instant::now();
         match account.project(&mut store) {
-            Ok(()) => eprintln!("comail: local mail ready in {:?}", started.elapsed()),
-            Err(err) => eprintln!("comail: the local store could not be read: {err}"),
+            Ok(()) => tracing::info!(
+                ms = started.elapsed().as_millis() as u64,
+                "local mail projected"
+            ),
+            Err(err) => tracing::error!(error = %err, "the local store could not be read"),
         }
         account.start()
     });
@@ -100,7 +135,7 @@ fn main() {
             theme::init(layout.appearance, layout.text_scale, cx);
             let keymap = Rc::new(Keymap::load());
             for err in keymap.install(None, cx) {
-                eprintln!("config: {err}");
+                tracing::warn!(error = %err, "keymap");
             }
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -134,4 +169,11 @@ fn main() {
             .expect("failed to open window");
             cx.activate(true);
         });
+}
+
+fn debug_enabled() -> bool {
+    std::env::args().any(|arg| arg == "--debug")
+        || std::env::var("MAIL_DEBUG").is_ok_and(|value| {
+            !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+        })
 }

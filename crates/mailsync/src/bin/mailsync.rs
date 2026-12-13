@@ -41,6 +41,13 @@ async fn main() {
 
 async fn run() -> anyhow::Result<()> {
     let args = parse(std::env::args().skip(1))?;
+    if let Err(error) = applog::init(applog::Options {
+        debug: args.debug,
+        file: args.log.clone(),
+        stderr: true,
+    }) {
+        eprintln!("mailsync: could not start logging: {error}");
+    }
     match args.command.clone() {
         Subcommand::Help => {
             print!("{USAGE}");
@@ -77,6 +84,8 @@ struct Args {
     data_dir: Option<PathBuf>,
     account: String,
     print_url: bool,
+    debug: bool,
+    log: Option<PathBuf>,
     command: Subcommand,
 }
 
@@ -128,6 +137,8 @@ Options:
   --data-dir DIR            The data directory (default: dirs::data_dir())
   --account NAME            The stored account key (default: `default`)
   --print-url               For sign-in: print the URL instead of opening it
+  --debug                   Log our crates at debug to stderr (or MAIL_DEBUG=1)
+  --log FILE                Also append the log to FILE (rotated at start)
   -h, --help                This text
 ";
 
@@ -144,6 +155,8 @@ fn parse<I: Iterator<Item = String>>(mut args: I) -> anyhow::Result<Args> {
     let mut data_dir = None;
     let mut account = std::env::var("MAIL_ACCOUNT").unwrap_or_else(|_| DEFAULT_ACCOUNT.into());
     let mut print_url = false;
+    let mut debug = debug_from_env();
+    let mut log = None;
     let mut positionals = Vec::new();
 
     while let Some(arg) = args.next() {
@@ -164,6 +177,8 @@ fn parse<I: Iterator<Item = String>>(mut args: I) -> anyhow::Result<Args> {
             }
             "--account" => account = next_value(&mut args, "--account")?,
             "--print-url" => print_url = true,
+            "--debug" => debug = true,
+            "--log" => log = Some(PathBuf::from(next_value(&mut args, "--log")?)),
             "-h" | "--help" => {
                 return Ok(Args {
                     server,
@@ -171,6 +186,8 @@ fn parse<I: Iterator<Item = String>>(mut args: I) -> anyhow::Result<Args> {
                     data_dir,
                     account,
                     print_url,
+                    debug,
+                    log,
                     command: Subcommand::Help,
                 });
             }
@@ -226,7 +243,15 @@ fn parse<I: Iterator<Item = String>>(mut args: I) -> anyhow::Result<Args> {
         data_dir,
         account,
         print_url,
+        debug,
+        log,
         command,
+    })
+}
+
+fn debug_from_env() -> bool {
+    std::env::var("MAIL_DEBUG").is_ok_and(|value| {
+        !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
     })
 }
 
@@ -276,12 +301,14 @@ fn open_cache(args: &Args) -> anyhow::Result<(mailcache::Cache, SignedIn)> {
 async fn sign_in(args: &Args, handle: &str) -> anyhow::Result<()> {
     let (sign_in, _storage, _accounts) = setup(args)?;
     let print_url = args.print_url;
+    tracing::info!(handle = %handle, "sign-in started");
     let signed = sign_in
         .sign_in(&args.account, handle, move |authorize| {
             open_url(&authorize.url, print_url)
         })
         .await
         .context("signing in")?;
+    tracing::info!(did = %signed.did, "signed in");
     println!("Signed in as {}.", signed.did);
     Ok(())
 }
@@ -588,16 +615,19 @@ fn drain(events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>) {
 
 fn sign_out(args: &Args) -> anyhow::Result<()> {
     let (sign_in, storage, accounts) = setup(args)?;
+    tracing::info!("sign-out started");
     let record = storage.load(&args.account)?;
     sign_in.sign_out(&args.account)?;
     if let Some(record) = record
         && let Err(error) = std::fs::remove_dir_all(accounts.join(&record.did))
         && error.kind() != std::io::ErrorKind::NotFound
     {
+        tracing::error!(error = %error, "the local store could not be removed");
         return Err(anyhow!(
             "the account's local store could not be removed: {error}"
         ));
     }
+    tracing::info!("sign-out done");
     println!("Signed out.");
     Ok(())
 }

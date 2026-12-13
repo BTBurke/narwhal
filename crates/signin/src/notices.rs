@@ -32,11 +32,12 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
 use tokio_tungstenite::tungstenite::{Bytes, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tracing::{Instrument, debug, info, info_span, warn};
 
 use atproto_identity::key::KeyData;
 use futures_util::{SinkExt, StreamExt};
 
-use crate::client::SignIn;
+use crate::client::{SignIn, new_request_id};
 use crate::error::{Error, Result};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -159,7 +160,9 @@ impl SignIn {
         let (events, receiver) = mpsc::unbounded_channel();
         let (stop, stop_rx) = watch::channel(false);
         let client = Arc::clone(self);
-        let task = tokio::spawn(run(client, ws_url, htu, options, events, stop_rx));
+        let task = tokio::spawn(
+            run(client, ws_url, htu, options, events, stop_rx).instrument(info_span!("notices")),
+        );
         Ok(Notices {
             events: receiver,
             stop,
@@ -192,10 +195,13 @@ async fn run(
     let mut backoff = options.backoff_start.max(Duration::from_millis(1));
     loop {
         if *stop.borrow() {
+            debug!("notices stopped");
             return;
         }
+        debug!(url = %ws_url, "notices connecting");
         match open(&client, &ws_url, &htu, &options).await {
             Ok(mut socket) => {
+                info!("notices connected");
                 if events.send(Ok(Notice::Connected)).is_err() {
                     return;
                 }
@@ -203,10 +209,13 @@ async fn run(
                 match read_socket(&mut socket, &mut stop, &events, &options).await {
                     ConnectionEnd::Stopped => {
                         close(&mut socket).await;
+                        debug!("notices stopped");
                         return;
                     }
                     ConnectionEnd::CallerGone => return,
-                    ConnectionEnd::Closed => {}
+                    ConnectionEnd::Closed => {
+                        info!("notices disconnected");
+                    }
                 }
                 if connected_at.elapsed() >= options.reset_after {
                     backoff = options.backoff_start.max(Duration::from_millis(1));
@@ -214,14 +223,21 @@ async fn run(
             }
             Err(Error::SignInAgain) => {
                 // The session is over: not retried, and the caller hears it.
+                warn!("notices session ended; sign in again");
                 let _ = events.send(Err(Error::SignInAgain));
                 return;
             }
-            Err(_) => {
+            Err(error) => {
                 // A network or protocol failure: reconnect after the backoff.
+                warn!(error = %error, "notices connection failed");
             }
         }
-        if wait(&mut stop, jitter(backoff)).await {
+        let delay = jitter(backoff);
+        info!(
+            retry_in_ms = delay.as_millis() as u64,
+            "notices reconnect scheduled"
+        );
+        if wait(&mut stop, delay).await {
             return;
         }
         backoff = next_backoff(backoff, options.backoff_max);
@@ -274,6 +290,8 @@ async fn attempt(
     nonce: Option<&str>,
     options: &NoticeOptions,
 ) -> std::result::Result<Socket, Refusal> {
+    let request_id = new_request_id();
+    let started = std::time::Instant::now();
     let proof = client
         .proof_for(key, "GET", htu, token, nonce)
         .map_err(Refusal::from_error)?;
@@ -291,13 +309,45 @@ async fn attempt(
         HeaderValue::from_str(&proof)
             .map_err(|_| Refusal::from_error(Error::Config("the DPoP proof is not a header")))?,
     );
+    request.headers_mut().insert(
+        "x-request-id",
+        HeaderValue::from_str(&request_id)
+            .map_err(|_| Refusal::from_error(Error::Config("the request id is not a header")))?,
+    );
     let timeout = options.connect_timeout.max(Duration::from_millis(1));
     match tokio::time::timeout(timeout, connect_async(request)).await {
-        Err(_) => Err(Refusal::from_error(Error::Network(
-            "the notice connection timed out".into(),
-        ))),
-        Ok(Ok((socket, _))) => Ok(socket),
-        Ok(Err(error)) => Err(Refusal::from_wire(error)),
+        Err(_) => {
+            let refusal =
+                Refusal::from_error(Error::Network("the notice connection timed out".into()));
+            warn!(
+                req = %request_id,
+                url = %ws_url,
+                ms = started.elapsed().as_millis() as u64,
+                error = %refusal.reason(),
+                "notices upgrade failed"
+            );
+            Err(refusal)
+        }
+        Ok(Ok((socket, _))) => {
+            debug!(
+                req = %request_id,
+                url = %ws_url,
+                ms = started.elapsed().as_millis() as u64,
+                "notices upgrade connected"
+            );
+            Ok(socket)
+        }
+        Ok(Err(error)) => {
+            let refusal = Refusal::from_wire(error);
+            warn!(
+                req = %request_id,
+                url = %ws_url,
+                ms = started.elapsed().as_millis() as u64,
+                error = %refusal.reason(),
+                "notices upgrade failed"
+            );
+            Err(refusal)
+        }
     }
 }
 
@@ -323,23 +373,38 @@ async fn read_socket(
             _ = stop_requested(stop) => return ConnectionEnd::Stopped,
             _ = ping.tick() => {
                 // Any frame keeps the server's 90-second idle timer alive.
+                debug!("notices ping");
                 if socket.send(Message::Ping(Bytes::new())).await.is_err() {
+                    warn!("notices ping could not be sent");
                     return ConnectionEnd::Closed;
                 }
             }
             incoming = socket.next() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
-                        if let Some(notice) = parse_notice(&text)
-                            && events.send(Ok(notice)).is_err()
-                        {
-                            return ConnectionEnd::CallerGone;
+                        if let Some(notice) = parse_notice(&text) {
+                            if let Notice::Space { space, rev } = &notice {
+                                debug!(space = %space, rev = %rev, "notice received");
+                            }
+                            if events.send(Ok(notice)).is_err() {
+                                return ConnectionEnd::CallerGone;
+                            }
                         }
                     }
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
+                    Some(Ok(Message::Pong(_))) => debug!("notices pong"),
+                    Some(Ok(Message::Close(frame))) => {
+                        debug!(frame = ?frame, "notices closed by the server");
                         return ConnectionEnd::Closed;
                     }
-                    // Pongs, pings (answered by tungstenite) and anything else.
+                    Some(Err(error)) => {
+                        warn!(error = %error, "notices read failed");
+                        return ConnectionEnd::Closed;
+                    }
+                    None => {
+                        info!("notices stream ended");
+                        return ConnectionEnd::Closed;
+                    }
+                    // Pings (answered by tungstenite) and anything else.
                     Some(Ok(_)) => {}
                 }
             }
@@ -466,6 +531,20 @@ impl Refusal {
                     .challenge
                     .as_deref()
                     .is_some_and(|challenge| challenge.contains("use_dpop_nonce")))
+    }
+
+    /// A short description for a log line: status and XRPC error name, or the
+    /// transport error. Safe to print; never a body or token.
+    fn reason(&self) -> String {
+        match self.status {
+            Some(status) if self.code.is_empty() => format!("HTTP {status}"),
+            Some(status) => format!("HTTP {status} {}", self.code),
+            None => self
+                .error
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "the notice connection failed".to_owned()),
+        }
     }
 
     fn into_error(self) -> Error {

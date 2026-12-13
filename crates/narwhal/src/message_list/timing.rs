@@ -79,15 +79,20 @@ fn report(s: &mut Samples) {
         v[i].as_secs_f64() * 1000.
     }
     let over = s.work.iter().filter(|d| **d > FRAME_BUDGET).count();
-    eprintln!(
-        "list timing: {} frames, ≤{} rows | build p50 {:.2} p99 {:.2} ms | \
-         frame work p50 {:.2} p99 {:.2} max {:.2} ms, {over} over 16.7 ms",
-        s.work.len(),
-        s.rows,
-        ms(&mut s.build, 0.5),
-        ms(&mut s.build, 0.99),
-        ms(&mut s.work, 0.5),
-        ms(&mut s.work, 0.99),
-        ms(&mut s.work, 1.0),
+    let build_p50 = ms(&mut s.build, 0.5);
+    let build_p99 = ms(&mut s.build, 0.99);
+    let work_p50 = ms(&mut s.work, 0.5);
+    let work_p99 = ms(&mut s.work, 0.99);
+    let work_max = ms(&mut s.work, 1.0);
+    tracing::info!(
+        frames = s.work.len(),
+        rows = s.rows,
+        build_p50,
+        build_p99,
+        work_p50,
+        work_p99,
+        work_max,
+        over,
+        "list timing"
     );
 }

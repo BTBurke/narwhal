@@ -22,12 +22,14 @@ use mailcache::Cache;
 use mailsync::{BodyRequests, Changes, Event as SyncEvent};
 use signin::{FileStorage, KeyringStorage, SignIn, SignedIn, Storage};
 use tokio::sync::{mpsc, oneshot};
+use tracing::{debug, error, info, warn};
 
 use crate::projection::Projection;
 
 const DEFAULT_ACCOUNT: &str = "default";
 
 /// What the worker thread tells the app.
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum AccountEvent {
     /// The worker is open: it fetches a requested body, and pushes queued
@@ -67,7 +69,7 @@ impl Config {
                 Arc::new(KeyringStorage::new())
             }
             Ok(_) => {
-                eprintln!("comail: MAIL_SIGNIN_STORE must be `keyring` or `file`");
+                warn!("MAIL_SIGNIN_STORE must be `keyring` or `file`");
                 return None;
             }
             Err(_) => Arc::new(KeyringStorage::new()),
@@ -78,7 +80,7 @@ impl Config {
                 accounts_dir,
             }),
             Err(error) => {
-                eprintln!("comail: could not use the sign-in server: {error}");
+                error!(error = %error, "could not use the sign-in server");
                 None
             }
         }
@@ -88,16 +90,20 @@ impl Config {
     pub fn restore(&self) -> Option<Account> {
         let signed = match self.sign_in.restore(DEFAULT_ACCOUNT) {
             Ok(Some(signed)) => signed,
-            Ok(None) => return None,
+            Ok(None) => {
+                info!("not signed in");
+                return None;
+            }
             Err(error) => {
-                eprintln!("comail: could not restore the session: {error}");
+                error!(error = %error, "could not restore the session");
                 return None;
             }
         };
+        debug!(did = %signed.did, "account restored");
         match self.account(signed) {
             Ok(account) => Some(account),
             Err(error) => {
-                eprintln!("comail: {error}");
+                error!(error = %error, "the account could not be opened");
                 None
             }
         }
@@ -114,6 +120,7 @@ impl Config {
         done: oneshot::Sender<Result<SignedIn, String>>,
         cancelled: oneshot::Receiver<()>,
     ) {
+        info!(handle = %handle, "sign-in started");
         let sign_in = Arc::clone(&self.sign_in);
         let spawned = std::thread::Builder::new()
             .name("sign-in".into())
@@ -125,6 +132,7 @@ impl Config {
                     Ok(runtime) => runtime.block_on(async move {
                         let signing_in =
                             sign_in.sign_in(DEFAULT_ACCOUNT, &handle, move |authorize| {
+                                info!("sign-in browser opened");
                                 let _ = urls.send(authorize.url.clone());
                                 Ok(())
                             });
@@ -137,10 +145,15 @@ impl Config {
                     }),
                     Err(_) => Err("the sign-in could not start".to_owned()),
                 };
+                match &result {
+                    Ok(signed) => info!(did = %signed.did, "signed in"),
+                    Err(reason) if reason == "cancelled" => info!("sign-in cancelled"),
+                    Err(reason) => warn!(reason = %reason, "sign-in failed"),
+                }
                 let _ = done.send(result);
             });
         if let Err(_error) = spawned {
-            eprintln!("comail: the sign-in thread could not start");
+            error!("the sign-in thread could not start");
         }
     }
 
@@ -181,6 +194,7 @@ impl Config {
         delete_store: bool,
         done: oneshot::Sender<Result<(), String>>,
     ) {
+        info!(delete_store, forget_sign_in, "session retiring");
         let sign_in = Arc::clone(&self.sign_in);
         let Session {
             cache,
@@ -211,10 +225,15 @@ impl Config {
                         Err(error) => Err(format!("could not delete the local mail: {error}")),
                     };
                 }
+                match &result {
+                    Ok(()) if delete_store => info!("signed out; the local store is deleted"),
+                    Ok(()) => info!("session retired"),
+                    Err(reason) => error!(reason = %reason, "session could not be retired"),
+                }
                 let _ = done.send(result);
             });
         if spawned.is_err() {
-            eprintln!("comail: the sign-out thread could not start");
+            error!("the sign-out thread could not start");
         }
     }
 }
@@ -247,6 +266,7 @@ impl Account {
         let (stop, stopped) = oneshot::channel::<()>();
         let thread_events = events.clone();
         let did = signed.did.clone();
+        info!(did = %did, "sync worker thread starting");
         let spawned = std::thread::Builder::new()
             .name("mailsync".into())
             .spawn(move || {
@@ -256,6 +276,7 @@ impl Account {
                 {
                     Ok(runtime) => runtime,
                     Err(_) => {
+                        error!("the sync worker could not start");
                         let _ = thread_events.send(AccountEvent::Failed(
                             "the sync worker could not start".into(),
                         ));
@@ -270,10 +291,12 @@ impl Account {
                         _ = stopped => {}
                     }
                 });
+                info!("sync worker thread stopped");
             });
         let thread = match spawned {
             Ok(thread) => Some(thread),
             Err(_) => {
+                error!("the sync worker thread could not start");
                 let _ = events.send(AccountEvent::Failed(
                     "the sync worker thread could not start".into(),
                 ));
@@ -344,10 +367,17 @@ impl Session {
             .logical_id(id)
             .ok_or("that message isn't in this account")?
             .to_owned();
-        self.cache
+        let operation_id = self
+            .cache
             .submit(&logical_id, change)
-            .map(|_operation_id| ())
-            .map_err(|error| format!("the change could not be queued: {error}"))
+            .map_err(|error| format!("the change could not be queued: {error}"))?;
+        info!(
+            op = %operation_id,
+            logical = %logical_id,
+            change = change_kind(change),
+            "change queued"
+        );
+        Ok(())
     }
 
     /// Wake the worker to push what is queued. Before it is open, it pushes
@@ -380,6 +410,7 @@ async fn worker(
     {
         Ok(http) => http,
         Err(_) => {
+            error!("the sync worker could not make an HTTP client");
             let _ = events.send(AccountEvent::Failed(
                 "the sync worker could not make an HTTP client".into(),
             ));
@@ -389,17 +420,20 @@ async fn worker(
     let host = match mailsync::space_host(&did, &http).await {
         Ok(host) => host,
         Err(error) => {
+            error!(error = %format!("{error:#}"), "could not find the mailbox host");
             let _ = events.send(AccountEvent::Failed(format!(
                 "could not find the mailbox host: {error}"
             )));
             return;
         }
     };
+    debug!(did = %did, host = %host.url, "mailbox host resolved");
     let settings = mailsync::Settings::new(&did, host.url, host.kem, accounts_dir);
     let (worker_events, mut received) = mpsc::unbounded_channel();
     let worker = match mailsync::Worker::open(Arc::clone(&sign_in), settings, worker_events) {
         Ok(worker) => worker,
         Err(failure) => {
+            error!(error = %failure, "the sync worker could not open");
             let _ = events.send(AccountEvent::Failed(failure.message()));
             return;
         }
@@ -411,6 +445,7 @@ async fn worker(
     let notices = match sign_in.notices() {
         Ok(notices) => notices,
         Err(error) => {
+            error!(error = %error, "could not watch for mail updates");
             let _ = events.send(AccountEvent::Failed(format!(
                 "could not watch for mail updates: {error}"
             )));
@@ -429,4 +464,20 @@ async fn worker(
 
 fn accounts_dir() -> Option<PathBuf> {
     Some(dirs::data_dir()?.join("narwhal").join("accounts"))
+}
+
+fn change_kind(change: &comail::intent::Change) -> &'static str {
+    if change.tombstone {
+        "delete"
+    } else if change.mailbox_ids.is_some() {
+        "move"
+    } else if change.version.is_some() {
+        "version"
+    } else if change.delete_pending.is_some() {
+        "delete_pending"
+    } else if !change.keywords.is_empty() {
+        "keywords"
+    } else {
+        "change"
+    }
 }

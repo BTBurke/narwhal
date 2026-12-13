@@ -76,7 +76,7 @@ impl LayoutState {
         match serde_json::from_str::<Self>(&text) {
             Ok(state) => state.clamped(),
             Err(err) => {
-                eprintln!("ignoring {}: {err}", path.display());
+                tracing::warn!(path = %path.display(), error = %err, "ignoring layout");
                 Self::default()
             }
         }
@@ -91,7 +91,7 @@ impl LayoutState {
             std::fs::rename(&tmp, &path)
         };
         if let Err(err) = write() {
-            eprintln!("could not save {}: {err}", path.display());
+            tracing::warn!(path = %path.display(), error = %err, "could not save layout");
         }
     }
 

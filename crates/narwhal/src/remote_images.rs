@@ -97,7 +97,11 @@ pub(crate) fn load(urls: Vec<String>, cx: &mut App) {
                             height,
                         },
                         Err(err) => {
-                            eprintln!("image: {}: {err:#}", short(url));
+                            tracing::warn!(
+                                url = short(url),
+                                error = %format!("{err:#}"),
+                                "remote image"
+                            );
                             ImageState::Failed
                         }
                     };

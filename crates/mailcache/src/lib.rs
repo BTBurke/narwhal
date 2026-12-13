@@ -23,6 +23,7 @@ mod schema;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use atproto_space::commit::Commit;
 use atproto_space::set_hash::{LtHash, SetHash as _};
@@ -30,6 +31,7 @@ use atproto_space::sync::RepoOp;
 use comail::Snapshot;
 use comail::sync::Cursor;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use tracing::debug;
 
 pub use error::{Error, Result};
 
@@ -186,6 +188,7 @@ impl Cache {
     /// Replace every record with a verified snapshot's, set the cursor and
     /// rebuild the derived tables, all in one transaction.
     pub fn replace_all(&mut self, snapshot: &Snapshot) -> Result<()> {
+        let started = Instant::now();
         let tx = self
             .state
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -230,6 +233,12 @@ impl Cache {
         derive::confirm_pending(&tx, &confirmed)?;
         derive::rebuild_all(&tx, &self.blobs, &self.did)?;
         tx.commit()?;
+        debug!(
+            rev = %snapshot.commit.rev,
+            records = snapshot.entries.len(),
+            ms = started.elapsed().as_millis() as u64,
+            "replace_all"
+        );
         Ok(())
     }
 
@@ -416,6 +425,7 @@ impl Cache {
         let subjects = BTreeSet::from([logical_id.to_owned()]);
         derive::rebuild_subset(&tx, &self.blobs, &self.did, &subjects, &BTreeSet::new())?;
         tx.commit()?;
+        debug!(op = %operation_id, logical = logical_id, "pending intent queued");
         Ok(operation_id)
     }
 
@@ -441,6 +451,7 @@ impl Cache {
             derive::rebuild_subset(&tx, &self.blobs, &self.did, &subjects, &BTreeSet::new())?;
         }
         tx.commit()?;
+        debug!(op = operation_id, "pending intent dropped");
         Ok(())
     }
 
@@ -569,9 +580,18 @@ impl Sync<'_> {
     /// match its op's CID, or a page that cannot be folded fails with
     /// [`Error::needs_full_recovery`] and poisons the run.
     pub fn apply_page(&mut self, ops: &[Op<'_>]) -> Result<usize> {
+        let started = Instant::now();
         let result = self.apply_page_inner(ops);
         if result.is_err() {
             self.poisoned = true;
+        }
+        if let Ok(applied) = &result {
+            debug!(
+                ops = ops.len(),
+                applied = *applied,
+                ms = started.elapsed().as_millis() as u64,
+                "apply_page"
+            );
         }
         result
     }
@@ -630,6 +650,7 @@ impl Sync<'_> {
     /// write the records, re-reduce the touched subjects and commit. On any
     /// error the transaction rolls back.
     pub fn finish(self, head: &Commit) -> Result<()> {
+        let started = Instant::now();
         if self.poisoned {
             return Err(Error::Recovery(
                 "the incremental run already failed; discard it".to_owned(),
@@ -760,6 +781,13 @@ impl Sync<'_> {
         derive::confirm_pending(&self.tx, &claims)?;
         derive::rebuild_subset(&self.tx, self.blobs, &did, &subjects, &rkeys)?;
         self.tx.commit()?;
+        debug!(
+            rev = %rev,
+            writes = writes.len(),
+            subjects = subjects.len(),
+            ms = started.elapsed().as_millis() as u64,
+            "sync finish"
+        );
         Ok(())
     }
 

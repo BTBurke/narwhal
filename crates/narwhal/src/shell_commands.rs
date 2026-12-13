@@ -280,7 +280,7 @@ impl Shell {
     /// Show a short message in the status bar, and log it.
     pub(crate) fn notify_user(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text = text.into();
-        eprintln!("{text}");
+        tracing::info!(notice = %text, "notice");
         self.notice = Some(text);
         self.notice_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(NOTICE_TIME).await;
@@ -303,7 +303,7 @@ impl Shell {
             Some(first) if errors.len() == 1 => self.notify_user(first.clone(), cx),
             Some(first) => {
                 for e in &errors[1..] {
-                    eprintln!("{e}");
+                    tracing::warn!(error = %e, "settings");
                 }
                 self.notify_user(format!("{first} (and {} more)", errors.len() - 1), cx)
             }

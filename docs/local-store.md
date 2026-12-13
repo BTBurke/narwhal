@@ -302,6 +302,33 @@ and short messages; never a record value.
 - Logs carry counts, revs, CIDs and HTTP statuses, never headers, bodies or record values.
 - Nothing here is ever sent to our server.
 
+## Logs
+
+The client crates log through `crates/applog` to one logfmt line per event
+(`ts=... level=... target=... msg="..." field=...`). Timestamps are RFC 3339 UTC with milliseconds,
+so the app's lines line up with the server's by time.
+
+- The app always writes `<data dir>/narwhal/logs/narwhal.log` and stderr, prints the log path at
+  startup, and logs our crates at `info`; `--debug` or `MAIL_DEBUG=1` raises our crates to `debug`
+  (dependencies stay at `info`). At startup the previous run becomes `narwhal.log.1`.
+- `mailsync` logs to stderr (`--debug`/`MAIL_DEBUG=1` for debug), and `--log FILE` appends the same
+  lines to a file.
+- `MAIL_LOG` is an [`EnvFilter`](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html)
+  string and overrides both.
+- Every request the client makes to our server carries a random `X-Request-Id` (12 hex characters;
+  a fresh one for the DPoP nonce retry) and logs it as `req=`. Write lines also carry `op=` (the
+  intent's operation id). The server logs the same `req=` on its request line.
+- Spans (`sync`, `push`, `sign_in`, `notices`, `body`) put their fields on every line inside them: a
+  `sync` line says `trigger=notice`, an incremental run adds `mode=incremental from=<rev>`, and an
+  outcome adds the counts and `ms=`.
+- Failures log the whole cause chain (`error=`), and a `reqwest` failure also says its kind
+  (`connect`, `timeout`, `request`, `body`, `decode`, `status`), so a log tells a transient network
+  problem from a refusal from a bug.
+- Never in a log: tokens, refresh tokens, DPoP keys or proofs, nonces, delegation tokens,
+  credentials, MAC keys, record values, message bodies or headers, request/response bodies. DIDs,
+  handles, revs, CIDs, logical ids, operation ids, counts, sizes, status codes, XRPC error names and
+  messages, and URLs without query strings are fine.
+
 ## Crates
 
 - `crates/comail`: records, reduction, snapshot reading and the sync cursor (exists).

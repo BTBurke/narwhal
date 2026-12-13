@@ -21,6 +21,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tracing::{debug, error, warn};
 
 use crate::account::{AccountEvent, Config, Session};
 use crate::band::Band;
@@ -202,7 +203,7 @@ impl Shell {
         };
         if let Some(first) = errors.first() {
             for e in &errors {
-                eprintln!("config: {e}");
+                warn!(error = %e, "config");
             }
             this.notice = Some(format!("Settings: {first}").into());
         }
@@ -259,13 +260,14 @@ impl Shell {
         let store = Rc::make_mut(&mut self.store);
         match account.project(store) {
             Ok(()) => self.store_changed(),
-            Err(error) => eprintln!("comail: the local mail could not be read: {error}"),
+            Err(error) => error!(error = %error, "the local mail could not be read"),
         }
     }
 
     /// What the sync worker told us: refresh the store, the list and the
     /// reader, or say what needs attention.
     fn account_event(&mut self, event: AccountEvent, cx: &mut Context<Self>) {
+        debug!(event = ?event, "mailsync event");
         match event {
             AccountEvent::Ready(requests, changes) => {
                 self.body_requests = Some(requests);

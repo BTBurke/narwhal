@@ -15,6 +15,7 @@ use comail::reduce::{MessageState, Problem};
 use comail::{Entry, Mailbox, Record, Role, ids};
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde_json::Value;
+use tracing::debug;
 
 use crate::blobs;
 use crate::error::{Error, Result};
@@ -168,6 +169,7 @@ pub(crate) fn confirm_pending(conn: &Connection, operation_ids: &BTreeSet<String
             "DELETE FROM pending WHERE operation_id = ?1",
             [operation_id],
         )?;
+        debug!(op = %operation_id, "pending intent confirmed");
     }
     Ok(())
 }

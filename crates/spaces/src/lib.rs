@@ -15,6 +15,7 @@
 //! page of a listing ([`OpsPage::verify_commit`]).
 
 use std::fmt;
+use std::time::Instant;
 
 use anyhow::{Context, anyhow, bail};
 use atproto_identity::key::{KeyData, KeyType, generate_key, identify_key, to_public};
@@ -27,6 +28,7 @@ use atproto_space::sync::{RepoOp, VerifyRepoParams};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
+use tracing::{debug, warn};
 use url::Url;
 
 const AUTHORIZE_SPACE_SYNC: &str = "com.atproto.space.authorizeSpaceSync";
@@ -126,6 +128,12 @@ impl Client {
                 .map_err(|_| anyhow!("the credential expiry is out of range"))?,
         )
         .map_err(|error| anyhow!("the credential expiry is out of range: {error}"))?;
+        debug!(
+            host = %authority,
+            space = request.space,
+            expires_at = %expires_at,
+            "authorizeSpaceSync ok"
+        );
 
         Ok(Credential {
             space: claims.sub,
@@ -150,8 +158,15 @@ impl Client {
         url.query_pairs_mut()
             .append_pair("space", credential.space())
             .append_pair("repo", repo);
+        let started = Instant::now();
         let (request, mac) = self.mac_request(self.signed_get(credential, repo, url)?, kem)?;
         let (_, headers, star) = self.send(GET_REPO, request).await?;
+        debug!(
+            repo,
+            bytes = star.len(),
+            ms = started.elapsed().as_millis() as u64,
+            "getRepo"
+        );
         Ok(Archive {
             star,
             verify: VerifyRepoParams {
@@ -191,6 +206,7 @@ impl Client {
             }
         }
         let (request, mac) = self.mac_request(self.signed_get(credential, repo, url)?, kem)?;
+        let started = Instant::now();
         let (status, headers, body) = self.send(LIST_REPO_OPS, request).await?;
         let answer: ListRepoOpsAnswer = serde_json::from_slice(&body).with_context(|| {
             format!("{LIST_REPO_OPS} answered an unexpected shape (HTTP {status})")
@@ -198,6 +214,14 @@ impl Client {
         let commit = answer
             .commit
             .ok_or_else(|| anyhow!("{LIST_REPO_OPS} answered a page without a commit"))?;
+        debug!(
+            since = since.unwrap_or(""),
+            page_ops = answer.ops.len(),
+            cursor = answer.cursor.as_deref().unwrap_or(""),
+            status = status.as_u16(),
+            ms = started.elapsed().as_millis() as u64,
+            "listRepoOps"
+        );
         Ok(OpsPage {
             ops: answer.ops,
             cursor: answer.cursor.filter(|cursor| !cursor.is_empty()),
@@ -221,12 +245,19 @@ impl Client {
         url.query_pairs_mut()
             .append_pair("space", credential.space())
             .append_pair("repo", repo);
+        let started = Instant::now();
         let answer: LatestCommitAnswer = self
             .send_json(GET_LATEST_COMMIT, self.signed_get(credential, repo, url)?)
             .await?;
-        answer
+        let commit = answer
             .commit
-            .ok_or_else(|| anyhow!("{GET_LATEST_COMMIT} answered without a commit"))
+            .ok_or_else(|| anyhow!("{GET_LATEST_COMMIT} answered without a commit"))?;
+        debug!(
+            rev = %commit.rev,
+            ms = started.elapsed().as_millis() as u64,
+            "getLatestCommit"
+        );
+        Ok(commit)
     }
 
     /// `getBlob`: the blob's bytes.
@@ -242,8 +273,17 @@ impl Client {
             .append_pair("space", credential.space())
             .append_pair("repo", repo)
             .append_pair("cid", cid);
-        self.send_bytes(GET_BLOB, self.signed_get(credential, repo, url)?)
-            .await
+        let started = Instant::now();
+        let bytes = self
+            .send_bytes(GET_BLOB, self.signed_get(credential, repo, url)?)
+            .await?;
+        debug!(
+            cid,
+            bytes = bytes.len(),
+            ms = started.elapsed().as_millis() as u64,
+            "getBlob"
+        );
+        Ok(bytes)
     }
 
     /// A GET carrying the credential's HTTP Message Signature for `audience`.
@@ -306,21 +346,91 @@ impl Client {
         method: &str,
         request: reqwest::RequestBuilder,
     ) -> anyhow::Result<(reqwest::StatusCode, reqwest::header::HeaderMap, Vec<u8>)> {
-        let response = request
-            .send()
-            .await
-            .with_context(|| format!("{method} could not be sent"))?;
+        let started = Instant::now();
+        let response = request.send().await.map_err(|error| {
+            let kind = reqwest_kind(&error);
+            let failed = anyhow::Error::new(TransportError { kind, error })
+                .context(format!("{method} could not be sent"));
+            warn!(
+                method,
+                error_kind = kind,
+                ms = started.elapsed().as_millis() as u64,
+                error = %format!("{failed:#}"),
+                "space request failed"
+            );
+            failed
+        })?;
         let status = response.status();
         let headers = response.headers().clone();
-        let body = response
-            .bytes()
-            .await
-            .with_context(|| format!("{method} answered a body that could not be read"))?
-            .to_vec();
+        let body = response.bytes().await.map_err(|error| {
+            let kind = reqwest_kind(&error);
+            let failed = anyhow::Error::new(TransportError { kind, error })
+                .context(format!("{method} answered a body that could not be read"));
+            warn!(
+                method,
+                status = status.as_u16(),
+                error_kind = kind,
+                ms = started.elapsed().as_millis() as u64,
+                error = %format!("{failed:#}"),
+                "space request failed"
+            );
+            failed
+        })?;
         if !status.is_success() {
-            return Err(xrpc_error(method, status, &body));
+            let error = xrpc_error(method, status, &body);
+            warn!(
+                method,
+                status = status.as_u16(),
+                ms = started.elapsed().as_millis() as u64,
+                error = %format!("{error:#}"),
+                "space request refused"
+            );
+            return Err(error);
         }
-        Ok((status, headers, body))
+        debug!(
+            method,
+            status = status.as_u16(),
+            bytes = body.len(),
+            ms = started.elapsed().as_millis() as u64,
+            "space request"
+        );
+        Ok((status, headers, body.to_vec()))
+    }
+}
+
+/// A `reqwest` failure with the kind our logs name (`connect`, `timeout`,
+/// ...). Its `Display` is the kind; the chain keeps reqwest's own error.
+#[derive(Debug)]
+struct TransportError {
+    kind: &'static str,
+    error: reqwest::Error,
+}
+
+impl fmt::Display for TransportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.kind)
+    }
+}
+
+impl std::error::Error for TransportError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+fn reqwest_kind(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else if error.is_body() {
+        "body"
+    } else if error.is_decode() {
+        "decode"
+    } else if error.is_status() {
+        "status"
+    } else {
+        "request"
     }
 }
 
@@ -414,11 +524,20 @@ impl OpsPage {
     /// verifies. A syncer checks this on the last page before comparing the
     /// commit's `data` with its running set hash.
     pub fn verify_commit(&self, space: &str, repo: &str) -> anyhow::Result<()> {
-        check_commit(&self.commit, space, repo)
-            .map_err(|error| anyhow!("{LIST_REPO_OPS} answered another commit: {error}"))?;
-        self.commit
-            .verify_mac(&self.mac.key_share, &self.mac.secret, &self.mac.response)
-            .map_err(|error| anyhow!("{LIST_REPO_OPS} commit MAC: {error}"))
+        let verified = check_commit(&self.commit, space, repo)
+            .map_err(|error| anyhow!("{LIST_REPO_OPS} answered another commit: {error}"))
+            .and_then(|()| {
+                self.commit
+                    .verify_mac(&self.mac.key_share, &self.mac.secret, &self.mac.response)
+                    .map_err(|error| anyhow!("{LIST_REPO_OPS} commit MAC: {error}"))
+            });
+        match &verified {
+            Ok(()) => debug!(rev = %self.commit.rev, "commit MAC verified"),
+            Err(error) => {
+                warn!(rev = %self.commit.rev, error = %format!("{error:#}"), "commit MAC failed")
+            }
+        }
+        verified
     }
 }
 

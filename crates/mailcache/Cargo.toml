@@ -16,6 +16,7 @@ jiff.workspace = true
 mailbody.workspace = true
 rusqlite = { version = "0.43", features = ["bundled", "blob"] }
 serde_json.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

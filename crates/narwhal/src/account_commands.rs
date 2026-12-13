@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use gpui_kit::*;
 use tokio::sync::{mpsc, oneshot};
+use tracing::{info, warn};
 
 use crate::shell::Shell;
 use crate::shell_commands::{Flow, StepResult};
@@ -76,10 +77,12 @@ impl Shell {
         let signed = match result {
             Ok(signed) => signed,
             Err(reason) => {
+                warn!(reason = %reason, "sign-in failed");
                 self.notify_user(format!("Sign-in failed: {reason}"), cx);
                 return;
             }
         };
+        info!(did = %signed.did, "signed in");
         let Some(config) = &self.comail else {
             return;
         };
@@ -89,6 +92,7 @@ impl Shell {
         };
         // Signed in again over an active session: the new one replaces it,
         // once the old worker has stopped (they share the sign-in client).
+        info!("replacing the active session with the new sign-in");
         let (done, stopped) = oneshot::channel();
         config.replace(old, done);
         self.account_busy = true;
@@ -120,12 +124,14 @@ impl Shell {
         let mut account = match config.account(signed) {
             Ok(account) => account,
             Err(reason) => {
+                warn!(reason = %reason, "signed in but the account could not be opened");
                 self.notify_user(format!("Signed in, but {reason}"), cx);
                 return;
             }
         };
         let mut store = fixtures::empty();
         if let Err(error) = account.project(&mut store) {
+            warn!(error = %error, "the local mail could not be read");
             self.notify_user(format!("the local mail could not be read: {error}"), cx);
         }
         self.replace_store(store);
@@ -145,10 +151,12 @@ impl Shell {
         if self.account.is_none() && self.sign_in_cancel.take().is_some() {
             // Not signed in yet: "Sign out" cancels the sign-in instead.
             self.sign_in_attempt += 1;
+            info!("sign-in cancelled");
             self.notify_user("Sign-in cancelled", cx);
             return Ok(Flow::Continue);
         }
         let session = self.account.take().ok_or("not signed in")?;
+        info!("sign-out started");
         let (done, result) = oneshot::channel();
         config.sign_out(session, done);
         self.account_busy = true;
@@ -163,8 +171,14 @@ impl Shell {
             this.update(cx, |this, cx| {
                 this.account_busy = false;
                 match result {
-                    Ok(()) => this.notify_user("Signed out; the local mail is deleted", cx),
-                    Err(reason) => this.notify_user(format!("Sign-out failed: {reason}"), cx),
+                    Ok(()) => {
+                        info!("sign-out done");
+                        this.notify_user("Signed out; the local mail is deleted", cx)
+                    }
+                    Err(reason) => {
+                        warn!(reason = %reason, "sign-out failed");
+                        this.notify_user(format!("Sign-out failed: {reason}"), cx)
+                    }
                 }
             })
             .ok();

@@ -29,7 +29,7 @@ pub fn load(dir: &Path) -> Vec<ImportedMessage> {
             .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("eml")))
             .collect(),
         Err(err) => {
-            eprintln!("eml: {}: {err}", dir.display());
+            tracing::error!(dir = %dir.display(), error = %err, "eml");
             return Vec::new();
         }
     };
@@ -39,7 +39,7 @@ pub fn load(dir: &Path) -> Vec<ImportedMessage> {
         .filter_map(|path| match std::fs::read(&path) {
             Ok(raw) => Some(imported(raw, Flags::default())),
             Err(err) => {
-                eprintln!("eml: {}: {err}", path.display());
+                tracing::warn!(path = %path.display(), error = %err, "eml");
                 None
             }
         })

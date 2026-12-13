@@ -73,9 +73,11 @@ fn frame(window: &mut Window) {
         if now - second >= Duration::from_secs(1) {
             // Idle seconds have no slow frames; skip them.
             if g.slow > 0 || g.worst > Duration::from_millis(18) {
-                eprintln!(
-                    "frame gaps: {} frames, {} over 20 ms, worst {:.1?}",
-                    g.frames, g.slow, g.worst
+                tracing::info!(
+                    frames = g.frames,
+                    slow = g.slow,
+                    worst = ?g.worst,
+                    "frame gaps"
                 );
             }
             *g = Gaps {
@@ -115,13 +117,13 @@ fn painted() {
             w.sort();
             let pct = |p: f64| w[((w.len() - 1) as f64 * p) as usize];
             let over = w.iter().filter(|d| d.as_micros() > 16_667).count();
-            eprintln!(
-                "reader frames: {} p50 {:.2?} p95 {:.2?} max {:.2?} over-budget {}",
-                w.len(),
-                pct(0.5),
-                pct(0.95),
-                w[w.len() - 1],
-                over
+            tracing::info!(
+                frames = w.len(),
+                p50 = ?pct(0.5),
+                p95 = ?pct(0.95),
+                max = ?w[w.len() - 1],
+                over,
+                "reader frames"
             );
         }
     });

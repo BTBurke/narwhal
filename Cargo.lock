@@ -302,6 +302,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "applog"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4851,6 +4860,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -4858,6 +4868,7 @@ name = "mailsync"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "applog",
  "atproto-dasl",
  "atproto-identity",
  "atproto-space",
@@ -4875,6 +4886,8 @@ dependencies = [
  "spaces",
  "tempfile",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "url",
 ]
 
@@ -5161,6 +5174,7 @@ name = "narwhal"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "applog",
  "atproto-dasl",
  "atproto-space",
  "comail",
@@ -5180,6 +5194,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
+ "tracing",
 ]
 
 [[package]]
@@ -7576,6 +7591,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "tracing",
 ]
 
 [[package]]
@@ -7723,6 +7739,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
  "url",
 ]
 

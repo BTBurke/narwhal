@@ -1481,3 +1481,55 @@ async fn full_recovery_keeps_pending_intents_and_reapplies_them() {
     })
     .await;
 }
+
+// --- logging ---------------------------------------------------------------
+
+/// A sync and a write at debug must say what happened without ever carrying a
+/// token, proof, nonce or record value (`AGENTS.md`, "Secrets and logs").
+#[tokio::test]
+async fn a_debug_log_carries_no_secrets() {
+    with_timeout(async {
+        let buffer = applog::SharedBuffer::new();
+        // A process-wide subscriber: the test harness runs tests on a thread
+        // pool, so a thread-local default is not reliably the thread the
+        // worker's awaited future runs on.
+        let _ = tracing::subscriber::set_global_default(applog::debug_subscriber(buffer.clone()));
+        tracing::callsite::rebuild_interest_cache();
+
+        let harness = start_server().await;
+        let fixture = fixture();
+        let mock = Mock::new(&fixture);
+        let (pds_url, _pds) = start_pds(mock.clone()).await;
+        let (sign_in, record, _clock, _storage) = signed_in(&harness, &pds_url).await;
+        let base = start_mock(mock.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut worker, _events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
+
+        worker.sync().await.expect("sync");
+        let logical = fixture.messages[0].0.clone();
+        worker
+            .submit(&logical, &comail::Change::move_to(trash()))
+            .expect("submit");
+        worker.push_pending().await.expect("push");
+
+        let nonce = harness.state.authz.as_ref().unwrap().nonce();
+        let log = String::from_utf8(buffer.contents()).unwrap();
+        for secret in [
+            record.access_token.as_str(),
+            record.refresh_token.as_str(),
+            record.dpop_key.as_str(),
+            nonce.as_str(),
+            "delegation-token",
+            "Subject 0",
+            "Hello number 0.",
+            "eyJ",
+        ] {
+            assert!(
+                !secret.is_empty() && !log.contains(secret),
+                "the log leaked {secret:?}:\n{log}"
+            );
+        }
+        assert!(log.contains("msg="), "the log was empty:\n{log}");
+    })
+    .await;
+}
