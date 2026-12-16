@@ -261,7 +261,7 @@ and after our own writes):
    `repo`, re-reduced subjects). We are exactly up to date.
 
 **Falling back.** Any failure of the protocol or of the data abandons the incremental transaction
-and runs full-state recovery: the host can't find `since` (it keeps only a backfill window, may
+and runs full-state recovery: the host's log doesn't cover `since` (it keeps only a backfill window, may
 compact or drop its log, and a new host after an account migration starts its log afresh); an op
 that can't be applied or whose `prev` doesn't match our copy; a value that is missing at the end or
 whose CID doesn't match; a page without a commit; a MAC that doesn't verify; a digest or rev that
@@ -589,6 +589,10 @@ so the app's lines line up with the server's by time.
   `getRepo` and `listRepoOps` answer commit MAC requests and both MACs verify; `listRepoOps` inlines
   every create's value as JSON, each matching its op's CID; every page carries the commit; a
   credential lasts 600 s.
-- **The error for an unknown `since`** on a live host, so it is told apart from a transport failure.
-  Not seen yet: the test account's log has never been truncated, and a `since` older than the log
-  returns everything.
+- **An unknown `since` is not an error** (checked live against selfhosted.social, the reference
+  PDS, on 2026-12-16). The beta `listRepoOps` lexicon has no such error, and a `since` older than
+  the log returns every op the host still has, as pds.rip did. A cursor that doesn't line up with
+  the host's log therefore shows up as ops that don't apply to our copy, or a fold that doesn't
+  match the commit, and falls back to full recovery: with our cursor moved to `2222222222222`,
+  `listRepoOps` answered 200 with all 63 ops, the first one failed to apply, and full recovery
+  ended in the same state as a fresh sync (rev, 63 records, 7 folders, 4 messages, no problems).
