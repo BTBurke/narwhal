@@ -300,6 +300,10 @@ fn derive_components(c: &Colors, p: &Palette) -> Components {
             icon: chrome_text,
             border: c.border.default,
             control_hover: c.state.chrome_hover,
+            ok: ensure(c.status.positive, &[chrome], 4.5),
+            busy: ensure(p.accent, &[chrome], 4.5),
+            warning: ensure(c.status.caution, &[chrome], 4.5),
+            error: ensure(c.status.critical, &[chrome], 4.5),
         },
         menu: MenuTokens {
             background: c.surface.raised,
@@ -669,7 +673,7 @@ pub fn check(t: &Tokens) -> Vec<String> {
     let selected_row = over(ml.selected, ml.background);
     let hover_row = over(ml.hover, ml.background);
     let selected_folder = over(sb.selected, sb.background);
-    let pairs: [(&str, Hsla, Hsla, f32); 25] = [
+    let pairs: [(&str, Hsla, Hsla, f32); 29] = [
         ("titleBar.text", tb.text, tb.background, 4.5),
         (
             "titleBar.secondaryText",
@@ -726,6 +730,30 @@ pub fn check(t: &Tokens) -> Vec<String> {
         (
             "statusBar.secondaryText",
             t.components.status_bar.secondary_text,
+            t.components.status_bar.background,
+            4.5,
+        ),
+        (
+            "statusBar.ok",
+            t.components.status_bar.ok,
+            t.components.status_bar.background,
+            4.5,
+        ),
+        (
+            "statusBar.busy",
+            t.components.status_bar.busy,
+            t.components.status_bar.background,
+            4.5,
+        ),
+        (
+            "statusBar.warning",
+            t.components.status_bar.warning,
+            t.components.status_bar.background,
+            4.5,
+        ),
+        (
+            "statusBar.error",
+            t.components.status_bar.error,
             t.components.status_bar.background,
             4.5,
         ),

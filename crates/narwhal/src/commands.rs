@@ -138,6 +138,7 @@ define_commands! {
         CycleTheme "cycle-theme" "Cycle theme";
         SetTheme "set-theme" "Switch theme…" arg Theme;
         ViewSettings "view-settings" "View settings";
+        ConnectionDetails "connection-details" "Connection details…";
     }
     "Account" {
         SignIn "sign-in" "Sign in…" arg Handle;

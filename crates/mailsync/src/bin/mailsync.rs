@@ -576,6 +576,14 @@ fn resolve_folder(cache: &mailcache::Cache, wanted: &str) -> anyhow::Result<mail
 
 fn describe(event: &Event) -> Option<String> {
     match event {
+        Event::Connected => Some("websocket connected".to_owned()),
+        Event::Disconnected => Some("websocket disconnected; polling".to_owned()),
+        Event::SyncStarted => Some("sync started".to_owned()),
+        Event::TransportFailed { reason, retry_in } => Some(format!(
+            "transport failed: {reason} (retry in {} s)",
+            retry_in.as_secs()
+        )),
+        Event::PendingChanged { pending } => Some(format!("{pending} pending writes")),
         Event::Synced { rev, counts, full } => Some(format!(
             "synced {rev} ({}): {} live messages, {} pending writes",
             if *full { "full" } else { "incremental" },
@@ -610,6 +618,10 @@ fn drain(events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>) {
                 operation_id,
                 reason,
             } => eprintln!("warning: write {operation_id} rejected: {reason}"),
+            Event::TransportFailed { reason, retry_in } => eprintln!(
+                "warning: transport failed: {reason} (retry in {} s)",
+                retry_in.as_secs()
+            ),
             _ => {}
         }
     }

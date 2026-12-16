@@ -309,6 +309,11 @@ async fn a_dropped_connection_reconnects_and_says_so() {
 
         assert_eq!(
             notices.next().await.unwrap().unwrap(),
+            Notice::Disconnected,
+            "a drop says so before reconnecting"
+        );
+        assert_eq!(
+            notices.next().await.unwrap().unwrap(),
             Notice::Connected,
             "a reconnect emits connected again, so the caller catches up"
         );

@@ -2,6 +2,8 @@
 //! carries counts, revs, CIDs and short reasons, never a token, a key, a
 //! record value or a body (`docs/local-store.md`, "Privacy").
 
+use std::time::Duration;
+
 use mailcache::Counts;
 
 use crate::Fault;
@@ -10,6 +12,28 @@ use crate::Fault;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Event {
+    /// The live-update websocket (re)connected; the connection is live.
+    Connected,
+    /// The live-update websocket closed; the worker keeps polling until it
+    /// reconnects.
+    Disconnected,
+    /// A sync started. It finishes with [`Event::Synced`], or with
+    /// [`Event::TransportFailed`] (or an error event) when it did not commit.
+    SyncStarted,
+    /// A sync hit a transport failure and will retry after `retry_in`.
+    /// `reason` is short and safe: a status or our own message, never a token,
+    /// record value or body.
+    TransportFailed {
+        /// A short, safe reason.
+        reason: String,
+        /// How long until the worker tries again.
+        retry_in: Duration,
+    },
+    /// The number of pending local writes changed.
+    PendingChanged {
+        /// Pending intents not yet confirmed by the PDS.
+        pending: u64,
+    },
     /// A sync committed: the store is now at `rev`.
     Synced {
         /// The revision the store is at.

@@ -286,6 +286,12 @@ impl Shell {
                 self.toggle_settings(cx);
                 Ok(Flow::Continue)
             }
+            // Shows the status bar widget's details: connection, sync, server,
+            // pending writes, last error and next retry.
+            ConnectionDetails => {
+                self.toggle_connection_details(cx);
+                Ok(Flow::Continue)
+            }
 
             SignIn => self.sign_in(arg.unwrap_or_default(), cx),
             SignOut => self.sign_out(cx),
@@ -354,6 +360,8 @@ impl Shell {
             self.close_palette(true, window, cx);
         } else if self.problems.is_open() {
             self.dismiss_problem(window, cx);
+        } else if self.connection_open {
+            self.close_connection_details(cx);
         } else if self.settings_open {
             self.close_settings(cx);
         } else if self.sidebar_overlay {

@@ -12,7 +12,8 @@
 //! The caller gets a [`Notices`] handle. [`Notices::next`] yields a
 //! [`Notice`] until the loop ends; every (re)connect yields
 //! [`Notice::Connected`], so the caller knows to catch up from its cursor
-//! (notices sent while disconnected are lost). [`Notices::stop`] ends the loop,
+//! (notices sent while disconnected are lost); a drop yields
+//! [`Notice::Disconnected`] first. [`Notices::stop`] ends the loop,
 //! and dropping the handle does the same. A session the server ended
 //! ([`Error::SignInAgain`]) is yielded once and ends the loop; other failures
 //! are retried silently.
@@ -84,6 +85,9 @@ pub enum Notice {
     /// The connection (re)opened. Catch up from the cursor: notices sent while
     /// it was down are lost.
     Connected,
+    /// The connection closed. The task will reconnect and yield
+    /// [`Notice::Connected`] again when it does.
+    Disconnected,
     /// The space is at this revision.
     Space {
         /// The space that changed.
@@ -215,6 +219,9 @@ async fn run(
                     ConnectionEnd::CallerGone => return,
                     ConnectionEnd::Closed => {
                         info!("notices disconnected");
+                        if events.send(Ok(Notice::Disconnected)).is_err() {
+                            return;
+                        }
                     }
                 }
                 if connected_at.elapsed() >= options.reset_after {

@@ -200,6 +200,14 @@ pub struct StatusBarTokens {
     pub icon: Hsla,
     pub border: Hsla,
     pub control_hover: Hsla,
+    /// Connection status: live and synced.
+    pub ok: Hsla,
+    /// Connection status: signing in, syncing or pending writes.
+    pub busy: Hsla,
+    /// Connection status: polling, a refused write or a fault.
+    pub warning: Hsla,
+    /// Connection status: offline or sign-in needed.
+    pub error: Hsla,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

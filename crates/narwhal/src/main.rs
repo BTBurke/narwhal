@@ -6,6 +6,8 @@ mod account_commands;
 mod assets;
 mod band;
 mod commands;
+mod connection_details;
+mod connection_status;
 mod eml;
 mod empty;
 mod keymap;

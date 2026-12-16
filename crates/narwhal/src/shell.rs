@@ -25,6 +25,7 @@ use tracing::{debug, error, warn};
 
 use crate::account::{AccountEvent, Config, Session};
 use crate::band::Band;
+use crate::connection_status::{ConnectionStatus, Tone as StatusTone};
 use crate::keymap::Keymap;
 use crate::layout_state::{
     LIST_MAX, LIST_MIN, LayoutState, READER_MAX, READER_MIN, READER_THREE_PANE, SIDEBAR_MAX,
@@ -83,6 +84,12 @@ pub struct Shell {
     pub(crate) sidebar_overlay: bool,
     /// The view settings menu in the status bar is open.
     pub(crate) settings_open: bool,
+    /// The connection details popover in the status bar is open.
+    pub(crate) connection_open: bool,
+    /// The connection and sync status the status bar widget renders.
+    pub(crate) status: ConnectionStatus,
+    /// Refreshes the widget's relative times and retry countdown.
+    status_task: Option<Task<()>>,
     pub(crate) list_state: ListState,
     pub(crate) list_key: Option<ListKey>,
     pub(crate) entries: Rc<Vec<Entry>>,
@@ -226,6 +233,9 @@ impl Shell {
             selection: Selection::default(),
             sidebar_overlay: false,
             settings_open: false,
+            connection_open: false,
+            status: ConnectionStatus::new(),
+            status_task: None,
             list_state: ListState::new(0, ListAlignment::Top, px(200.)),
             list_key: None,
             entries: Rc::new(Vec::new()),
@@ -264,11 +274,27 @@ impl Shell {
         } else if this.comail.is_some() {
             this.notice = Some("Not signed in: open the palette and run “Sign in…”".into());
         }
+        // Relative sync times (every 30 s) and the offline retry countdown
+        // (every second while offline), not a per-frame timer.
+        this.status_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let delay = match this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.status.refresh_delay()
+                }) {
+                    Ok(delay) => delay,
+                    Err(_) => break,
+                };
+                cx.background_executor().timer(delay).await;
+            }
+        }));
         this
     }
 
     /// Take `account`'s events and keep it as the current account.
     pub(crate) fn attach_account(&mut self, mut account: Session, cx: &mut Context<Self>) {
+        let pending = account.pending_count();
+        self.status.reset_signed_in(pending);
         if let Some(events) = account.take_events() {
             cx.spawn(async move |this, cx| {
                 let mut events = events;
@@ -300,6 +326,8 @@ impl Shell {
             self.notify_user(format!("the local mail could not be read: {error}"), cx);
             return;
         }
+        let pending = account.pending_count();
+        self.status.set_pending(pending);
         self.store_changed();
         cx.notify();
     }
@@ -313,7 +341,11 @@ impl Shell {
         let address = self.keymap.address.clone();
         let store = Rc::make_mut(&mut self.store);
         match account.project(store, address.as_deref()) {
-            Ok(()) => self.store_changed(),
+            Ok(()) => {
+                let pending = account.pending_count();
+                self.status.set_pending(pending);
+                self.store_changed();
+            }
             Err(error) => error!(error = %error, "the local mail could not be read"),
         }
     }
@@ -335,54 +367,58 @@ impl Shell {
                 cx.notify();
             }
             AccountEvent::Failed(message) => self.notify_user(message, cx),
-            AccountEvent::Sync(event) => match event {
-                // Only a lapsed session needs the user; everything else is
-                // retried by the worker or settled by sync, and is in the log.
-                // A dropped change just shows the confirmed state again.
-                mailsync::Event::Synced { .. } => {
-                    self.reproject(cx);
-                    self.flush_reports(cx);
-                }
-                mailsync::Event::WriteRejected { .. }
-                | mailsync::Event::Changed
-                | mailsync::Event::WriteConfirmed { .. }
-                | mailsync::Event::WriteCorrected { .. } => self.reproject(cx),
-                // A bug: the view has already reverted if it was a write, and
-                // the dialog asks for a report.
-                mailsync::Event::Fault(fault) => self.fault(fault, cx),
-                mailsync::Event::BodyArrived { cid } => {
-                    let Some(account) = &mut self.account else {
-                        return;
-                    };
-                    let changed = {
-                        let store = Rc::make_mut(&mut self.store);
-                        account.refresh_body(store, &cid)
-                    };
-                    if changed.is_empty() {
-                        return;
+            AccountEvent::Sync(event) => {
+                self.status.apply(&event, Instant::now());
+                cx.notify();
+                match event {
+                    // Only a lapsed session needs the user; everything else is
+                    // retried by the worker or settled by sync, and is in the log.
+                    // A dropped change just shows the confirmed state again.
+                    mailsync::Event::Synced { .. } => {
+                        self.reproject(cx);
+                        self.flush_reports(cx);
                     }
-                    self.store_changed();
-                    for &id in &changed {
-                        *self.body_versions.entry(id).or_default() += 1;
-                    }
-                    let reading = self.reading();
-                    if reading.is_some_and(|id| changed.contains(&id)) {
-                        // The reader rebuilds from the body that just arrived.
-                        self.reader.mail = None;
-                        if let Some(id) = reading {
-                            self.requested_bodies.remove(&id);
+                    mailsync::Event::WriteRejected { .. }
+                    | mailsync::Event::Changed
+                    | mailsync::Event::WriteConfirmed { .. }
+                    | mailsync::Event::WriteCorrected { .. } => self.reproject(cx),
+                    // A bug: the view has already reverted if it was a write, and
+                    // the dialog asks for a report.
+                    mailsync::Event::Fault(fault) => self.fault(fault, cx),
+                    mailsync::Event::BodyArrived { cid } => {
+                        let Some(account) = &mut self.account else {
+                            return;
+                        };
+                        let changed = {
+                            let store = Rc::make_mut(&mut self.store);
+                            account.refresh_body(store, &cid)
+                        };
+                        if changed.is_empty() {
+                            return;
                         }
+                        self.store_changed();
+                        for &id in &changed {
+                            *self.body_versions.entry(id).or_default() += 1;
+                        }
+                        let reading = self.reading();
+                        if reading.is_some_and(|id| changed.contains(&id)) {
+                            // The reader rebuilds from the body that just arrived.
+                            self.reader.mail = None;
+                            if let Some(id) = reading {
+                                self.requested_bodies.remove(&id);
+                            }
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
+                    mailsync::Event::SignInNeeded => self.notify_user(
+                        "Your session has lapsed: open the palette and run “Sign in…”",
+                        cx,
+                    ),
+                    // Progress is only a count; the store's changes come with
+                    // `BodyArrived`.
+                    _ => {}
                 }
-                mailsync::Event::SignInNeeded => self.notify_user(
-                    "Your session has lapsed: open the palette and run “Sign in…”",
-                    cx,
-                ),
-                // Progress is only a count; the store's changes come with
-                // `BodyArrived`.
-                _ => {}
-            },
+            }
         }
     }
 
@@ -745,8 +781,8 @@ impl Shell {
             )
     }
 
-    /// Folder status on the left, view controls on the right. Room for sync
-    /// and other status later.
+    /// Folder status on the left, connection status and view controls on the
+    /// right.
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let sb = t.components.status_bar.clone();
@@ -766,6 +802,18 @@ impl Shell {
         let status = self.notice.clone().map(String::from).or(status);
         let title = self.folder.map(|id| self.store.mailbox(id).name.clone());
         let hover = sb.control_hover;
+        // Synthetic mode has no account server, so no connection widget: a
+        // quiet label says so instead.
+        let connection = self.comail.as_ref().map(|_| {
+            let now = Instant::now();
+            let tone = match self.status.tone(now) {
+                StatusTone::Ok => sb.ok,
+                StatusTone::Busy => sb.busy,
+                StatusTone::Warning => sb.warning,
+                StatusTone::Error => sb.error,
+            };
+            (self.status.label(now), tone)
+        });
         let control = move |id: &'static str| {
             h_flex()
                 .id(id)
@@ -802,17 +850,50 @@ impl Shell {
                 bar.child(div().flex_1().min_w_0().truncate().child(status))
             })
             .child(
-                h_flex().flex_none().h_full().py_0p5().child(
-                    control("settings")
-                        .when(self.settings_open, |c| c.bg(hover))
-                        .child(Icon::new(assets::IconName::Settings2).size(px(14.)))
-                        .child("View")
-                        // No tooltip over its own open menu.
-                        .when(!self.settings_open, |c| {
-                            c.tooltip(|window, cx| Tooltip::new("View settings").build(window, cx))
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx))),
-                ),
+                h_flex()
+                    .flex_none()
+                    .h_full()
+                    .py_0p5()
+                    .gap_1()
+                    .when_some(connection, |row, (label, color)| {
+                        row.child(
+                            control("connection")
+                                .when(self.connection_open, |c| c.bg(hover))
+                                .child(div().flex_none().size(px(7.)).rounded_full().bg(color))
+                                .child(div().text_color(color).child(label))
+                                .when(!self.connection_open, |c| {
+                                    c.tooltip(|window, cx| {
+                                        Tooltip::new("Connection details").build(window, cx)
+                                    })
+                                })
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.toggle_connection_details(cx)
+                                    }),
+                                ),
+                        )
+                    })
+                    .when(self.comail.is_none(), |row| {
+                        row.child(
+                            div()
+                                .px_2()
+                                .text_color(sb.secondary_text)
+                                .child("Offline demo"),
+                        )
+                    })
+                    .child(
+                        control("settings")
+                            .when(self.settings_open, |c| c.bg(hover))
+                            .child(Icon::new(assets::IconName::Settings2).size(px(14.)))
+                            .child("View")
+                            // No tooltip over its own open menu.
+                            .when(!self.settings_open, |c| {
+                                c.tooltip(|window, cx| {
+                                    Tooltip::new("View settings").build(window, cx)
+                                })
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx))),
+                    ),
             )
     }
 
@@ -1044,6 +1125,7 @@ impl Render for Shell {
             )
             .child(self.render_status_bar(cx))
             .children(self.render_settings_menu(window, cx))
+            .children(self.render_connection_details(cx))
             .children(self.render_palette(cx))
             .children(self.render_problem_dialog(cx))
     }

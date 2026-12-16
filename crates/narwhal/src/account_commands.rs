@@ -42,6 +42,7 @@ impl Shell {
         self.sign_in_attempt += 1;
         let attempt = self.sign_in_attempt;
         self.sign_in_cancel = Some(cancel);
+        self.status.signing_in();
         self.notify_user(format!("Signing in as {handle}…"), cx);
 
         cx.spawn(async move |this, cx| {
@@ -78,6 +79,11 @@ impl Shell {
             Ok(signed) => signed,
             Err(reason) => {
                 warn!(reason = %reason, "sign-in failed");
+                if self.account.is_some() {
+                    self.status.sign_in_restored();
+                } else {
+                    self.status.sign_in_failed();
+                }
                 self.notify_user(format!("Sign-in failed: {reason}"), cx);
                 return;
             }
@@ -125,6 +131,11 @@ impl Shell {
             Ok(account) => account,
             Err(reason) => {
                 warn!(reason = %reason, "signed in but the account could not be opened");
+                if self.account.is_some() {
+                    self.status.sign_in_restored();
+                } else {
+                    self.status.sign_in_failed();
+                }
                 self.notify_user(format!("Signed in, but {reason}"), cx);
                 return;
             }
@@ -153,11 +164,13 @@ impl Shell {
             // Not signed in yet: "Sign out" cancels the sign-in instead.
             self.sign_in_attempt += 1;
             info!("sign-in cancelled");
+            self.status.sign_in_failed();
             self.notify_user("Sign-in cancelled", cx);
             return Ok(Flow::Continue);
         }
         let session = self.account.take().ok_or("not signed in")?;
         info!("sign-out started");
+        self.status.reset_signed_out();
         let (done, result) = oneshot::channel();
         config.sign_out(session, done);
         self.account_busy = true;

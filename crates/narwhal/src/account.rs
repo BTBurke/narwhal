@@ -88,6 +88,11 @@ impl Config {
         }
     }
 
+    /// The sign-in server this launch talks to.
+    pub fn server_url(&self) -> &str {
+        self.sign_in.server()
+    }
+
     /// The stored sign-in, if there is one. No network I/O.
     pub fn restore(&self) -> Option<Account> {
         let signed = match self.sign_in.restore(DEFAULT_ACCOUNT) {
@@ -443,6 +448,14 @@ impl Session {
     /// Update the messages a body arrival filled in.
     pub fn refresh_body(&mut self, store: &mut MailStore, cid: &str) -> Vec<fixtures::MessageId> {
         self.projection.refresh_body(&self.cache, store, cid)
+    }
+
+    /// How many local writes are waiting for confirmation.
+    pub fn pending_count(&self) -> u64 {
+        self.cache
+            .counts()
+            .map(|counts| counts.pending)
+            .unwrap_or(0)
     }
 
     /// The body CID of a projected message.

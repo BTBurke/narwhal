@@ -1099,6 +1099,99 @@ fn archive() -> String {
 }
 
 #[tokio::test]
+async fn sync_start_and_pending_events_are_emitted() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync_records().await.expect("the first sync");
+        let events = drain(&mut live.events);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::SyncStarted)),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::Synced { .. })),
+            "{events:?}"
+        );
+
+        let logical = live.fixture.messages[0].0.clone();
+        live.worker
+            .submit(&logical, &comail::Change::move_to(trash()))
+            .expect("submit");
+        let events = drain(&mut live.events);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::PendingChanged { pending: 1 })),
+            "{events:?}"
+        );
+
+        live.worker.push_pending().await.expect("push");
+        let events = drain(&mut live.events);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::PendingChanged { pending: 0 })),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::WriteConfirmed { .. })),
+            "{events:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn run_emits_connected_sync_started_and_transport_failure() {
+    with_timeout(async {
+        use std::time::Instant;
+        let harness = start_server().await;
+        let fixture = fixture();
+        let mock = Mock::new(&fixture);
+        let (pds_url, _pds) = start_pds(mock.clone()).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
+        let base = start_mock(mock.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (worker, mut events, _requests) =
+            worker(Arc::clone(&sign_in), &mock, base, dir.path(), 1);
+        mock.set(|state| state.fail_status = Some(503));
+        let notices = sign_in.notices().expect("notices");
+        let task = tokio::spawn(worker.run(notices));
+
+        let mut saw_connected = false;
+        let mut saw_started = false;
+        let mut saw_failed = false;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !(saw_connected && saw_started && saw_failed) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the run events arrived in time");
+            let event = tokio::time::timeout(left, events.recv())
+                .await
+                .expect("the run events arrived in time")
+                .expect("the event channel stayed open");
+            match event {
+                Event::Connected => saw_connected = true,
+                Event::SyncStarted => saw_started = true,
+                Event::TransportFailed { reason, retry_in } => {
+                    assert!(!reason.is_empty());
+                    assert!(retry_in > Duration::ZERO);
+                    saw_failed = true;
+                }
+                _ => {}
+            }
+        }
+        task.abort();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn move_to_trash_is_shown_at_once_and_confirmed_by_the_claim() {
     with_timeout(async {
         let mut live = live().await;

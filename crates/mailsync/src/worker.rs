@@ -339,6 +339,7 @@ impl Worker {
     /// [`Worker::download_bodies`].
     pub async fn sync_records(&mut self) -> Result<Outcome, Failure> {
         let started = Instant::now();
+        let _ = self.events.send(Event::SyncStarted);
         let cursor = self.cache.cursor().map_err(store)?;
         let result = if let Some(cursor) = cursor {
             info!(mode = "incremental", from = %cursor.rev, "sync start");
@@ -468,8 +469,18 @@ impl Worker {
             change = change_kind(change),
             "change queued"
         );
+        self.send_pending();
         let _ = self.events.send(Event::Changed);
         Ok(operation_id)
+    }
+
+    /// Tell the caller how many pending writes remain, if the store can say.
+    fn send_pending(&self) {
+        if let Ok(counts) = self.cache.counts() {
+            let _ = self.events.send(Event::PendingChanged {
+                pending: counts.pending,
+            });
+        }
     }
 
     /// Push queued intents one at a time, oldest first, until none is left or
@@ -684,6 +695,7 @@ impl Worker {
             .drop_pending(&intent.operation_id)
             .map_err(store)?;
         info!("write confirmed");
+        self.send_pending();
         let _ = self.events.send(Event::WriteConfirmed {
             operation_id: intent.operation_id.clone(),
         });
@@ -712,6 +724,7 @@ impl Worker {
             ),
             None => error!(reason, "write rejected; the change is dropped"),
         }
+        self.send_pending();
         let _ = self.events.send(Event::WriteRejected {
             operation_id: intent.operation_id.clone(),
             reason: short_text(reason),
@@ -730,6 +743,7 @@ impl Worker {
             .drop_pending(&intent.operation_id)
             .map_err(store)?;
         info!("intent moot; dropped");
+        self.send_pending();
         let _ = self.events.send(Event::Changed);
         Ok(())
     }
@@ -756,6 +770,7 @@ impl Worker {
         self.cache
             .drop_pending(&intent.operation_id)
             .map_err(store)?;
+        self.send_pending();
         let _ = self.events.send(Event::Changed);
         Ok(())
     }
@@ -822,12 +837,17 @@ impl Worker {
                 }
                 Trigger::Notice(Some(Ok(Notice::Connected))) => {
                     info!("websocket connected; syncing");
+                    let _ = self.events.send(Event::Connected);
                     if self
                         .scheduled_sync("websocket connected", &mut retry_at, &mut backoff)
                         .await
                     {
                         break;
                     }
+                }
+                Trigger::Notice(Some(Ok(Notice::Disconnected))) => {
+                    info!("websocket disconnected; polling");
+                    let _ = self.events.send(Event::Disconnected);
                 }
                 Trigger::Notice(Some(Ok(Notice::Space { space, rev }))) => {
                     let newer = self.rev_is_newer(&rev);
@@ -917,6 +937,12 @@ impl Worker {
                     retry_in_s = delay.as_secs(),
                     "sync failed; retry scheduled"
                 );
+                if let Failure::Transport(reason) = &failure {
+                    let _ = self.events.send(Event::TransportFailed {
+                        reason: short_text(reason),
+                        retry_in: delay,
+                    });
+                }
                 false
             }
         }

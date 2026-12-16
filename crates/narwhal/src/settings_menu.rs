@@ -30,6 +30,9 @@ struct Choice {
 impl Shell {
     pub(crate) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
+        if self.settings_open {
+            self.connection_open = false;
+        }
         cx.notify();
     }
 

@@ -249,6 +249,47 @@ Later, maybe: the proposal's lighter healing for a copy that has only slightly d
 (`getLatestCommit`, `listRecords` with `excludeValues` to diff paths and CIDs, then `getRecord` for
 just what differs). Not needed until full recovery is too slow for real mailboxes.
 
+### Status events and the status bar widget
+
+The worker reports the connection and sync state on the same event channel as the view events:
+
+- `Connected` / `Disconnected`: the live-update websocket (re)opened or closed. `signin`'s
+  `Notices` yields `Notice::Connected` after every (re)connect and `Notice::Disconnected` when the
+  socket closes; the worker turns them into these events. While the websocket is down the worker
+  keeps its safety-net poll and reconnect running.
+- `SyncStarted`: a sync (records, and then bodies/push) began.
+- `Synced`: the existing event; a sync committed at `rev` with `counts` (including `pending`).
+- `TransportFailed { reason, retry_in }`: a scheduled sync hit a transport failure; the worker will
+  retry after `retry_in` (its backoff: 5 s doubling to 5 min; a bug retries at the maximum). `reason`
+  is a short, safe status or message.
+- `PendingChanged { pending }`: the number of pending local writes changed (submit, confirm, reject,
+  drop, correction). A sync's `Synced` also carries the current count.
+- `WriteRejected { operation_id, reason }` and `Fault`: as before; a refused write or a bug is a
+  warning in the widget.
+- `SignInNeeded`: the session lapsed and the user has to sign in again.
+
+Events stay small and safe: no token, record value, message content or body (`AGENTS.md`, "Secrets
+and logs").
+
+The app's status bar widget (gpui-free state machine in
+`crates/narwhal/src/connection_status.rs`, rendered in `shell.rs` / `connection_details.rs`) shows
+at a glance:
+
+| Aspect | States |
+|---|---|
+| Account | signed in / not signed in / signing in / sign in needed |
+| Connection | live (websocket connected) / polling (websocket down, safety-net poll and reconnect running) / offline (transport failing, "retry in N s" counting down) |
+| Sync | syncing now / last synced N ago (relative, refreshed every 30 s; the retry countdown every 1 s while offline, never per frame) |
+| Writes | N pending / warning on a refused write or a fault |
+
+The compact label is one short phrase with a coloured dot (`Live`, `Syncing…`, `Offline · retry in
+12 s`, `3 pending`, `Sign in needed`, `Write refused`, `Sync problem`), coloured from the theme's
+`statusBar` `ok` / `busy` / `warning` / `error` tokens. Clicking the widget, or the palette command
+"Connection details…", opens a small popover anchored to the status bar showing the state, server
+URL, last sync time and rev, pending count, last error (short, safe reason) and next retry. With no
+`MAIL_SERVER_URL` (synthetic mail) there is no account connection to show: the bar says "Offline
+demo" instead.
+
 ## Downloading bodies
 
 The list needs From, Subject, a snippet and Date, and comail's records don't carry any of them: they
@@ -373,7 +414,9 @@ everything is in the log (see "Logs"). `SignInAgain` stops the worker.
 
 The worker reports `Changed` when the view changed, `WriteConfirmed { operation_id }`,
 `WriteRejected { operation_id, reason }`, `WriteCorrected { operation_id }`, and `Fault` for a bug.
-Reasons are statuses and short messages; never a record value.
+It also reports the status events listed under "Status events and the status bar widget" above
+(`Connected`, `Disconnected`, `SyncStarted`, `TransportFailed`, `PendingChanged`). Reasons are
+statuses and short messages; never a record value.
 
 ## Privacy
 
