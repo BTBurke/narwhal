@@ -4,8 +4,7 @@
 # again: the first run sets the host up, every run installs the current build.
 # Run it as `just deploy-alpha` (it needs the devenv shell for the build).
 #
-#   NARWHAL_DEPLOY_HOST  SSH target (default mail.narwhal.at)
-#   NARWHAL_DEPLOY_KEY   SSH private key (default ~/.ssh/narwhal-alpha)
+#   NARWHAL_DEPLOY_HOST, NARWHAL_DEPLOY_KEY   see scripts/lib/alpha-host.sh
 #   NARWHAL_PUBLIC_URL   the server's origin (default https://mail.narwhal.at);
 #                        it names the OAuth client, so changing it signs
 #                        everyone out
@@ -17,8 +16,6 @@
 # secret) is all the state, and losing it signs every alpha tester out.
 set -euo pipefail
 
-host=${NARWHAL_DEPLOY_HOST:-mail.narwhal.at}
-key=${NARWHAL_DEPLOY_KEY:-$HOME/.ssh/narwhal-alpha}
 public_url=${NARWHAL_PUBLIC_URL:-https://mail.narwhal.at}
 site=${public_url#https://}
 www=${NARWHAL_WWW_HOST:-narwhal.at}
@@ -34,13 +31,9 @@ for arg in "$@"; do
 done
 
 cd "$(dirname "$0")/.."
-[ -f "$key" ] || { echo "deploy-alpha: no SSH key at $key (set NARWHAL_DEPLOY_KEY)" >&2; exit 1; }
-# The host key is pinned on first contact (accept-new) in a file of our own.
-known_hosts=$HOME/.ssh/known_hosts.narwhal-alpha
-ssh_opts=(-i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new
-          -o UserKnownHostsFile="$known_hosts" -o ConnectTimeout=15)
-# shellcheck disable=SC2029 # the arguments are meant to expand here
-remote() { ssh "${ssh_opts[@]}" "root@$host" "$@"; }
+# shellcheck source=scripts/lib/alpha-host.sh
+source scripts/lib/alpha-host.sh
+need_key
 
 if [ "$build" = 1 ]; then
     # The build's name in /health and logs: the jj change it was built from.
@@ -86,7 +79,7 @@ ufw allow 80/tcp >/dev/null
 ufw allow 443/tcp >/dev/null
 ufw --force enable >/dev/null
 
-install -d -m 0755 /usr/local/lib/narwhal /usr/local/share/narwhal/www
+install -d -m 0755 /usr/local/lib/narwhal /usr/local/share/narwhal/www /usr/local/share/narwhal/www/download
 
 cat > /etc/systemd/system/narwhal-server.service <<EOF
 [Unit]
@@ -145,12 +138,16 @@ $WWW {
 		header Content-Type "text/plain; charset=utf-8"
 		file_server
 	}
-	handle /download {
-		redir https://github.com/BTBurke/narwhal/releases 302
+	# Release builds, put here by scripts/sync-release.sh: download/vX/ and
+	# download/latest (a link to the newest).
+	redir /download /download/ 308
+	handle /download/* {
+		root * /usr/local/share/narwhal/www
+		file_server browse
 	}
-	# No site yet.
+	# No site yet: the canonical repository.
 	handle {
-		redir https://github.com/BTBurke/narwhal 302
+		redir https://tangled.org/rtw.run/narwhal 302
 	}
 }
 EOF

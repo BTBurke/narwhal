@@ -1,4 +1,5 @@
-An unsigned alpha of Narwhal for Comail developers. Expect rough edges, and please send a report
+An unsigned alpha of Narwhal for Comail developers. Install it from https://narwhal.at/download/
+(this mirror only builds it; the project lives at https://tangled.org/rtw.run/narwhal). Expect rough edges, and please send a report
 when Narwhal offers one: it goes to our server with the log's tail, never your mail.
 
 | Platform | Download | First launch |

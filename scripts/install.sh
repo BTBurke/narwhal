@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the newest Narwhal alpha from GitHub releases:
+# Install the newest Narwhal alpha:
 #
 #   curl -fsSL https://narwhal.at/install.sh | bash
 #
@@ -10,13 +10,13 @@
 #   NARWHAL_RELEASE=v0.1.0-alpha.1   a given release instead of the newest
 #   ... | bash -s -- --uninstall     remove the app (your mail and sign-in stay)
 #
-# Served by the alpha server (scripts/deploy-alpha.sh, docs/deploying.md).
+# Builds come from https://narwhal.at/download/ (scripts/sync-release.sh puts
+# them there; docs/deploying.md).
 
 # Everything runs from main, on the last line: a download cut short runs nothing.
 set -euo pipefail
 
-repo=BTBurke/narwhal
-api=${NARWHAL_RELEASES_API:-https://api.github.com/repos/$repo/releases}
+downloads=${NARWHAL_DOWNLOADS:-https://narwhal.at/download}
 
 say() { printf 'narwhal: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
@@ -26,7 +26,7 @@ platform() {
         Linux/x86_64) echo linux-x86_64.tar.gz ;;
         Darwin/arm64) echo macos-arm64.dmg ;;
         Darwin/x86_64) die "the alpha is built for Apple Silicon only" ;;
-        *) die "no alpha build for $(uname -s) $(uname -m); see https://github.com/$repo/releases" ;;
+        *) die "no alpha build for $(uname -s) $(uname -m); see $downloads/" ;;
     esac
 }
 
@@ -52,34 +52,23 @@ uninstall() {
 main() {
     if [ "${1:-}" = --uninstall ]; then uninstall; return; fi
     command -v curl >/dev/null || die "needs curl"
-    local suffix
+    local suffix release=${NARWHAL_RELEASE:-latest}
     suffix=$(platform)
-
-    # The newest release, prereleases included (releases/latest skips them).
-    local url="$api?per_page=1"
-    if [ -n "${NARWHAL_RELEASE:-}" ]; then url=$api/tags/$NARWHAL_RELEASE; fi
-    local json
-    json=$(curl -fsSL -H 'Accept: application/vnd.github+json' "$url") \
-        || die "could not ask GitHub for the release"
-    local tag asset sums
-    tag=$(printf '%s' "$json" | grep -o '"tag_name": *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
-    asset=$(printf '%s' "$json" | grep -o '"browser_download_url": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' | grep -- "-$suffix\$" | head -1 || true)
-    sums=$(printf '%s' "$json" | grep -o '"browser_download_url": *"[^"]*/SHA256SUMS"' | sed 's/.*"\([^"]*\)"$/\1/' | head -1 || true)
-    [ -n "$tag" ] && [ -n "$asset" ] && [ -n "$sums" ] \
-        || die "the release has no $suffix build; see https://github.com/$repo/releases"
-
-    local file
     # Global, not local: the EXIT trap runs after main has returned.
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
-    file=${asset##*/}
-    say "downloading Narwhal $tag ($file)"
-    curl -fL --progress-bar -o "$tmp/$file" "$asset"
-    curl -fsSL -o "$tmp/SHA256SUMS" "$sums"
-    local want got
-    want=$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
-    got=$(sha256 "$tmp/$file")
-    [ -n "$want" ] && [ "$want" = "$got" ] || die "checksum mismatch for $file: not installing"
+
+    # SHA256SUMS names every file in the release, so it is also the index.
+    curl -fsSL -o "$tmp/SHA256SUMS" "$downloads/$release/SHA256SUMS" \
+        || die "no release $release at $downloads/"
+    local want='' file=''
+    read -r want file < <(grep -- "-$suffix\$" "$tmp/SHA256SUMS" | head -1) || true
+    file=${file#\*}
+    [ -n "$want" ] && [ -n "$file" ] || die "release $release has no $suffix build; see $downloads/"
+
+    say "downloading $file"
+    curl -fL --progress-bar -o "$tmp/$file" "$downloads/$release/$file"
+    [ "$(sha256 "$tmp/$file")" = "$want" ] || die "checksum mismatch for $file: not installing"
 
     case "$suffix" in
         *.tar.gz)
@@ -102,7 +91,7 @@ main() {
             say "installed $dest/Narwhal.app"
             ;;
     esac
-    say "Narwhal $tag is installed. Run it again to update."
+    say "$file is installed. Run this again to update."
 }
 
 main "$@"

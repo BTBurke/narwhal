@@ -34,7 +34,7 @@ deploy-alpha *ARGS:
 mirror:
     {{in_shell}} sh -c 'jj bookmark track main --remote github >/dev/null 2>&1; jj git push --remote github --bookmark main'
 
-# Tag main as vVERSION (e.g. 0.1.0-alpha.1): GitHub builds and publishes a prerelease
+# Tag main as vVERSION (e.g. 0.1.0-alpha.1), build it on GitHub, serve it from narwhal.at
 publish VERSION: mirror
     #!/usr/bin/env bash
     set -euo pipefail
@@ -44,6 +44,11 @@ publish VERSION: mirror
     git push origin "v{{VERSION}}"
     git push github "v{{VERSION}}"
     echo "publish: building at https://github.com/BTBurke/narwhal/actions"
+    scripts/sync-release.sh "v{{VERSION}}"
+
+# Copy a built release (vX) from the GitHub mirror to narwhal.at/download
+sync-release TAG *ARGS:
+    scripts/sync-release.sh {{TAG}} {{ARGS}}
 
 # Build and run an optimised build (MAIL_LIST_TIMING=1 logs scroll timing)
 release *ARGS:

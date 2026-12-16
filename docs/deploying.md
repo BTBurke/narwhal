@@ -17,9 +17,9 @@ in `target/deploy` (zig compiles the C parts), then as root over SSH:
   sync; key-only SSH; writes the unit and the Caddyfile;
 - rsyncs the binary next to the old one, swaps it in, restarts, and checks `/health` on the host
   and from outside;
-- copies `scripts/install.sh` to the host. Caddy serves it at `https://narwhal.at/install.sh` (as
-  plain text, so a browser shows it), redirects `narwhal.at/download` to the GitHub releases and the
-  rest of `narwhal.at` to the repo. `mail.narwhal.at` is only the server.
+- copies `scripts/install.sh` to the host. On `narwhal.at` Caddy serves it at `/install.sh` (as
+  plain text, so a browser shows it), lists the release builds at `/download/`, and sends everything
+  else to the canonical repository on tangled. `mail.narwhal.at` is only the server.
 
 `--skip-build` reinstalls the last build. `NARWHAL_DEPLOY_HOST` (an IP before DNS exists),
 `NARWHAL_DEPLOY_KEY` (default `~/.ssh/narwhal-alpha`), `NARWHAL_PUBLIC_URL` and `NARWHAL_WWW_HOST`
@@ -50,16 +50,21 @@ Release builds compile in `NARWHAL_DEFAULT_SERVER=https://mail.narwhal.at` and
 (`crates/narwhal/src/build_info.rs`); `MAIL_SERVER_URL` still overrides, and empty means synthetic
 mail.
 
-Builds run on GitHub Actions in a public mirror, `github.com/BTBurke/narwhal`; tangled stays the
-source of truth. The sprite pushes to both remotes (`github` uses a deploy key for that one repo,
-SSH alias `github-narwhal`):
+The repository lives on tangled; **nothing for testers points at GitHub**. GitHub is only a build
+farm: Actions in a public mirror, `github.com/BTBurke/narwhal` (issues off). The sprite pushes to
+both remotes (`github` uses a deploy key for that one repo, SSH alias `github-narwhal`):
 
-- `just mirror` pushes `main` to the mirror.
+- `just mirror` pushes `main` to the mirror. devkit's jj also syncs the `bug` issues there as
+  hidden `refs/bugs/*` (they are public on tangled anyway).
 - `just publish 0.1.0-alpha.1` mirrors, tags `main` as `v0.1.0-alpha.1` on both remotes, and the tag
-  runs `.github/workflows/release.yml`: Linux, macOS and Windows build in parallel and a prerelease
-  gets the packages, `SHA256SUMS` and `scripts/package/release-notes.md`. Linux and macOS must
-  build; Windows may fail without holding the release up. Running the workflow by hand builds the
-  packages as workflow artifacts only.
+  runs `.github/workflows/release.yml`: Linux, macOS and Windows build in parallel and a GitHub
+  prerelease gets the packages and `SHA256SUMS`. Linux and macOS must build; Windows may fail
+  without holding the release up. Running the workflow by hand builds the packages as workflow
+  artifacts only.
+- `just publish` then runs `scripts/sync-release.sh vX`: it waits for the release's `SHA256SUMS`,
+  fetches every file it names, checks them, and rsyncs them to the VPS as
+  `narwhal.at/download/vX/`, moving `download/latest` to it. Older releases stay. If the wait is cut
+  short, `just sync-release vX` finishes it.
 
 | Platform | Package | Built on | Notes |
 |---|---|---|---|
@@ -68,11 +73,12 @@ SSH alias `github-narwhal`):
 | Windows x86_64 | `.zip` with `narwhal.exe` (static CRT) | `windows-latest` | SmartScreen: More info → Run anyway. Never tested before the alpha |
 
 Testers install and update with `curl -fsSL https://narwhal.at/install.sh | bash`
-(`scripts/install.sh`). It asks GitHub's API for the newest release (prereleases included:
-`releases/latest` skips them), checks the download against `SHA256SUMS`, then on Linux runs the
-tarball's `install.sh` and on macOS copies `Narwhal.app` into `/Applications`. A curl download
+(`scripts/install.sh`). It reads `download/latest/SHA256SUMS` (which doubles as the index), fetches
+the file for its platform and checks it, then on Linux runs the tarball's `install.sh` and on macOS
+copies `Narwhal.app` into `/Applications`. A curl download
 carries no quarantine flag, so Gatekeeper doesn't stop the first launch. `NARWHAL_RELEASE=vX`
-picks a release; `bash -s -- --uninstall` removes the app. Windows testers download the zip.
+picks a release; `bash -s -- --uninstall` removes the app. Windows testers download the zip from
+`narwhal.at/download/latest/`.
 
 The packaging is in `scripts/package/` (each package carries a README for testers). The app icon is
 rendered from `brand/narwhal-app-icon.svg` at build time.
