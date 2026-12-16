@@ -254,6 +254,12 @@ def check_toolbar(root: Node, r: Report):
     r.add("toolbar", len(named) >= 3, f"toolbar buttons with labels ({len(named)}/{len(buttons)})")
 
 
+def check_announcer(root: Node, r: Report):
+    regions = by_role(root, Atspi.Role.STATUS_BAR)
+    r.add("announcer", len(regions) == 1,
+          f"one live region announces results and notices ({len(regions)} status nodes)")
+
+
 def check_palette(root: Node, r: Report):
     entries = by_role(root, Atspi.Role.ENTRY, Atspi.Role.TEXT)
     r.add("palette", any("focused" in e.states for e in entries), "palette input exposed and focused")
@@ -268,9 +274,10 @@ CHECKS = {
     "messages": check_list,
     "reader": check_reader,
     "toolbar": check_toolbar,
+    "announcer": check_announcer,
     "palette": check_palette,
 }
-DEFAULT_SURFACES = ["window", "names", "mailboxes", "messages", "reader", "toolbar"]
+DEFAULT_SURFACES = ["window", "names", "mailboxes", "messages", "reader", "toolbar", "announcer"]
 
 
 def run_checks(root: Node, surfaces, report: Report):

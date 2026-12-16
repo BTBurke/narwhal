@@ -55,7 +55,7 @@ impl Shell {
         let keymap = self.keymap.clone();
         match commands::parse(&run.pipeline, &|name| keymap.user(name)) {
             Ok(steps) => self.run_steps(steps, window, cx),
-            Err(err) => self.notify_user(err, cx),
+            Err(err) => self.notify_error(err, cx),
         }
     }
 
@@ -114,16 +114,30 @@ impl Shell {
             match self.exec(step, &steps[i + 1..], window, cx) {
                 Ok(Flow::Continue) => {}
                 Ok(Flow::Paused) => {
+                    // Said now: the picker may never finish the pipeline.
+                    self.say_results();
                     cx.notify();
                     return;
                 }
                 Err(err) => {
-                    self.notify_user(format!("{}: {err}", step.cmd.name()), cx);
+                    self.results.clear();
+                    self.notify_error(format!("{}: {err}", step.cmd.name()), cx);
                     break;
                 }
             }
         }
+        self.say_results();
         self.settle(cx);
+    }
+
+    /// Say what the pipeline's steps did, once, so a pipeline speaks once.
+    fn say_results(&mut self) {
+        if self.quiet {
+            self.results.clear();
+        } else if !self.results.is_empty() {
+            let said = std::mem::take(&mut self.results).join(". ");
+            self.announcer.polite(said);
+        }
     }
 
     /// End of a pipeline: drop selected messages that left the folder, and
@@ -350,9 +364,23 @@ impl Shell {
         }
     }
 
-    /// Show a short message in the status bar, and log it.
+    /// Show a short message in the status bar, say it to screen readers,
+    /// and log it.
     pub(crate) fn notify_user(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text = text.into();
+        self.announcer.polite(text.clone());
+        self.show_notice(text, cx);
+    }
+
+    /// [`Self::notify_user`] for something that went wrong: screen readers
+    /// say it at once, interrupting.
+    pub(crate) fn notify_error(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let text = text.into();
+        self.announcer.assertive(text.clone());
+        self.show_notice(text, cx);
+    }
+
+    fn show_notice(&mut self, text: SharedString, cx: &mut Context<Self>) {
         tracing::info!(notice = %text, "notice");
         self.notice = Some(text);
         self.notice_task = Some(cx.spawn(async move |this, cx| {
@@ -464,6 +492,7 @@ impl Shell {
     /// Apply `edit` to exact messages, for commands that choose their own
     /// targets (`empty-trash`) as well as the selection.
     fn edit_ids(&mut self, ids: Vec<MessageId>, edit: Edit) -> StepResult {
+        let result = self.edit_result(edit, ids.len());
         let outcome = {
             let store = Rc::make_mut(&mut self.store);
             apply_edit(store, self.account.as_mut(), ids, edit)
@@ -479,7 +508,31 @@ impl Shell {
         }
         match outcome.failed {
             Some(reason) => Err(reason),
-            None => Ok(Flow::Continue),
+            None => {
+                self.results.push(result);
+                Ok(Flow::Continue)
+            }
+        }
+    }
+
+    /// What an edit of `count` messages did, in words: most of them only
+    /// change the list, which a screen reader doesn't notice.
+    fn edit_result(&self, edit: Edit, count: usize) -> String {
+        use crate::announcer::edit_result as said;
+        match edit {
+            Edit::Seen(true) => said("Marked", count, "as read"),
+            Edit::Seen(false) => said("Marked", count, "as unread"),
+            Edit::Flagged(true) => said("Starred", count, ""),
+            Edit::Flagged(false) => said("Unstarred", count, ""),
+            Edit::Delete => said("Deleted", count, "permanently"),
+            Edit::Move(to) => {
+                let mailbox = self.store.mailbox(to);
+                match mailbox.role {
+                    Some(MailboxRole::Archive) => said("Archived", count, ""),
+                    Some(MailboxRole::Spam) => said("Reported", count, "as spam"),
+                    _ => said("Moved", count, &format!("to {}", mailbox.name)),
+                }
+            }
         }
     }
 

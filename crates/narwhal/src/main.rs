@@ -5,6 +5,7 @@ mod account;
 mod account_commands;
 mod account_dialog;
 mod account_picker;
+mod announcer;
 mod assets;
 mod band;
 mod build_info;

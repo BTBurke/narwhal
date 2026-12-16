@@ -135,6 +135,13 @@ pub struct Shell {
     /// A short message in the status bar (a failed command, a reload).
     pub(crate) notice: Option<SharedString>,
     pub(crate) notice_task: Option<Task<()>>,
+    /// What screen readers hear without focus moving.
+    pub(crate) announcer: crate::announcer::Announcer,
+    /// What the running pipeline's steps did, said once it ends.
+    pub(crate) results: Vec<String>,
+    /// The running pipeline is the app's own (marking an opened message
+    /// read), so its results aren't said.
+    pub(crate) quiet: bool,
     /// The problem dialog: faults waiting to go in a report, and which kinds
     /// it already showed this run.
     pub(crate) problems: Problems,
@@ -308,6 +315,9 @@ impl Shell {
             palette_return: None,
             notice: None,
             notice_task: None,
+            announcer: Default::default(),
+            results: Vec::new(),
+            quiet: false,
             problems: Problems::new(),
             welcome: None,
             onboarding: None,
@@ -1435,6 +1445,7 @@ impl Render for Shell {
             .children(self.render_empty_trash_dialog(window, cx))
             .children(self.render_account_dialog(window, cx))
             .children(self.render_problem_dialog(cx))
+            .child(self.announcer.render())
     }
 }
 

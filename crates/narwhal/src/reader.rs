@@ -109,7 +109,10 @@ impl Shell {
             if !self.store.message(id).flags.seen {
                 cx.defer_in(window, move |this, window, cx| {
                     if this.reading() == Some(id) {
+                        // Quietly: opening it is what the user did.
+                        this.quiet = true;
                         this.run_for(id, vec![Step::new(Cmd::MarkRead)], window, cx);
+                        this.quiet = false;
                     }
                 });
             }
