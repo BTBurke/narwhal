@@ -34,6 +34,7 @@ mod settings_menu;
 mod shell;
 mod shell_commands;
 mod sidebar;
+mod spoken;
 mod theme;
 mod welcome_dialog;
 

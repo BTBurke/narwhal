@@ -788,6 +788,23 @@ impl Shell {
         self.selection.primary()
     }
 
+    /// The reading pane's accessible name: the open message's subject, or
+    /// what the pane shows instead.
+    fn reader_name(&self) -> SharedString {
+        match (self.selection.len(), self.reading()) {
+            (n, _) if n > 1 => format!("{n} messages selected").into(),
+            (_, Some(id)) => {
+                let subject = &self.store.message(id).subject;
+                if subject.is_empty() {
+                    "(no subject)".into()
+                } else {
+                    subject.clone().into()
+                }
+            }
+            (_, None) => "No message selected".into(),
+        }
+    }
+
     fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let docked = self.sidebar_docked(window);
         let t = cx.tokens();
@@ -1332,12 +1349,16 @@ impl Shell {
         };
         // The frame holds the pane's keyboard focus, so it needs an id and a
         // role to be in the accessible tree: otherwise screen readers read
-        // the whole window on focus. It's an unnamed group; the widget
-        // inside carries the name, and its cursor row claims focus as the
-        // active descendant.
-        div()
-            .id(id)
-            .role(Role::Group)
+        // the whole window on focus. The folder and list frames are unnamed
+        // groups: the widget inside carries the name, and its cursor row
+        // claims focus as the active descendant. The reader's frame is the
+        // document itself, named after the message.
+        let frame = div().id(id);
+        let frame = match pane {
+            Pane::Reader => frame.role(Role::Document).aria_label(self.reader_name()),
+            Pane::Folders | Pane::List => frame.role(Role::Group),
+        };
+        frame
             .size_full()
             .flex()
             .flex_col()

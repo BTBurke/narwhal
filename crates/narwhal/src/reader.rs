@@ -25,6 +25,7 @@ use crate::empty::empty_state;
 use crate::keymap::Keymap;
 use crate::message_list::data::{hue_from, initials};
 use crate::shell::Shell;
+use crate::spoken::{plain_paragraphs, with_paragraphs};
 use crate::theme::{ActiveTokens as _, TextRole as _};
 
 /// A plain-text body split at the first "On … wrote:" line: what the
@@ -106,6 +107,18 @@ impl Shell {
         // only, so "Mark as unread" sticks while it stays open.
         if self.auto_read != Some(id) {
             self.auto_read = Some(id);
+            // With the list focused, its row already said which message this
+            // is; from the reader (`n`, `p`) nothing else would.
+            if !self.list_focus.is_focused(window) {
+                let m = self.store.message(id);
+                let from = &self.store.contact(m.from).name;
+                let subject = if m.subject.is_empty() {
+                    "(no subject)"
+                } else {
+                    &m.subject
+                };
+                self.announcer.polite(format!("{subject}, from {from}"));
+            }
             if !self.store.message(id).flags.seen {
                 cx.defer_in(window, move |this, window, cx| {
                     if this.reading() == Some(id) {
@@ -215,6 +228,7 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
             .ghost()
             .small()
             .icon(icon)
+            .accessibility_label(label)
             .tooltip(tip)
             .on_click(move |_, window, cx| {
                 focus.focus(window, cx);
@@ -253,6 +267,7 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
         .ghost()
         .small()
         .icon(IconName::FolderClosed)
+        .accessibility_label("Move to a folder")
         .tooltip(move_tip)
         .disabled(entries.len() < 2)
         .dropdown_menu(move |menu, _, _| {
@@ -280,12 +295,15 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
             )
         });
 
-    let placeholder = |id: &'static str, icon: IconName, tip: &'static str| {
+    // Named briefly; the tooltip, which says they aren't built yet, is
+    // the description.
+    let placeholder = |id: &'static str, icon: IconName, label: &'static str| {
         Button::new(id)
             .ghost()
             .small()
             .icon(icon)
-            .tooltip(tip)
+            .accessibility_label(label)
+            .tooltip(format!("{label} (not built yet)"))
             .disabled(true)
     };
 
@@ -306,6 +324,7 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
         .ghost()
         .small()
         .icon(IconName::Ellipsis)
+        .accessibility_label("More")
         .tooltip("More")
         .dropdown_menu(move |menu, _, _| {
             menu.min_w(px(200.))
@@ -344,21 +363,9 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
                         .disabled(role == Some(MailboxRole::Trash)),
                 )
                 .child(divider())
-                .child(placeholder(
-                    "reply",
-                    IconName::Reply,
-                    "Reply (not built yet)",
-                ))
-                .child(placeholder(
-                    "reply-all",
-                    IconName::ReplyAll,
-                    "Reply all (not built yet)",
-                ))
-                .child(placeholder(
-                    "forward",
-                    IconName::Forward,
-                    "Forward (not built yet)",
-                ))
+                .child(placeholder("reply", IconName::Reply, "Reply"))
+                .child(placeholder("reply-all", IconName::ReplyAll, "Reply all"))
+                .child(placeholder("forward", IconName::Forward, "Forward"))
                 .child(divider())
                 .child(more_button),
         )
@@ -389,6 +396,8 @@ fn render_content(
     let rd = t.components.reader.clone();
     let ty = t.typography.reader.clone();
 
+    // `TextView` exposes its text as a document; plain text carries its
+    // paragraphs as nodes of their own (see `spoken`).
     let body = match m.format {
         BodyFormat::Rfc822 => unreachable!("handled above"),
         BodyFormat::Markdown => div()
@@ -402,27 +411,42 @@ fn render_content(
                 .gap_5()
                 .text_role(&ty.body)
                 .text_color(rd.body)
-                .child(div().child(own))
+                .child(
+                    with_paragraphs(
+                        div().id("body").role(Role::Group),
+                        Rc::new(plain_paragraphs(&own)),
+                    )
+                    .child(own),
+                )
                 .when_some(quote, |col, (attribution, quoted)| {
                     col.child(
                         v_flex()
+                            .id("quote")
+                            .role(Role::Group)
+                            .aria_label("Quoted text")
                             .gap_3()
                             .pt_4()
                             .border_t_1()
                             .border_color(rd.rule)
                             .child(
                                 div()
+                                    .id("attribution")
+                                    .role(Role::Label)
+                                    .aria_value(attribution.clone())
                                     .text_role(&ty.meta)
                                     .text_color(rd.meta)
                                     .child(attribution),
                             )
                             .child(
-                                div()
-                                    .pl_4()
-                                    .border_l_2()
-                                    .border_color(rd.quote_rule)
-                                    .text_color(rd.quote_text)
-                                    .child(quoted),
+                                with_paragraphs(
+                                    div().id("quoted").role(Role::Group),
+                                    Rc::new(plain_paragraphs(&quoted)),
+                                )
+                                .pl_4()
+                                .border_l_2()
+                                .border_color(rd.quote_rule)
+                                .text_color(rd.quote_text)
+                                .child(quoted),
                             ),
                     )
                 })
@@ -553,6 +577,11 @@ pub(crate) fn render_header(h: &HeaderData, cx: &App) -> AnyElement {
             // The subject has the whole column: the actions are in the
             // toolbar above, so it wraps at the column's edge.
             div()
+                .id("subject")
+                .role(Role::Heading)
+                // AccessKit's level is zero-based: this is a level 1 heading.
+                .aria_level(0)
+                .aria_label(h.subject.clone())
                 .pb_4()
                 .border_b_1()
                 .border_color(rd.rule)
@@ -596,6 +625,12 @@ pub(crate) fn render_header(h: &HeaderData, cx: &App) -> AnyElement {
                                 .items_baseline()
                                 .child(
                                     div()
+                                        .id("from")
+                                        .role(Role::Label)
+                                        .aria_value(format!(
+                                            "From {}, {}",
+                                            h.from_name, h.from_detail
+                                        ))
                                         .flex_none()
                                         .text_role(&ty.sender)
                                         .text_color(rd.sender)
@@ -612,6 +647,9 @@ pub(crate) fn render_header(h: &HeaderData, cx: &App) -> AnyElement {
                                 )
                                 .child(
                                     div()
+                                        .id("date")
+                                        .role(Role::Label)
+                                        .aria_value(h.date.clone())
                                         .flex_none()
                                         .text_role(&ty.meta)
                                         .text_color(rd.meta)
@@ -620,6 +658,9 @@ pub(crate) fn render_header(h: &HeaderData, cx: &App) -> AnyElement {
                         )
                         .child(
                             h_flex()
+                                .id("to")
+                                .role(Role::Label)
+                                .aria_value(format!("To {}", h.to))
                                 .text_role(&ty.meta)
                                 .child(label("To"))
                                 .child(div().flex_1().min_w_0().truncate().child(h.to.clone())),
@@ -627,6 +668,9 @@ pub(crate) fn render_header(h: &HeaderData, cx: &App) -> AnyElement {
                         .when_some(h.cc.clone(), |list, cc| {
                             list.child(
                                 h_flex()
+                                    .id("cc")
+                                    .role(Role::Label)
+                                    .aria_value(format!("Cc {cc}"))
                                     .text_role(&ty.meta)
                                     .child(label("Cc"))
                                     .child(div().flex_1().min_w_0().truncate().child(cc)),
@@ -658,6 +702,8 @@ pub(crate) fn attachment_card(ix: usize, a: &AttachmentData, cx: &App) -> AnyEle
     let ty = t.typography.reader.clone();
     h_flex()
         .id(("attachment", ix))
+        .role(Role::Group)
+        .aria_label(format!("{}, {}", a.name, human_size(a.size)))
         .gap_3()
         .px_4()
         .py_3()
@@ -688,11 +734,16 @@ pub(crate) fn attachment_card(ix: usize, a: &AttachmentData, cx: &App) -> AnyEle
                         .child(human_size(a.size)),
                 ),
         )
-        .child(action(
-            "download",
-            IconName::Download,
-            "Download (not built yet)",
-            cx,
-        ))
+        .child(
+            action(
+                "download",
+                IconName::Download,
+                "Download (not built yet)",
+                cx,
+            )
+            .role(Role::Button)
+            .aria_label(format!("Download {}", a.name))
+            .aria_description("Not built yet"),
+        )
         .into_any_element()
 }

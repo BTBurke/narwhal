@@ -244,6 +244,9 @@ def check_reader(root: Node, r: Report):
     docs = by_role(root, Atspi.Role.DOCUMENT_FRAME, Atspi.Role.DOCUMENT_TEXT,
                    Atspi.Role.DOCUMENT_EMAIL, Atspi.Role.ARTICLE)
     r.add("reader", bool(docs), "reading pane exposed as a document/article")
+    buttons = [b for d in docs for b in d.walk() if b.role == Atspi.Role.PUSH_BUTTON]
+    r.add("reader", bool(buttons) and all(b.name for b in buttons),
+          f"reader action buttons are named ({len(buttons)})")
     long_text = [n for n in root.walk() if len(n.text or n.name) > 200]
     r.add("reader", bool(long_text), "message body text is readable (a node with >200 chars)")
 

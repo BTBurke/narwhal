@@ -599,6 +599,9 @@ fn render_body_pending(
                 .child(header)
                 .child(
                     div()
+                        .id("downloading")
+                        .role(Role::Label)
+                        .aria_value("Downloading this message…")
                         .text_role(&ty.body)
                         .text_color(rd.meta)
                         .child("Downloading this message…"),
