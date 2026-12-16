@@ -109,6 +109,8 @@ pub struct Shell {
     /// While a message window's command runs here: the message it acts on,
     /// in place of the selection. Cleared when the pipeline ends.
     pub(crate) target_override: Option<MessageId>,
+    /// The message the reading pane last marked read on opening.
+    pub(crate) auto_read: Option<MessageId>,
     /// Bumped when the store changes, so the list rebuilds its entries.
     pub(crate) list_revision: u64,
     /// A message to scroll into view on the next frame.
@@ -272,6 +274,7 @@ impl Shell {
             message_windows: Vec::new(),
             body_versions: HashMap::new(),
             target_override: None,
+            auto_read: None,
             list_revision: 0,
             reveal: None,
             keymap,

@@ -37,6 +37,8 @@ pub(crate) struct MessageWindow {
     focus: FocusHandle,
     /// Set once the window asked to close, so it asks only once.
     closing: Cell<bool>,
+    /// The message this window last marked read on showing it.
+    auto_read: Option<MessageId>,
     _observe: Subscription,
 }
 
@@ -116,6 +118,7 @@ impl MessageWindow {
                     body_version: 0,
                     focus,
                     closing: Cell::new(false),
+                    auto_read: None,
                     _observe: observe,
                 }
             })
@@ -241,6 +244,22 @@ impl Render for MessageWindow {
             self.reader.body = None;
         }
 
+        // Shown here for the first time: mark it read, once, so "Mark as
+        // unread" sticks while the window stays on it.
+        if self.auto_read != Some(self.id) {
+            self.auto_read = Some(self.id);
+            if !store.message(self.id).flags.seen {
+                let (id, main, shell) = (self.id, self.main, shell.clone());
+                cx.defer(move |cx| {
+                    main.update(cx, |_, window, cx| {
+                        shell.update(cx, |shell, cx| {
+                            shell.run_for(id, vec![Step::new(Cmd::MarkRead)], window, cx)
+                        })
+                    })
+                    .ok();
+                });
+            }
+        }
         let mut wanted = Vec::new();
         let message = render_message(
             &store,

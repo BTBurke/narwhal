@@ -186,7 +186,6 @@ pub struct Step {
 }
 
 impl Step {
-    #[cfg(test)]
     pub fn new(cmd: Cmd) -> Self {
         Self { cmd, arg: None }
     }

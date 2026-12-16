@@ -78,7 +78,7 @@ fn people(store: &MailStore, ids: &[ContactId]) -> String {
 impl Shell {
     pub(crate) fn render_reader(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         crate::reader_timing::start();
@@ -102,6 +102,18 @@ impl Shell {
                 .into_any_element();
         };
 
+        // Shown for the first time since it was selected: mark it read. Once
+        // only, so "Mark as unread" sticks while it stays open.
+        if self.auto_read != Some(id) {
+            self.auto_read = Some(id);
+            if !self.store.message(id).flags.seen {
+                cx.defer_in(window, move |this, window, cx| {
+                    if this.reading() == Some(id) {
+                        this.run_for(id, vec![Step::new(Cmd::MarkRead)], window, cx);
+                    }
+                });
+            }
+        }
         let store = self.store.clone();
         let toolbar = ToolbarContext {
             focus: self.reader_focus.clone(),
@@ -200,7 +212,6 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
             .ghost()
             .small()
             .icon(icon)
-            .label(label)
             .tooltip(tip)
             .on_click(move |_, window, cx| {
                 focus.focus(window, cx);
@@ -230,8 +241,6 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
         .ghost()
         .small()
         .icon(IconName::FolderClosed)
-        .label("Move")
-        .dropdown_caret(true)
         .tooltip(move_tip)
         .disabled(folders.is_empty())
         .dropdown_menu(move |menu, _, _| {
@@ -255,6 +264,31 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
             .disabled(true)
     };
 
+    // More: what doesn't earn a button of its own. Read state goes here, so
+    // a message opened (and so marked read) can be marked unread again.
+    let seen = store.message(id).flags.seen;
+    let (read_label, read_pipeline) = if seen {
+        ("Mark as unread", "mark-unread")
+    } else {
+        ("Mark as read", "mark-read")
+    };
+    let read_label = match ctx.keymap.shortcut(read_pipeline) {
+        Some(keys) => format!("{read_label}  {keys}"),
+        None => read_label.to_owned(),
+    };
+    let focus = ctx.focus.clone();
+    let more_button = Button::new("more")
+        .ghost()
+        .small()
+        .icon(IconName::Ellipsis)
+        .tooltip("More")
+        .dropdown_menu(move |menu, _, _| {
+            menu.min_w(px(200.))
+                .action_context(focus.clone())
+                .menu(read_label.clone(), Box::new(Run::new(read_pipeline)))
+        });
+    let divider = || div().w(px(1.)).h(px(16.)).mx_1().bg(rd.rule);
+
     div()
         .flex_none()
         .w_full()
@@ -264,6 +298,8 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
         .border_b_1()
         .border_color(rd.rule)
         .child(
+            // One group of icon buttons: filing, responding, more. Each
+            // names itself (and its keys) on hover.
             h_flex()
                 .w_full()
                 .max_w(reader_measure(cx))
@@ -272,6 +308,7 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
                 .px_6()
                 .py_1p5()
                 .gap_1()
+                .items_center()
                 .child(
                     command("archive", IconName::Archive, "Archive", "move-to-archive")
                         .disabled(role == Some(MailboxRole::Archive)),
@@ -281,7 +318,7 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
                     command("delete", IconName::Trash, "Delete", "move-to-trash")
                         .disabled(role == Some(MailboxRole::Trash)),
                 )
-                .child(div().flex_1())
+                .child(divider())
                 .child(placeholder(
                     "reply",
                     IconName::Reply,
@@ -297,11 +334,8 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
                     IconName::Forward,
                     "Forward (not built yet)",
                 ))
-                .child(placeholder(
-                    "more",
-                    IconName::Ellipsis,
-                    "More (not built yet)",
-                )),
+                .child(divider())
+                .child(more_button),
         )
         .into_any_element()
 }
