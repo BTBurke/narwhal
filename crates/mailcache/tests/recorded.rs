@@ -103,6 +103,70 @@ fn recorded_archive_then_empty_incremental_then_rebuild() {
 }
 
 #[test]
+fn recorded_search_index_counts_and_body_arrival() {
+    let Ok(star) = std::fs::read(dir().join("repo-5.star")) else {
+        return;
+    };
+    let snapshot = comail::snapshot::read(DID, &star).unwrap();
+    let mailbox = Mailbox::reduce(DID, snapshot.entries.iter().map(|(entry, _)| entry.clone()));
+
+    let live: Vec<_> = mailbox.live_messages().collect();
+    let unread = live
+        .iter()
+        .filter(|(state, _)| !state.has_keyword("$seen"))
+        .count();
+
+    let cache_dir = tempfile::tempdir().unwrap();
+    let mut cache = Cache::open(cache_dir.path(), DID).unwrap();
+    cache.replace_all(&snapshot).unwrap();
+
+    let all = cache.search(&Default::default(), 100).unwrap();
+    assert_eq!(all.total, live.len());
+    assert!(all.ids.len() <= 100);
+    assert_eq!(all.header_only_matches, live.len());
+
+    let mut stored = BTreeSet::new();
+    for (_, message) in &live {
+        let cid = &message.raw.link.cid;
+        let path = dir().join("blobs").join(format!("{cid}.eml"));
+        if let Ok(raw) = std::fs::read(path) {
+            cache.store_body(cid, &raw).unwrap();
+            stored.insert(cid.clone());
+        }
+    }
+    let expected_unread_header_only = live
+        .iter()
+        .filter(|(state, message)| {
+            !state.has_keyword("$seen") && !stored.contains(&message.raw.link.cid)
+        })
+        .count();
+
+    let unread_result = cache
+        .search(&mailcache::Query::parse("is:unread").query, live.len() + 1)
+        .unwrap();
+    assert_eq!(unread_result.total, unread);
+    assert_eq!(unread_result.ids.len(), unread);
+    assert_eq!(
+        unread_result.header_only_matches,
+        expected_unread_header_only
+    );
+    assert_eq!(
+        cache
+            .search(&mailcache::Query::parse("zzzznotinthemailzzzz").query, 10)
+            .unwrap()
+            .total,
+        0
+    );
+
+    // Counts and ordering only: never print or assert on what the messages say.
+    let suggestions = cache.suggest_addresses("", 5).unwrap();
+    assert!(suggestions.len() <= 5);
+    for pair in suggestions.windows(2) {
+        assert!(pair[0].count >= pair[1].count);
+    }
+}
+
+#[test]
 fn recorded_owner_address_is_sender_and_matches_sent_copies() {
     let Ok(star) = std::fs::read(dir().join("repo-5.star")) else {
         return;

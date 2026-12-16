@@ -127,12 +127,36 @@ CREATE TABLE messages (
   heads        TEXT NOT NULL,   -- JSON: current heads, for writes
   -- Filled from the body once it is downloaded (NULL until then).
   from_name TEXT, from_addr TEXT, subject_line TEXT, snippet TEXT, sent_at TEXT,
-  has_attachments INTEGER
+  has_attachments INTEGER,
+  body_indexed INTEGER NOT NULL DEFAULT 0  -- 1 once the body text is in the search index
 );
 CREATE TABLE message_folders (
   logical_id TEXT NOT NULL,
   folder_id  TEXT NOT NULL,
   PRIMARY KEY (folder_id, logical_id)
+) WITHOUT ROWID;
+-- Search (schema 3): the searchable text per live message, an external-content
+-- FTS5 index over it (kept in sync by triggers), and the addresses seen for
+-- from:/to: suggestions.
+CREATE TABLE message_text (
+  id         INTEGER PRIMARY KEY,
+  logical_id TEXT NOT NULL UNIQUE,
+  sender     TEXT NOT NULL DEFAULT '',
+  recipients TEXT NOT NULL DEFAULT '',
+  subject    TEXT NOT NULL DEFAULT '',
+  body       TEXT NOT NULL DEFAULT ''
+);
+CREATE VIRTUAL TABLE message_fts USING fts5(
+  sender, recipients, subject, body,
+  content = 'message_text', content_rowid = 'id',
+  tokenize = 'unicode61 remove_diacritics 2',
+  prefix = '2 3'
+);
+CREATE TABLE message_addresses (
+  logical_id TEXT NOT NULL,
+  address    TEXT NOT NULL,
+  name       TEXT,
+  PRIMARY KEY (logical_id, address)
 ) WITHOUT ROWID;
 CREATE TABLE pending (             -- changes made locally, not confirmed yet
   id           INTEGER PRIMARY KEY AUTOINCREMENT, -- insertion order
@@ -363,6 +387,53 @@ decided: it is a bug, so the intent is dropped at once (one attempt, no retry), 
 confirmed state, and the app offers to send a report (see "Errors" below). A dropped intent reverts
 the view to confirmed state and sends `WriteRejected` with a short safe reason; a bug also sends
 `Fault`.
+
+## Search
+
+`crates/mailcache` keeps a full-text index of every live message in `state.sqlite` and exposes a
+small query language for the search bar. No gpui in it: the UI parses the input, calls
+`Cache::search`, and asks `Cache::suggest_addresses` for `from:`/`to:` completion.
+
+**What is indexed.** One `message_text` row per live message holds the sender (from name and
+address), recipients (To and Cc names and addresses), subject and body text. Body text is the
+plain-text part when there is one, or `mailbody::reader`'s text/Markdown conversion of HTML (the
+existing parser, not a new stripper). `message_fts` is an FTS5 external-content index over
+`message_text` with `tokenize = 'unicode61 remove_diacritics 2'` and `prefix = '2 3'`, kept in sync
+by triggers. Headers are indexed from the derived message row (from headers-once); a message whose
+body is not downloaded yet has `messages.body_indexed = 0` and is only searchable by whatever
+header columns the store has. Body arrival (`store_body`) fills the header columns, sets
+`body_indexed = 1`, extracts the body text and updates the index in the same transaction. A
+pending move leaves the indexed text alone but the folder filters run against `messages` and
+`message_folders`, which carry the confirmed-plus-pending view; a tombstone removes the message
+from the index. Schema 3 migrates an existing `state.sqlite` in place and backfills the index from
+the `messages` rows and the bodies already in `blobs.sqlite`.
+
+**Query language.** `parse_query(input) -> ParsedQuery { query: Query, warnings: Vec<QueryWarning> }`
+(or `Query::parse`) has no SQLite in it:
+
+- free text terms are ANDed; `"quoted phrases"` match adjacent words; `-term` excludes (also
+  `-"phrase"` and `-from:...`);
+- `from:`, `to:` (matches To and Cc), `subject:` restrict a term to that column;
+- `has:attachment`, `in:<folder path>` (a live folder's name or role, case-insensitive),
+  `is:unread`, `is:read`, `is:flagged` / `is:starred`, `before:YYYY-MM-DD`,
+  `after:YYYY-MM-DD` are filters, ANDed with each other and the terms. Dates compare the message's
+  `COALESCE(sent_at, delivered_at)` UTC date, strictly before/after the given day;
+- an unknown `foo:bar` is a plain text term, never an error; a malformed date is ignored and
+  reported as `QueryWarning::BadDate` (Display gives the UI's message);
+- the last bare text term is a prefix match while the user types (for example `subj` matches
+  `subject`).
+
+`Cache::search(&Query, limit) -> SearchResults { ids: Vec<String>, total, header_only_matches }`
+returns matching live logical message ids, best BM25 relevance first then newest date first (a
+filter-only query is newest first), at most `limit` ids. `total` counts every match before the
+limit; `header_only_matches` counts matched messages with `body_indexed = 0` (the UI's "N results;
+M not downloaded yet, searched by header only"). User text is always placed inside FTS5 string
+literals with quotes doubled, and all SQL filter values are bound parameters. Logs carry counts
+and timings only, never the query text or results.
+
+`Cache::suggest_addresses(prefix, limit)` returns `AddressSuggestion { address, name, count }` over
+known senders and recipients of live messages whose address or display name starts with `prefix`
+(case-insensitive, LIKE metacharacters literal), most frequent first.
 
 ## Errors
 

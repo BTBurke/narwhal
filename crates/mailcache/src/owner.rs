@@ -339,7 +339,7 @@ fn domain_of(address: &str) -> Option<String> {
 }
 
 /// Split an address list on commas outside quotes and angle brackets.
-fn split_addresses(raw: &str) -> Vec<String> {
+pub(crate) fn split_addresses(raw: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let (mut quoted, mut angle) = (false, false);
     for c in raw.chars() {

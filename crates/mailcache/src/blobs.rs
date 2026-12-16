@@ -309,12 +309,14 @@ pub(crate) fn store(
     body_tx.execute("DELETE FROM queue WHERE cid = ?1", [cid])?;
     body_tx.commit()?;
 
-    let summary = derive::summarize(bytes);
+    let body = derive::parse_body(bytes);
+    let summary = &body.summary;
     let state_tx = state.unchecked_transaction()?;
     state_tx.execute(
         "UPDATE messages SET
            from_name = ?1, from_addr = ?2, subject_line = ?3, snippet = ?4,
-           sent_at = ?5, has_attachments = ?6
+           sent_at = ?5, has_attachments = ?6,
+           body_indexed = CASE WHEN live = 1 THEN 1 ELSE 0 END
          WHERE blob_cid = ?7",
         params![
             summary.from_name,
@@ -326,6 +328,21 @@ pub(crate) fn store(
             cid
         ],
     )?;
+    {
+        let mut stmt =
+            state_tx.prepare("SELECT logical_id, live FROM messages WHERE blob_cid = ?1")?;
+        let rows = stmt.query_map([cid], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
+        })?;
+        for row in rows {
+            let (logical_id, live) = row?;
+            if live {
+                crate::search::upsert_index(&state_tx, &logical_id, &body.index)?;
+            } else {
+                crate::search::remove_index(&state_tx, &logical_id)?;
+            }
+        }
+    }
     if let Err(error) = state_tx.commit() {
         // Leave neither a body without headers nor a fetched body on the
         // queue. Both are best effort: the caller still gets the error.

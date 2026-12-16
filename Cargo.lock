@@ -4855,6 +4855,7 @@ dependencies = [
  "atproto-dasl",
  "atproto-space",
  "comail",
+ "fixtures",
  "jiff",
  "mailbody",
  "rusqlite",

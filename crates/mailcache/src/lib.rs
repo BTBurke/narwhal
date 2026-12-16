@@ -20,7 +20,9 @@ mod blobs;
 mod derive;
 mod error;
 mod owner;
+pub mod query;
 mod schema;
+mod search;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -36,6 +38,8 @@ use tracing::debug;
 
 pub use error::{Error, Result};
 pub use owner::{AddressSource, OwnerAddress, OwnerInputs};
+pub use query::{Filters, ParsedQuery, Query, QueryWarning, TextField, TextTerm, parse_query};
+pub use search::{AddressSuggestion, SearchResults};
 
 /// A folder as the reduced mailbox has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,10 +171,11 @@ impl Cache {
         }
         let state = Connection::open(dir.join("state.sqlite"))?;
         schema::prepare(&state)?;
-        schema::migrate_state(&state)?;
         let blobs = Connection::open(dir.join("blobs.sqlite"))?;
         schema::prepare(&blobs)?;
         schema::migrate_blobs(&blobs)?;
+        // State schema 3's backfill reads stored bodies from `blobs.sqlite`.
+        schema::migrate_state(&state, &blobs)?;
         Ok(Cache {
             dir,
             did: did.to_owned(),
@@ -564,6 +569,19 @@ impl Cache {
     /// [`Cache::owner_inputs`].
     pub fn owner_address_with(&self, inputs: &OwnerInputs) -> Result<OwnerAddress> {
         owner::resolve(&self.state, &self.blobs, inputs)
+    }
+
+    /// Search the live messages for `query`, best match first. Returns at
+    /// most `limit` logical message ids plus the total and header-only match
+    /// counts (`docs/local-store.md`, "Search").
+    pub fn search(&self, query: &Query, limit: usize) -> Result<SearchResults> {
+        search::search(&self.state, query, limit)
+    }
+
+    /// Suggest known senders and recipients whose address (or display name)
+    /// starts with `prefix`, most frequent first.
+    pub fn suggest_addresses(&self, prefix: &str, limit: usize) -> Result<Vec<AddressSuggestion>> {
+        search::suggest_addresses(&self.state, prefix, limit)
     }
 }
 

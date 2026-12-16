@@ -19,6 +19,7 @@ use tracing::debug;
 
 use crate::blobs;
 use crate::error::{Error, Result};
+use crate::search;
 
 /// The logical message id or folder id a record belongs to; `None` for records
 /// a mailbox's reduced state doesn't use (submissions, unknown collections).
@@ -95,6 +96,8 @@ fn replace_all(
     conn.execute("DELETE FROM messages", [])?;
     conn.execute("DELETE FROM message_folders", [])?;
     conn.execute("DELETE FROM problems", [])?;
+    conn.execute("DELETE FROM message_text", [])?;
+    conn.execute("DELETE FROM message_addresses", [])?;
     replace_folders(conn, &mailbox)?;
     for state in mailbox.messages.values() {
         let state = apply_pending(conn, state)?;
@@ -219,7 +222,12 @@ fn insert_message(
     version: &Message,
 ) -> Result<()> {
     let cid = &version.raw.link.cid;
-    let summary = header_summary(blobs_db, cid)?;
+    let body = body_info(blobs_db, cid)?;
+    let has_body = body.is_some();
+    let (summary, index) = match body {
+        Some(body) => (Some(body.summary), Some(body.index)),
+        None => (None, None),
+    };
     let (from_name, from_addr, subject, snippet, sent_at, has_attachments) = match summary {
         Some(summary) => (
             summary.from_name,
@@ -233,11 +241,20 @@ fn insert_message(
     };
     let keywords = serde_json::to_string(&state.keywords)?;
     let heads = serde_json::to_string(&state.heads)?;
+    let body_indexed = !state.tombstone && has_body;
+    let index = match index {
+        Some(index) => index,
+        None => search::IndexFields::headers_only(
+            from_name.as_deref(),
+            from_addr.as_deref(),
+            subject.as_deref(),
+        ),
+    };
     conn.execute(
         "INSERT OR REPLACE INTO messages (
            logical_id, version_rkey, blob_cid, size, delivered_at, keywords, live, heads,
-           from_name, from_addr, subject_line, snippet, sent_at, has_attachments
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+           from_name, from_addr, subject_line, snippet, sent_at, has_attachments, body_indexed
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             state.logical_message_id,
             state.version,
@@ -253,6 +270,7 @@ fn insert_message(
             snippet,
             sent_at,
             has_attachments.map(|yes| yes as i64),
+            body_indexed as i64,
         ],
     )?;
     for folder_id in &state.mailbox_ids {
@@ -260,6 +278,11 @@ fn insert_message(
             "INSERT OR REPLACE INTO message_folders (logical_id, folder_id) VALUES (?1, ?2)",
             params![state.logical_message_id, folder_id],
         )?;
+    }
+    if state.tombstone {
+        search::remove_index(conn, &state.logical_message_id)?;
+    } else {
+        search::upsert_index(conn, &state.logical_message_id, &index)?;
     }
     Ok(())
 }
@@ -270,6 +293,7 @@ fn delete_message(conn: &Connection, logical_id: &str) -> Result<()> {
         "DELETE FROM message_folders WHERE logical_id = ?1",
         [logical_id],
     )?;
+    search::remove_index(conn, logical_id)?;
     Ok(())
 }
 
@@ -449,26 +473,37 @@ pub(crate) struct HeaderSummary {
     pub has_attachments: bool,
 }
 
-pub(crate) fn header_summary(blobs_db: &Connection, cid: &str) -> Result<Option<HeaderSummary>> {
+/// Everything indexing and the list need out of one body.
+pub(crate) struct BodyInfo {
+    pub summary: HeaderSummary,
+    pub index: search::IndexFields,
+}
+
+fn body_info(blobs_db: &Connection, cid: &str) -> Result<Option<BodyInfo>> {
     let Some(raw) = blobs::read_body(blobs_db, cid)? else {
         return Ok(None);
     };
-    Ok(Some(summarize(&raw)))
+    Ok(Some(parse_body(&raw)))
 }
 
-pub(crate) fn summarize(raw: &[u8]) -> HeaderSummary {
+pub(crate) fn parse_body(raw: &[u8]) -> BodyInfo {
     let message = mailbody::Message::parse(raw);
     let reader = mailbody::reader(&message);
     let (from_name, from_addr) = message.from();
     let subject = message.subject();
     let sent_at = message.date().map(|at| at.to_string());
-    HeaderSummary {
-        from_name,
-        from_addr: Some(from_addr),
-        subject: Some(subject),
-        snippet: Some(reader.snippet),
-        sent_at,
-        has_attachments: !message.attachments().is_empty(),
+    let has_attachments = !message.attachments().is_empty();
+    let index = search::fields_from_message(&message, &reader);
+    BodyInfo {
+        summary: HeaderSummary {
+            from_name,
+            from_addr: Some(from_addr),
+            subject: Some(subject),
+            snippet: Some(reader.snippet),
+            sent_at,
+            has_attachments,
+        },
+        index,
     }
 }
 

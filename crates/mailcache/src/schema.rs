@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use crate::error::{Error, Result};
 
 /// Current schema version of both files.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 pub(crate) fn prepare(conn: &Connection) -> Result<()> {
     conn.execute_batch(
@@ -19,10 +19,11 @@ pub(crate) fn prepare(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn migrate_state(conn: &Connection) -> Result<()> {
+pub(crate) fn migrate_state(conn: &Connection, blobs: &Connection) -> Result<()> {
     migrate(conn, SCHEMA_VERSION, |version, conn| match version {
         1 => v1_state(conn),
         2 => v2_state(conn),
+        3 => v3_state(conn, blobs),
         other => Err(Error::Recovery(format!(
             "state.sqlite has no migration to schema {other}"
         ))),
@@ -34,6 +35,8 @@ pub(crate) fn migrate_blobs(conn: &Connection) -> Result<()> {
         1 => v1_blobs(conn),
         // 2 added the pending-intent table to state.sqlite only.
         2 => Ok(()),
+        // 3 added the search index to state.sqlite only.
+        3 => Ok(()),
         other => Err(Error::Recovery(format!(
             "blobs.sqlite has no migration to schema {other}"
         ))),
@@ -135,6 +138,77 @@ fn v2_state(conn: &Connection) -> Result<()> {
          );
          CREATE INDEX IF NOT EXISTS pending_message ON pending (logical_id);",
     )?;
+    Ok(())
+}
+
+/// The full-text search index: searchable text per live message, the FTS5
+/// index over it (external content, kept in sync by triggers), and the
+/// addresses seen for `from:`/`to:` suggestions. `messages.body_indexed`
+/// says whether a message's body has been indexed yet.
+fn v3_state(conn: &Connection, blobs: &Connection) -> Result<()> {
+    let has_body_indexed = {
+        let mut stmt = conn.prepare("PRAGMA table_info(messages)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut found = false;
+        for row in rows {
+            if row? == "body_indexed" {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !has_body_indexed {
+        conn.execute(
+            "ALTER TABLE messages ADD COLUMN body_indexed INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS message_text (
+           id         INTEGER PRIMARY KEY,
+           logical_id TEXT NOT NULL UNIQUE,
+           sender     TEXT NOT NULL DEFAULT '',
+           recipients TEXT NOT NULL DEFAULT '',
+           subject    TEXT NOT NULL DEFAULT '',
+           body       TEXT NOT NULL DEFAULT ''
+         );
+
+         CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(
+           sender, recipients, subject, body,
+           content = 'message_text',
+           content_rowid = 'id',
+           tokenize = 'unicode61 remove_diacritics 2',
+           prefix = '2 3'
+         );
+
+         CREATE TRIGGER IF NOT EXISTS message_text_ai AFTER INSERT ON message_text BEGIN
+           INSERT INTO message_fts (rowid, sender, recipients, subject, body)
+           VALUES (new.id, new.sender, new.recipients, new.subject, new.body);
+         END;
+
+         CREATE TRIGGER IF NOT EXISTS message_text_ad AFTER DELETE ON message_text BEGIN
+           INSERT INTO message_fts (message_fts, rowid, sender, recipients, subject, body)
+           VALUES ('delete', old.id, old.sender, old.recipients, old.subject, old.body);
+         END;
+
+         CREATE TRIGGER IF NOT EXISTS message_text_au AFTER UPDATE ON message_text BEGIN
+           INSERT INTO message_fts (message_fts, rowid, sender, recipients, subject, body)
+           VALUES ('delete', old.id, old.sender, old.recipients, old.subject, old.body);
+           INSERT INTO message_fts (rowid, sender, recipients, subject, body)
+           VALUES (new.id, new.sender, new.recipients, new.subject, new.body);
+         END;
+
+         CREATE TABLE IF NOT EXISTS message_addresses (
+           logical_id TEXT NOT NULL,
+           address    TEXT NOT NULL,
+           name       TEXT,
+           PRIMARY KEY (logical_id, address)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS message_addresses_address
+           ON message_addresses (address);",
+    )?;
+    crate::search::backfill(conn, blobs)?;
     Ok(())
 }
 
