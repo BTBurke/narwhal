@@ -3,6 +3,7 @@
 
 mod account;
 mod account_commands;
+mod account_dialog;
 mod assets;
 mod band;
 mod commands;
@@ -79,7 +80,30 @@ fn main() {
     // syncs in the background, or the mailbox stays empty until "Sign in…".
     // Without one this is exactly the synthetic app as before.
     let comail = account::Config::from_env();
-    let mut account = comail.as_ref().and_then(account::Config::restore);
+    // A stored sign-in whose comail mailbox the user added opens at once; one
+    // they haven't added yet goes through discovery after the window opens
+    // (`docs/signing-in.md`, "Adding an account").
+    let mut discover = None;
+    let mut added_address = None;
+    let mut account = match (
+        comail.as_ref(),
+        comail.as_ref().and_then(account::Config::restore_signed),
+    ) {
+        (Some(config), Some(signed)) => match config.added(&signed.did) {
+            Some(added) => {
+                added_address = added.address;
+                config
+                    .account(signed)
+                    .map_err(|reason| tracing::error!(reason = %reason, "the account could not be opened"))
+                    .ok()
+            }
+            None => {
+                discover = Some(signed);
+                None
+            }
+        },
+        _ => None,
+    };
     let mut store = if comail.is_some() {
         fixtures::empty()
     } else {
@@ -105,7 +129,8 @@ fn main() {
     let keymap = Rc::new(Keymap::load());
     let account = account.take().map(|mut account| {
         let started = Instant::now();
-        match account.project(&mut store, keymap.address.as_deref()) {
+        let address = keymap.address.clone().or(added_address.clone());
+        match account.project(&mut store, address.as_deref()) {
             Ok(()) => tracing::info!(
                 ms = started.elapsed().as_millis() as u64,
                 "local mail projected"
@@ -187,7 +212,21 @@ fn main() {
                 ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Shell::new(store, comail, account, layout, keymap, window, cx))
+                cx.new(|cx| {
+                    Shell::new(
+                        store,
+                        comail,
+                        shell::Startup {
+                            account,
+                            discover,
+                            added_address,
+                        },
+                        layout,
+                        keymap,
+                        window,
+                        cx,
+                    )
+                })
             })
             .expect("failed to open window");
             cx.activate(true);

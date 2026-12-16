@@ -95,7 +95,7 @@ impl Shell {
             return;
         };
         let Some(old) = self.account.take() else {
-            self.open_account(signed, cx);
+            self.after_sign_in(signed, cx);
             return;
         };
         // Signed in again over an active session: the new one replaces it,
@@ -116,7 +116,7 @@ impl Shell {
                 if let Err(reason) = result {
                     this.notify_user(format!("Replacing the old session: {reason}"), cx);
                 }
-                this.open_account(signed, cx);
+                this.after_sign_in(signed, cx);
             })
             .ok();
         })
@@ -125,7 +125,7 @@ impl Shell {
     }
 
     /// Show `signed`'s mailbox and start its worker.
-    fn open_account(&mut self, signed: signin::SignedIn, cx: &mut Context<Self>) {
+    pub(crate) fn open_account(&mut self, signed: signin::SignedIn, cx: &mut Context<Self>) {
         let Some(config) = &self.comail else {
             return;
         };
@@ -143,7 +143,11 @@ impl Shell {
             }
         };
         let mut store = fixtures::empty();
-        let address = self.keymap.address.clone();
+        let address = self
+            .keymap
+            .address
+            .clone()
+            .or_else(|| self.added_address.clone());
         if let Err(error) = account.project(&mut store, address.as_deref()) {
             warn!(error = %error, "the local mail could not be read");
             self.notify_user(format!("the local mail could not be read: {error}"), cx);
@@ -172,6 +176,7 @@ impl Shell {
         }
         let session = self.account.take().ok_or("not signed in")?;
         info!("sign-out started");
+        self.added_address = None;
         self.status.reset_signed_out();
         let (done, result) = oneshot::channel();
         config.sign_out(session, done);

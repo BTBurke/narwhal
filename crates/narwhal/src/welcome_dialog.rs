@@ -35,6 +35,7 @@ impl Shell {
     pub(crate) fn welcome_wanted(&self) -> bool {
         self.comail.is_some()
             && self.account.is_none()
+            && self.onboarding.is_none()
             && !self.account_busy
             && !self.welcome_dismissed
     }

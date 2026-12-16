@@ -130,6 +130,16 @@ pub struct Shell {
     pub(crate) reports_flushing: bool,
     /// The welcome dialog's handle box, while the dialog is open.
     pub(crate) welcome: Option<crate::welcome_dialog::Welcome>,
+    /// Adding an account after sign-in, or an added one that stopped
+    /// (`account_dialog`).
+    pub(crate) onboarding: Option<crate::account_dialog::Onboarding>,
+    pub(crate) onboarding_error: Option<SharedString>,
+    /// Bumped per mailbox lookup: a result for an older one is dropped.
+    pub(crate) onboarding_attempt: u64,
+    pub(crate) address_box: Option<crate::account_dialog::AddressBox>,
+    /// The address given when the open account was added, if any. The
+    /// config's `address` wins over it.
+    pub(crate) added_address: Option<String>,
     /// Why the last sign-in from the welcome dialog failed, shown under it.
     pub(crate) welcome_error: Option<SharedString>,
     /// "Not now": no welcome dialog for the rest of this run, until a
@@ -146,11 +156,22 @@ pub struct Shell {
     _subscriptions: Vec<Subscription>,
 }
 
+/// What startup found besides an opened account.
+pub struct Startup {
+    /// The restored account whose mailbox the user added, started.
+    pub account: Option<Session>,
+    /// A stored sign-in whose mailbox isn't added yet: discovery runs once
+    /// the window is open.
+    pub discover: Option<signin::SignedIn>,
+    /// The address given when the restored account was added.
+    pub added_address: Option<String>,
+}
+
 impl Shell {
     pub fn new(
         store: Rc<MailStore>,
         comail: Option<Config>,
-        account: Option<Session>,
+        startup: Startup,
         layout: LayoutState,
         keymap: Rc<Keymap>,
         window: &mut Window,
@@ -261,6 +282,11 @@ impl Shell {
             notice_task: None,
             problems: Problems::new(),
             welcome: None,
+            onboarding: None,
+            onboarding_error: None,
+            onboarding_attempt: 0,
+            address_box: None,
+            added_address: startup.added_address,
             welcome_error: None,
             welcome_dismissed: false,
             problem_focus: cx.focus_handle(),
@@ -279,8 +305,11 @@ impl Shell {
             }
             this.notice = Some(format!("Settings: {first}").into());
         }
-        if let Some(account) = account {
+        if let Some(account) = startup.account {
             this.attach_account(account, cx);
+        } else if let Some(signed) = startup.discover {
+            // Signed in, but the mailbox isn't added yet: look for it.
+            this.discover_account(signed, cx);
         } else if this.comail.is_some() {
             this.notice = Some("Not signed in: use “Sign in” at the top right".into());
         }
@@ -330,7 +359,11 @@ impl Shell {
         let Some(account) = &mut self.account else {
             return;
         };
-        let address = self.keymap.address.clone();
+        let address = self
+            .keymap
+            .address
+            .clone()
+            .or_else(|| self.added_address.clone());
         let store = Rc::make_mut(&mut self.store);
         if let Err(error) = account.project(store, address.as_deref()) {
             self.notify_user(format!("the local mail could not be read: {error}"), cx);
@@ -348,7 +381,11 @@ impl Shell {
         let Some(account) = &mut self.account else {
             return;
         };
-        let address = self.keymap.address.clone();
+        let address = self
+            .keymap
+            .address
+            .clone()
+            .or_else(|| self.added_address.clone());
         let store = Rc::make_mut(&mut self.store);
         match account.project(store, address.as_deref()) {
             Ok(()) => {
@@ -395,6 +432,10 @@ impl Shell {
                     // A bug: the view has already reverted if it was a write, and
                     // the dialog asks for a report.
                     mailsync::Event::Fault(fault) => self.fault(fault, cx),
+                    // Gone for good (the space, the account): offer to remove it.
+                    mailsync::Event::MailboxUnavailable { kind } => {
+                        self.mailbox_unavailable(kind, cx)
+                    }
                     mailsync::Event::BodyArrived { cid } => {
                         let Some(account) = &mut self.account else {
                             return;
@@ -1163,6 +1204,7 @@ impl Render for Shell {
             .children(self.render_connection_details(cx))
             .children(self.render_palette(cx))
             .children(self.render_welcome_dialog(window, cx))
+            .children(self.render_account_dialog(window, cx))
             .children(self.render_problem_dialog(cx))
     }
 }

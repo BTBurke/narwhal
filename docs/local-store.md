@@ -437,7 +437,7 @@ known senders and recipients of live messages whose address or display name star
 
 ## Errors
 
-Every error the worker meets is put in one of four bins, decided in one place
+Every error the worker meets is put in one of five bins, decided in one place
 (`crates/mailsync/src/fault.rs`) and documented here:
 
 | Bin | Meaning | What happens |
@@ -446,6 +446,7 @@ Every error the worker meets is put in one of four bins, decided in one place
 | **Needs the user** | the session lapsed (`SignInAgain`) | the app's "sign in again" notice; nothing else asks the user to act |
 | **Conflict** | a newer write, or a change that is moot or already satisfied | settled by the write path's correction/moot logic, silently |
 | **Not retryable** | a bug (ours, the PDS's or another client's) that will never fix itself | a write is dropped at once; the app shows a dialog asking the user to send a report |
+| **Unavailable** | the mailbox can't be reached, for a reason that is the PDS's or the account's state, not a bug | the worker stops; the app says why and offers to remove the account (`docs/signing-in.md`, "Adding an account"); no report |
 
 The table:
 
@@ -461,7 +462,8 @@ The table:
 | the message is gone / the change is moot or satisfied | conflict: silent, as before |
 | repo snapshot doesn't verify (MAC/LtHash) after a full recovery | bug, `snapshot-unverified` |
 | delegation token: 4xx with an error, answer not JSON, no token | bug, `delegation-refused` |
-| authorizeSpaceSync 4xx with an XRPC error other than auth | bug, `authorize-refused` |
+| authorizeSpaceSync `SpaceNotFound`, `SpaceDeleted`, `RepoDeactivated`, `RepoTakendown`, `AccountNotAuthorized`, `AppNotAuthorized`, `NotAuthorized` | unavailable (`space-not-found`, `space-deleted`, `account-deactivated`, `account-taken-down`, `not-authorized`) |
+| authorizeSpaceSync 4xx with another XRPC error, other than auth | bug, `authorize-refused` |
 | SignInError::WrongServer / Config | bug, `config` |
 | store errors (except SQLite busy/locked) | bug, `store` |
 | reducer refuses records (the `problems` count grows) | bug, `records-refused` (once per new problem) |

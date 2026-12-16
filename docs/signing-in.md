@@ -182,6 +182,32 @@ So the app asks our server for a delegation token (step 1, which needs the sessi
 steps 2-4 itself with its own key. Neither the key nor the mail reaches our server, and the big
 transfers (the first snapshot, attachments) come straight from the repo host.
 
+## Adding an account
+
+Signing in proves who the user is; it doesn't add a mailbox. Narwhal is meant to read more than
+comail (JMAP, IMAP later), so a sign-in with no comail mailbox is a normal state, not an error.
+
+1. **Sign in** (above).
+2. **Look**: the app asks our server for a delegation token and calls `authorizeSpaceSync` once for
+   `at:space/<did>/email.atmos.mailbox/primary` (`mailsync::probe_mailbox`), opening no store. Found
+   means the space is there and this app may read it; `SpaceNotFound`, `SpaceDeleted`,
+   `RepoDeactivated`, `RepoTakendown` and the not-authorized errors mean no usable mailbox. This is
+   also where the app will read its own settings record, once there is one.
+3. **Ask**: a mailbox not yet added is offered ("Add your comail mailbox?") with an optional email
+   address; left empty, the address is guessed from the mail as before. With no mailbox the dialog
+   says why and shows "Add another account…" (not built yet). Cancel or Sign out forgets the
+   sign-in.
+4. **Add**: the account is recorded, then the import starts. Today the record is
+   `accounts/<did>/account.json` (`{kind, space, address?}`) next to the store; it becomes our
+   settings record in a space we control, so a second device doesn't ask again. A restored sign-in
+   with a record opens straight away; one without goes through steps 2-3.
+
+**Losing a mailbox.** When an added mailbox answers one of those errors during sync (the space was
+deleted, the account moved PDS or was deactivated), the worker stops instead of retrying, the status
+reads "Mailbox unavailable", and a dialog offers **Remove account**: sign out, which forgets the
+stored sign-in and deletes the local store, so the next sign-in starts from scratch. It is never
+automatic, because removing discards changes not yet sent (the dialog counts them).
+
 ## Writing
 
 Space writes need the user's OAuth session, so they go through our server. The app POSTs a comail
@@ -350,4 +376,6 @@ only secret): never enable them on a deployed server.
 - **The Stalwart bridge:** the planned endpoint that turns an atproto session into a Stalwart app
   password fits here as one more method on our server.
 - **Spaces are in beta.** The proposal's method names and fields above were read from its text on
-  2026-12-08 and may move.
+  2026-12-08 and may move. Audited 2026-12-16 against the beta lexicons (bluesky-social/atproto
+  `lexicons/com/atproto/space`, #6031, 2026-11-30) and the reference `packages/space`: wire formats,
+  headers, token types and the commit MAC match (issue 885d5c2 lists what was checked and the gaps).

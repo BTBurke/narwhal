@@ -93,24 +93,20 @@ impl Config {
         self.sign_in.server()
     }
 
-    /// The stored sign-in, if there is one. No network I/O.
-    pub fn restore(&self) -> Option<Account> {
-        let signed = match self.sign_in.restore(DEFAULT_ACCOUNT) {
-            Ok(Some(signed)) => signed,
+    /// The stored sign-in, if there is one, without opening its store. No
+    /// network I/O.
+    pub fn restore_signed(&self) -> Option<SignedIn> {
+        match self.sign_in.restore(DEFAULT_ACCOUNT) {
+            Ok(Some(signed)) => {
+                debug!(did = %signed.did, "sign-in restored");
+                Some(signed)
+            }
             Ok(None) => {
                 info!("not signed in");
-                return None;
+                None
             }
             Err(error) => {
                 error!(error = %error, "could not restore the session");
-                return None;
-            }
-        };
-        debug!(did = %signed.did, "account restored");
-        match self.account(signed) {
-            Ok(account) => Some(account),
-            Err(error) => {
-                error!(error = %error, "the account could not be opened");
                 None
             }
         }
@@ -161,6 +157,113 @@ impl Config {
             });
         if let Err(_error) = spawned {
             error!("the sign-in thread could not start");
+        }
+    }
+
+    /// The comail account the user added for `did`, if they did
+    /// (`docs/signing-in.md`, "Adding an account"). For now a file next to
+    /// the account's store; it becomes our settings record in the space.
+    pub fn added(&self, did: &str) -> Option<AddedAccount> {
+        let path = self.accounts_dir.join(did).join(ADDED_FILE);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => {
+                warn!(error = %error, "could not read the added account");
+                return None;
+            }
+        };
+        match serde_json::from_slice::<AddedAccount>(&bytes) {
+            Ok(added) if added.kind == AddedAccount::COMAIL => Some(added),
+            Ok(_) => None,
+            Err(error) => {
+                warn!(error = %error, "the added account is unreadable; asking again");
+                None
+            }
+        }
+    }
+
+    /// Record that the user added `did`'s comail mailbox, with the address
+    /// they gave, if any.
+    pub fn add(&self, did: &str, space: &str, address: Option<String>) -> Result<(), String> {
+        let dir = self.accounts_dir.join(did);
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| format!("could not make the account folder: {error}"))?;
+        let added = AddedAccount {
+            kind: AddedAccount::COMAIL.to_owned(),
+            space: space.to_owned(),
+            address,
+        };
+        let json = serde_json::to_vec_pretty(&added).expect("an added account serializes");
+        let tmp = dir.join(format!("{ADDED_FILE}.tmp"));
+        std::fs::write(&tmp, json)
+            .and_then(|()| std::fs::rename(&tmp, dir.join(ADDED_FILE)))
+            .map_err(|error| format!("could not save the account: {error}"))?;
+        info!(did = %did, "comail account added");
+        Ok(())
+    }
+
+    /// Look for `did`'s comail mailbox on a background thread
+    /// ([`mailsync::probe_mailbox`]). `done` gets what was found, or a short
+    /// reason when the look itself failed (offline, the server down).
+    pub fn discover(&self, did: String, done: oneshot::Sender<Result<mailsync::Probe, String>>) {
+        let sign_in = Arc::clone(&self.sign_in);
+        let spawned = std::thread::Builder::new()
+            .name("discover".into())
+            .spawn(move || {
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|_| "the lookup could not start".to_owned())
+                    .and_then(|runtime| {
+                        runtime.block_on(async {
+                            let http = reqwest::Client::builder()
+                                .timeout(Duration::from_secs(30))
+                                .user_agent(concat!("atmosphere-mail/", env!("CARGO_PKG_VERSION")))
+                                .build()
+                                .map_err(|_| "could not make an HTTP client".to_owned())?;
+                            mailsync::probe_mailbox(&sign_in, &did, &http)
+                                .await
+                                .map_err(|failure| failure.message())
+                        })
+                    });
+                if let Err(reason) = &result {
+                    warn!(reason = %reason, "the mailbox lookup failed");
+                }
+                let _ = done.send(result);
+            });
+        if spawned.is_err() {
+            error!("the lookup thread could not start");
+        }
+    }
+
+    /// Forget the stored sign-in when no session is running (the user
+    /// declined to add the mailbox, or none was found), and with
+    /// `delete_store` the DID's local store too. `done` gets the outcome.
+    pub fn forget(&self, did: &str, delete_store: bool, done: oneshot::Sender<Result<(), String>>) {
+        let sign_in = Arc::clone(&self.sign_in);
+        let dir = self.accounts_dir.join(did);
+        let spawned = std::thread::Builder::new()
+            .name("forget".into())
+            .spawn(move || {
+                let mut result = sign_in
+                    .sign_out(DEFAULT_ACCOUNT)
+                    .map_err(|error| format!("could not forget the sign-in: {error}"));
+                if delete_store && result.is_ok() {
+                    result = match std::fs::remove_dir_all(&dir) {
+                        Ok(()) => Ok(()),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        Err(error) => Err(format!("could not delete the local mail: {error}")),
+                    };
+                }
+                match &result {
+                    Ok(()) => info!(delete_store, "sign-in forgotten"),
+                    Err(reason) => error!(reason = %reason, "the sign-in could not be forgotten"),
+                }
+                let _ = done.send(result);
+            });
+        if spawned.is_err() {
+            error!("the forget thread could not start");
         }
     }
 
@@ -244,6 +347,26 @@ impl Config {
             error!("the sign-out thread could not start");
         }
     }
+}
+
+/// Where the added-account record lives, inside the account's folder.
+const ADDED_FILE: &str = "account.json";
+
+/// A mail account the user added: today only comail's mailbox. Stand-in for
+/// the settings record we will keep in a space of our own.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AddedAccount {
+    /// The protocol: `comail` (later `jmap`, `imap`).
+    pub kind: String,
+    /// comail's mailbox space.
+    pub space: String,
+    /// The address the user gave when adding it, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+}
+
+impl AddedAccount {
+    pub const COMAIL: &str = "comail";
 }
 
 /// The owner's address and the inputs it was resolved from. Resolution is
@@ -698,7 +821,7 @@ async fn worker(
             return;
         }
     };
-    tokio::spawn(async move {
+    let relay = tokio::spawn(async move {
         while let Some(event) = received.recv().await {
             if events.send(AccountEvent::Sync(event)).is_err() {
                 break;
@@ -706,6 +829,10 @@ async fn worker(
         }
     });
     worker.run(notices).await;
+    // The worker stopped by itself (a lapsed session, a mailbox gone): its
+    // last events say why. `run` consumed it, closing its sender; let the
+    // relay pass them on before this runtime ends and takes the relay with it.
+    let _ = relay.await;
 }
 
 fn accounts_dir() -> Option<PathBuf> {

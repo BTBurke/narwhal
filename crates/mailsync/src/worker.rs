@@ -162,6 +162,9 @@ pub enum Failure {
     Store(String),
     /// A bug that will not fix itself. The app asks the user to send a report.
     Bug(Fault),
+    /// The mailbox can't be reached for a reason that is the PDS's or the
+    /// account's state ([`fault::unavailable`]): no retry, no report.
+    Unavailable(&'static str),
 }
 
 impl Failure {
@@ -172,6 +175,7 @@ impl Failure {
             Failure::Transport(what) => format!("could not sync: {what}"),
             Failure::Store(what) => format!("the local store was busy: {what}"),
             Failure::Bug(fault) => format!("a bug: {}", fault.message()),
+            Failure::Unavailable(kind) => format!("the mailbox is unavailable: {kind}"),
         }
     }
 }
@@ -199,6 +203,7 @@ fn log_failure(failure: &Failure, started: Instant) {
         Failure::SignInAgain => error!(ms, "sync failed: sign in again"),
         Failure::Store(reason) => warn!(error = %reason, ms, "sync failed: local store busy"),
         Failure::Transport(reason) => warn!(error = %reason, ms, "sync failed: transport"),
+        Failure::Unavailable(kind) => warn!(kind, ms, "sync failed: mailbox unavailable"),
         Failure::Bug(fault) => error!(
             kind = fault.kind,
             detail = %fault.detail,
@@ -917,8 +922,9 @@ impl Worker {
                 *backoff = INITIAL_BACKOFF;
                 false
             }
-            // `sync` already reported `SignInNeeded`.
-            Err(Failure::SignInAgain) => true,
+            // `sync` already reported `SignInNeeded` or `MailboxUnavailable`:
+            // no retry helps either, so the worker stops.
+            Err(Failure::SignInAgain | Failure::Unavailable(_)) => true,
             Err(failure) => {
                 // A bug may start working after a server fix, so it keeps
                 // being retried, but slowly: the maximum backoff.
@@ -1113,95 +1119,8 @@ impl Worker {
     }
 
     async fn authorize(&mut self) -> Result<Arc<Credential>, Failure> {
-        let mut url = Url::parse(&format!(
-            "{}/xrpc/com.atproto.space.getDelegationToken",
-            self.sign_in.server()
-        ))
-        .map_err(|_| {
-            Failure::Bug(Fault::new(
-                fault::kind::CONFIG,
-                "the sign-in server URL is not a URL",
-            ))
-        })?;
-        url.query_pairs_mut().append_pair("space", &self.space);
-        let response = self
-            .sign_in
-            .request("GET", url.as_str())
-            .await
-            .map_err(sign_in_failure)?;
-        let status = response.status();
-        if !response.is_success() {
-            let error = response
-                .json::<serde_json::Value>()
-                .ok()
-                .and_then(|body| body["error"].as_str().map(str::to_owned));
-            let verdict = fault::delegation_refusal(status, error.as_deref());
-            let detail = format!("HTTP {status} {}", error.as_deref().unwrap_or("-"));
-            match verdict {
-                Verdict::Bug(kind) => {
-                    warn!(status, "the delegation token request was refused");
-                    return Err(Failure::Bug(Fault::new(kind, detail)));
-                }
-                _ => {
-                    warn!(status, "delegation token request failed; will retry");
-                    return Err(Failure::Transport(format!(
-                        "the delegation token request answered {detail}"
-                    )));
-                }
-            }
-        }
-        let parsed = response.json::<serde_json::Value>();
-        let has_token = parsed
-            .as_ref()
-            .ok()
-            .is_some_and(|body| body["token"].as_str().is_some());
-        if let Verdict::Bug(kind) = fault::delegation_answer(parsed.is_ok(), has_token) {
-            let detail = if parsed.is_err() {
-                "the delegation token answer was not JSON"
-            } else {
-                "the delegation token answer had no token"
-            };
-            return Err(Failure::Bug(Fault::new(kind, detail)));
-        }
-        let body = parsed.map_err(|_| {
-            Failure::Bug(Fault::new(
-                fault::kind::DELEGATION_REFUSED,
-                "the delegation token answer was not JSON",
-            ))
-        })?;
-        let token = body["token"].as_str().ok_or_else(|| {
-            Failure::Bug(Fault::new(
-                fault::kind::DELEGATION_REFUSED,
-                "the delegation token answer had no token",
-            ))
-        })?;
-        let credential = self
-            .client
-            .authorize(
-                &self.host,
-                Authorize {
-                    space: &self.space,
-                    delegation_token: token,
-                    notify: None,
-                },
-            )
-            .await
-            .map_err(|error| {
-                let error = format!("{error:#}");
-                match fault::authorize_refusal(
-                    status_of_text(&error),
-                    xrpc_name_in(&error).as_deref(),
-                ) {
-                    Verdict::Bug(kind) => Failure::Bug(Fault::new(
-                        kind,
-                        format!("authorizeSpaceSync failed: {error}"),
-                    )),
-                    _ => {
-                        warn!(error = %error, "authorizeSpaceSync failed; will retry");
-                        Failure::Transport(error)
-                    }
-                }
-            })?;
+        let credential =
+            authorize_space(&self.sign_in, &self.client, &self.host, &self.space).await?;
         let credential = Arc::new(credential);
         debug!(
             expires_at = %credential.expires_at(),
@@ -1283,6 +1202,12 @@ impl Worker {
             Failure::Bug(fault) => {
                 let fault = fault.clone();
                 self.report_fault(&fault);
+            }
+            Failure::Unavailable(kind) => {
+                warn!(kind, "the mailbox is unavailable; the worker stops");
+                let _ = self.events.send(Event::MailboxUnavailable {
+                    kind: (*kind).to_owned(),
+                });
             }
             other => {
                 let _ = self.events.send(Event::Error(other.message()));
@@ -1438,6 +1363,146 @@ async fn incremental(
     Ok(rev)
 }
 
+/// A delegation token from our server, then `authorizeSpaceSync` on `host`:
+/// a fresh credential for `space`. Shared by the worker and
+/// [`probe_mailbox`], so discovery binds errors exactly as sync does.
+async fn authorize_space(
+    sign_in: &SignIn,
+    client: &Client,
+    host: &Url,
+    space: &str,
+) -> Result<Credential, Failure> {
+    let mut url = Url::parse(&format!(
+        "{}/xrpc/com.atproto.space.getDelegationToken",
+        sign_in.server()
+    ))
+    .map_err(|_| {
+        Failure::Bug(Fault::new(
+            fault::kind::CONFIG,
+            "the sign-in server URL is not a URL",
+        ))
+    })?;
+    url.query_pairs_mut().append_pair("space", space);
+    let response = sign_in
+        .request("GET", url.as_str())
+        .await
+        .map_err(sign_in_failure)?;
+    let status = response.status();
+    if !response.is_success() {
+        let error = response
+            .json::<serde_json::Value>()
+            .ok()
+            .and_then(|body| body["error"].as_str().map(str::to_owned));
+        let verdict = fault::delegation_refusal(status, error.as_deref());
+        let detail = format!("HTTP {status} {}", error.as_deref().unwrap_or("-"));
+        match verdict {
+            Verdict::Bug(kind) => {
+                warn!(status, "the delegation token request was refused");
+                return Err(Failure::Bug(Fault::new(kind, detail)));
+            }
+            _ => {
+                warn!(status, "delegation token request failed; will retry");
+                return Err(Failure::Transport(format!(
+                    "the delegation token request answered {detail}"
+                )));
+            }
+        }
+    }
+    let parsed = response.json::<serde_json::Value>();
+    let has_token = parsed
+        .as_ref()
+        .ok()
+        .is_some_and(|body| body["token"].as_str().is_some());
+    if let Verdict::Bug(kind) = fault::delegation_answer(parsed.is_ok(), has_token) {
+        let detail = if parsed.is_err() {
+            "the delegation token answer was not JSON"
+        } else {
+            "the delegation token answer had no token"
+        };
+        return Err(Failure::Bug(Fault::new(kind, detail)));
+    }
+    let body = parsed.map_err(|_| {
+        Failure::Bug(Fault::new(
+            fault::kind::DELEGATION_REFUSED,
+            "the delegation token answer was not JSON",
+        ))
+    })?;
+    let token = body["token"].as_str().ok_or_else(|| {
+        Failure::Bug(Fault::new(
+            fault::kind::DELEGATION_REFUSED,
+            "the delegation token answer had no token",
+        ))
+    })?;
+    let credential = client
+        .authorize(
+            host,
+            Authorize {
+                space,
+                delegation_token: token,
+                notify: None,
+            },
+        )
+        .await
+        .map_err(|error| {
+            let error = format!("{error:#}");
+            match fault::authorize_refusal(status_of_text(&error), xrpc_name_in(&error).as_deref())
+            {
+                Verdict::Bug(kind) => Failure::Bug(Fault::new(
+                    kind,
+                    format!("authorizeSpaceSync failed: {error}"),
+                )),
+                Verdict::Unavailable(kind) => {
+                    warn!(kind, "authorizeSpaceSync: the mailbox is unavailable");
+                    Failure::Unavailable(kind)
+                }
+                _ => {
+                    warn!(error = %error, "authorizeSpaceSync failed; will retry");
+                    Failure::Transport(error)
+                }
+            }
+        })?;
+    Ok(credential)
+}
+
+/// What [`probe_mailbox`] found for an account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe {
+    /// comail's mailbox space is there and this app may read it.
+    Found {
+        /// The space, `at:space/<did>/email.atmos.mailbox/primary`.
+        space: String,
+    },
+    /// No usable mailbox, for a reason in [`fault::unavailable`].
+    Missing(&'static str),
+}
+
+/// Look for comail's mailbox space for `did` (signed in on `sign_in`) without
+/// opening a local store: resolve the host, then authorize once. This is the
+/// discovery step of onboarding (`docs/signing-in.md`, "Adding an
+/// account"); later it also reads our own settings record there.
+pub async fn probe_mailbox(
+    sign_in: &SignIn,
+    did: &str,
+    http: &reqwest::Client,
+) -> Result<Probe, Failure> {
+    let host = crate::space_host(did, http)
+        .await
+        .map_err(|error| Failure::Transport(format!("{error:#}")))?;
+    let space = comail::ids::mailbox_space(did);
+    let client = Client::new(http.clone());
+    match authorize_space(sign_in, &client, &host.url, &space).await {
+        Ok(_) => {
+            info!("probe: comail mailbox found");
+            Ok(Probe::Found { space })
+        }
+        Err(Failure::Unavailable(kind)) => {
+            info!(kind, "probe: no usable comail mailbox");
+            Ok(Probe::Missing(kind))
+        }
+        Err(failure) => Err(failure),
+    }
+}
+
 fn sign_in_failure(error: SignInError) -> Failure {
     match fault::sign_in_error(&error) {
         Verdict::SignInAgain => Failure::SignInAgain,
@@ -1479,8 +1544,19 @@ fn status_of_text(text: &str) -> Option<u16> {
 /// if it named one.
 fn xrpc_name_in(text: &str) -> Option<String> {
     let rest = text.split("HTTP ").nth(1)?;
-    let name: String = rest
-        .trim_start_matches(|c: char| c.is_ascii_digit())
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let mut rest = rest[digits.len()..].trim_start();
+    // A status prints with its reason phrase ("400 Bad Request"): the XRPC
+    // name, if any, comes after it.
+    if let Some(reason) = digits
+        .parse::<u16>()
+        .ok()
+        .and_then(|code| reqwest::StatusCode::from_u16(code).ok())
+        .and_then(|status| status.canonical_reason())
+    {
+        rest = rest.strip_prefix(reason).unwrap_or(rest).trim_start();
+    }
+    let name = rest
         .split_whitespace()
         .next()
         .unwrap_or_default()
@@ -1552,6 +1628,27 @@ fn short_text(reason: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xrpc_names_skip_the_reason_phrase() {
+        // What `spaces` prints for a named refusal and for an empty one
+        // (pds.rip's proxy answers bare 400s, which must stay retryable).
+        assert_eq!(
+            xrpc_name_in("authorizeSpaceSync failed: HTTP 400 Bad Request SpaceNotFound")
+                .as_deref(),
+            Some("SpaceNotFound")
+        );
+        assert_eq!(
+            xrpc_name_in("authorizeSpaceSync failed: HTTP 400 Bad Request"),
+            None
+        );
+        assert_eq!(
+            xrpc_name_in("x failed: HTTP 403 Forbidden AppNotAuthorized").as_deref(),
+            Some("AppNotAuthorized")
+        );
+        assert_eq!(xrpc_name_in("HTTP 499 Custom"), Some("Custom".to_owned()));
+        assert_eq!(xrpc_name_in("no status here"), None);
+    }
 
     #[test]
     fn the_worker_can_move_to_a_thread() {

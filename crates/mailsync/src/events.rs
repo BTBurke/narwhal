@@ -82,6 +82,14 @@ pub enum Event {
     },
     /// The session ended: the caller has to sign in again. No retry helps.
     SignInNeeded,
+    /// The mailbox can't be reached for a reason that is the PDS's or the
+    /// account's state, not a bug: `kind` is one of
+    /// [`crate::fault::unavailable`]. The worker stops; the app says why and
+    /// offers to remove the account.
+    MailboxUnavailable {
+        /// The stable kind.
+        kind: String,
+    },
     /// A bug that will not fix itself (`docs/local-store.md`, "Errors"). The
     /// app asks the user to send a report. The same kind is reported once per
     /// run; a write's fault also names its operation.

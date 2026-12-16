@@ -93,6 +93,52 @@ pub enum Verdict {
     Conflict,
     /// Bin 4: a bug, with its stable kind. Not retryable.
     Bug(&'static str),
+    /// Bin 5: the mailbox can't be reached, for a reason that is a state of
+    /// the user's PDS or account rather than our bug (the space is gone, the
+    /// account is deactivated, the app isn't allowed). Not retried and not
+    /// reported: the app says why and offers to remove the account.
+    Unavailable(&'static str),
+}
+
+/// Why a mailbox is unavailable (bin 5): stable kinds, as the event carries
+/// them.
+pub mod unavailable {
+    /// `SpaceNotFound`: the PDS has no such space (never made, or lost).
+    pub const SPACE_NOT_FOUND: &str = "space-not-found";
+    /// `SpaceDeleted`: the space was deleted.
+    pub const SPACE_DELETED: &str = "space-deleted";
+    /// `RepoDeactivated`: the account is deactivated on its PDS.
+    pub const ACCOUNT_DEACTIVATED: &str = "account-deactivated";
+    /// `RepoTakendown`: the account was taken down.
+    pub const ACCOUNT_TAKEN_DOWN: &str = "account-taken-down";
+    /// `AccountNotAuthorized`, `AppNotAuthorized`, `NotAuthorized`: the
+    /// space's policy doesn't let this account or app read it.
+    pub const NOT_AUTHORIZED: &str = "not-authorized";
+
+    /// The kind for an `authorizeSpaceSync` XRPC error name, if the name
+    /// describes the mailbox or account rather than a bug.
+    pub fn from_xrpc(name: &str) -> Option<&'static str> {
+        Some(match name {
+            "SpaceNotFound" => SPACE_NOT_FOUND,
+            "SpaceDeleted" => SPACE_DELETED,
+            "RepoDeactivated" => ACCOUNT_DEACTIVATED,
+            "RepoTakendown" => ACCOUNT_TAKEN_DOWN,
+            "AccountNotAuthorized" | "AppNotAuthorized" | "NotAuthorized" => NOT_AUTHORIZED,
+            _ => return None,
+        })
+    }
+
+    /// A sentence for the user.
+    pub fn sentence(kind: &str) -> &'static str {
+        match kind {
+            SPACE_NOT_FOUND => "Your PDS has no comail mailbox for this account.",
+            SPACE_DELETED => "The comail mailbox on your PDS was deleted.",
+            ACCOUNT_DEACTIVATED => "Your account is deactivated on its PDS.",
+            ACCOUNT_TAKEN_DOWN => "Your account was taken down by its PDS.",
+            NOT_AUTHORIZED => "The mailbox's settings don't allow this app to read it.",
+            _ => "The mailbox can't be reached.",
+        }
+    }
 }
 
 /// Whether an HTTP status is worth another try: 5xx, 408 and 429. Anything
@@ -173,6 +219,11 @@ pub fn delegation_answer(parsed: bool, has_token: bool) -> Verdict {
 /// (renewed once, then retried); a 4xx with an XRPC error is the space host
 /// refusing a delegation token that should work.
 pub fn authorize_refusal(status: Option<u16>, xrpc_error: Option<&str>) -> Verdict {
+    // A named state of the mailbox or account (beta's authorizeSpaceSync
+    // errors) is not ours to fix, whatever the status.
+    if let Some(kind) = xrpc_error.and_then(unavailable::from_xrpc) {
+        return Verdict::Unavailable(kind);
+    }
     match status {
         Some(401 | 403) => Verdict::Retry,
         Some(status) if named_refusal(status, xrpc_error) => Verdict::Bug(kind::AUTHORIZE_REFUSED),
@@ -322,6 +373,24 @@ mod tests {
         );
         assert_eq!(authorize_refusal(Some(400), None), Verdict::Retry);
         assert_eq!(authorize_refusal(None, None), Verdict::Retry);
+        // A named state of the mailbox or account is unavailable, not a bug:
+        // what pds.rip answered after its spaces migration (2026-12-16).
+        assert_eq!(
+            authorize_refusal(Some(400), Some("SpaceNotFound")),
+            Verdict::Unavailable(unavailable::SPACE_NOT_FOUND)
+        );
+        assert_eq!(
+            authorize_refusal(Some(400), Some("SpaceDeleted")),
+            Verdict::Unavailable(unavailable::SPACE_DELETED)
+        );
+        assert_eq!(
+            authorize_refusal(Some(403), Some("AppNotAuthorized")),
+            Verdict::Unavailable(unavailable::NOT_AUTHORIZED)
+        );
+        assert_eq!(
+            authorize_refusal(Some(400), Some("RepoDeactivated")),
+            Verdict::Unavailable(unavailable::ACCOUNT_DEACTIVATED)
+        );
 
         // A space read: the credential is renewed, the rest retried, and
         // another 4xx falls back to a fresh snapshot; never a report.

@@ -48,4 +48,4 @@ pub use events::Event;
 pub use fault::{Fault, Verdict};
 pub use report::{FaultNote, PendingNote, Report};
 pub use resolve::{SpaceHost, document_url, resolve_document, service_endpoint, space_host};
-pub use worker::{BodyRequests, Changes, Failure, Outcome, Settings, Worker};
+pub use worker::{BodyRequests, Changes, Failure, Outcome, Probe, Settings, Worker, probe_mailbox};
