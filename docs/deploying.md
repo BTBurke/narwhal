@@ -5,8 +5,8 @@ it moves to Nix and Colmena (with Litestream backups) later.
 
 ## The server
 
-One small Hetzner VPS (CPX02, x86, Debian 13) at `mail.narwhal.at`. Cloudflare holds the DNS
-record as **DNS only**: its proxy bot-challenges websocket upgrades and the PDS's fetches of the
+One small Hetzner VPS (CPX02, x86, Debian 13) at `mail.narwhal.at` (the server) and `narwhal.at`
+(the installer). Cloudflare holds both DNS records as **DNS only**: its proxy bot-challenges websocket upgrades and the PDS's fetches of the
 client metadata. Caddy terminates TLS (automatic certificates) and proxies to the server on
 `127.0.0.1:8787`; the server runs as the systemd unit `narwhal-server`.
 
@@ -17,20 +17,20 @@ in `target/deploy` (zig compiles the C parts), then as root over SSH:
   sync; key-only SSH; writes the unit and the Caddyfile;
 - rsyncs the binary next to the old one, swaps it in, restarts, and checks `/health` on the host
   and from outside;
-- copies `scripts/install.sh` to the host. Caddy serves it at `/install.sh` (as plain text, so a
-  browser shows it) and redirects `/download` to the GitHub releases; everything else goes to the
-  server.
+- copies `scripts/install.sh` to the host. Caddy serves it at `https://narwhal.at/install.sh` (as
+  plain text, so a browser shows it), redirects `narwhal.at/download` to the GitHub releases and the
+  rest of `narwhal.at` to the repo. `mail.narwhal.at` is only the server.
 
 `--skip-build` reinstalls the last build. `NARWHAL_DEPLOY_HOST` (an IP before DNS exists),
-`NARWHAL_DEPLOY_KEY` (default `~/.ssh/narwhal-alpha`) and `NARWHAL_PUBLIC_URL` override the
-defaults. The host key is pinned on first contact in `~/.ssh/known_hosts.narwhal-alpha`.
+`NARWHAL_DEPLOY_KEY` (default `~/.ssh/narwhal-alpha`), `NARWHAL_PUBLIC_URL` and `NARWHAL_WWW_HOST`
+(default `narwhal.at`) override the defaults. The host key is pinned on first contact in `~/.ssh/known_hosts.narwhal-alpha`.
 
 ### First time
 
 1. Make an ed25519 key for this host only and put the private half on the sprite at
    `~/.ssh/narwhal-alpha` (mode 600).
-2. Create the VPS with that public key and Debian 13; point an A (and AAAA) record for
-   `mail.narwhal.at` at it, DNS only.
+2. Create the VPS with that public key and Debian 13; point A and AAAA records for
+   `mail.narwhal.at` and `narwhal.at` at it, DNS only.
 3. `just deploy-alpha`. Caddy gets its certificate once DNS resolves; until then the last check
    says the site isn't answering.
 
@@ -67,7 +67,7 @@ SSH alias `github-narwhal`):
 | macOS arm64 | `.dmg` with `Narwhal.app`, ad-hoc signed, not notarized | `macos-latest` | Gatekeeper: Open Anyway once; the Keychain asks again after each update |
 | Windows x86_64 | `.zip` with `narwhal.exe` (static CRT) | `windows-latest` | SmartScreen: More info → Run anyway. Never tested before the alpha |
 
-Testers install and update with `curl -fsSL https://mail.narwhal.at/install.sh | bash`
+Testers install and update with `curl -fsSL https://narwhal.at/install.sh | bash`
 (`scripts/install.sh`). It asks GitHub's API for the newest release (prereleases included:
 `releases/latest` skips them), checks the download against `SHA256SUMS`, then on Linux runs the
 tarball's `install.sh` and on macOS copies `Narwhal.app` into `/Applications`. A curl download

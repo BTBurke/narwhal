@@ -9,6 +9,8 @@
 #   NARWHAL_PUBLIC_URL   the server's origin (default https://mail.narwhal.at);
 #                        it names the OAuth client, so changing it signs
 #                        everyone out
+#   NARWHAL_WWW_HOST     the host serving install.sh and /download (default
+#                        narwhal.at)
 #   --skip-build         install the binary already in target/deploy
 #
 # There are no backups: the host's /var/lib/narwhal (SQLite and the server
@@ -19,6 +21,7 @@ host=${NARWHAL_DEPLOY_HOST:-mail.narwhal.at}
 key=${NARWHAL_DEPLOY_KEY:-$HOME/.ssh/narwhal-alpha}
 public_url=${NARWHAL_PUBLIC_URL:-https://mail.narwhal.at}
 site=${public_url#https://}
+www=${NARWHAL_WWW_HOST:-narwhal.at}
 target=x86_64-unknown-linux-musl
 binary=target/deploy/$target/release/narwhal-server
 
@@ -56,7 +59,7 @@ file "$binary" | grep -q 'statically linked' \
     || { echo "deploy-alpha: $binary is not static" >&2; exit 1; }
 
 echo "deploy-alpha: setting up $host"
-remote env SITE="$site" PUBLIC_URL="$public_url" bash -s <<'SETUP'
+remote env SITE="$site" WWW="$www" PUBLIC_URL="$public_url" bash -s <<'SETUP'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 need=()
@@ -127,21 +130,27 @@ EOF
 
 cat > /etc/caddy/Caddyfile <<EOF
 $SITE {
-	# curl -fsSL https://$SITE/install.sh | bash  (scripts/install.sh)
+	reverse_proxy 127.0.0.1:8787
+	# Caddy's access log would record query strings (OAuth codes): keep it off.
+	log {
+		output discard
+	}
+}
+
+$WWW {
+	# curl -fsSL https://$WWW/install.sh | bash  (scripts/install.sh)
 	handle /install.sh {
 		root * /usr/local/share/narwhal/www
+		# Plain text, so a browser shows the script instead of downloading it.
 		header Content-Type "text/plain; charset=utf-8"
 		file_server
 	}
 	handle /download {
 		redir https://github.com/BTBurke/narwhal/releases 302
 	}
+	# No site yet.
 	handle {
-		reverse_proxy 127.0.0.1:8787
-	}
-	# Caddy's access log would record query strings (OAuth codes): keep it off.
-	log {
-		output discard
+		redir https://github.com/BTBurke/narwhal 302
 	}
 }
 EOF
@@ -170,3 +179,5 @@ INSTALL
 echo "deploy-alpha: checking $public_url from here"
 curl -fsS --max-time 20 "$public_url/health" && echo \
     || echo "deploy-alpha: $public_url is not answering yet (DNS, or Caddy still getting its certificate)" >&2
+curl -fsS --max-time 20 -o /dev/null "https://$www/install.sh" && echo "deploy-alpha: https://$www/install.sh is served" \
+    || echo "deploy-alpha: https://$www/install.sh is not answering yet (DNS, or Caddy still getting its certificate)" >&2

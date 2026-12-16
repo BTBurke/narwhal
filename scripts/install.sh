@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the newest Narwhal alpha from GitHub releases:
 #
-#   curl -fsSL https://mail.narwhal.at/install.sh | bash
+#   curl -fsSL https://narwhal.at/install.sh | bash
 #
 # Linux x86_64: unpacks the tarball and runs its install.sh (into ~/.local).
 # macOS arm64: copies Narwhal.app from the .dmg into /Applications (or

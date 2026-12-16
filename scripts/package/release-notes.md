@@ -7,5 +7,5 @@ when Narwhal offers one: it goes to our server with the log's tail, never your m
 | Linux (x86_64, glibc 2.35+) | `narwhal-…-linux-x86_64.tar.gz` | Unpack, run `./install.sh` (into `~/.local`) |
 | Windows (x86_64) | `narwhal-…-windows-x86_64.zip`, if built | "Windows protected your PC" → More info → Run anyway |
 
-On Linux and macOS, `curl -fsSL https://mail.narwhal.at/install.sh | bash` installs or updates
+On Linux and macOS, `curl -fsSL https://narwhal.at/install.sh | bash` installs or updates
 the newest release (and skips the macOS Open Anyway step). Each package has a README with details. Check downloads against `SHA256SUMS`.
