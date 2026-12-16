@@ -109,6 +109,49 @@ impl RowData {
     }
 }
 
+impl RowData {
+    /// What a screen reader says for the row, in reading order: its state,
+    /// who, what, when. Only what the row shows, except that unread is
+    /// always said (without the dot, the row still shows it in its weight).
+    /// `day` is the day header above the row, when that isn't today.
+    pub fn label(&self, shown: &super::options::RowElements, day: Option<&str>) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if self.unread {
+            parts.push("Unread".into());
+        }
+        if shown.star && self.starred {
+            parts.push("Starred".into());
+        }
+        if shown.answered && self.answered {
+            parts.push("Replied".into());
+        }
+        parts.push(self.sender.to_string());
+        if shown.subject {
+            parts.push(self.subject.to_string());
+        }
+        if shown.thread_count && self.thread_len > 1 {
+            parts.push(format!("{} messages", self.thread_len));
+        }
+        if let Some(folder) = &self.folder {
+            parts.push(format!("in {folder}"));
+        }
+        if shown.date {
+            parts.push(match day {
+                Some(day) => format!("{day} {}", self.date),
+                None => self.date.to_string(),
+            });
+        }
+        if shown.attachment {
+            match self.attachments {
+                0 => {}
+                1 => parts.push("has attachment".into()),
+                n => parts.push(format!("{n} attachments")),
+            }
+        }
+        parts.join(", ")
+    }
+}
+
 /// A search result's date: the time today, the weekday and time within the
 /// week, "2 Dec" this year, "2 Dec 2024" before.
 pub fn result_date(now: &ZonedDateTime, at: &ZonedDateTime) -> String {
@@ -189,6 +232,68 @@ mod tests {
 
     fn at(s: &str) -> ZonedDateTime {
         format!("{s}[UTC]").parse().unwrap()
+    }
+
+    fn row() -> RowData {
+        RowData {
+            id: MessageId(0),
+            sender: "Alice Smith".into(),
+            initials: "AS".into(),
+            avatar_hue: 0.,
+            avatar_shape: AvatarShape::Person,
+            handle: None,
+            subject: "Lunch on Friday".into(),
+            snippet: "Are you free?".into(),
+            date: "14:02".into(),
+            unread: true,
+            starred: true,
+            answered: false,
+            attachments: 1,
+            thread_len: 1,
+            folder: None,
+            snippet_marks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn row_labels_read_state_then_who_what_when() {
+        use crate::message_list::options::RowElements;
+        let all = RowElements::default();
+        assert_eq!(
+            row().label(&all, None),
+            "Unread, Starred, Alice Smith, Lunch on Friday, 14:02, has attachment"
+        );
+        let read = RowData {
+            unread: false,
+            starred: false,
+            answered: true,
+            attachments: 0,
+            thread_len: 3,
+            ..row()
+        };
+        assert_eq!(
+            read.label(&all, Some("Yesterday")),
+            "Replied, Alice Smith, Lunch on Friday, 3 messages, Yesterday 14:02"
+        );
+        // Hidden parts aren't read, but unread is: the row still shows it.
+        let bare = RowElements {
+            unread_dot: false,
+            star: false,
+            subject: false,
+            date: false,
+            attachment: false,
+            ..RowElements::default()
+        };
+        assert_eq!(row().label(&bare, None), "Unread, Alice Smith");
+        let found = RowData {
+            folder: Some("Projects/Garden".into()),
+            ..row()
+        };
+        assert!(
+            found
+                .label(&all, None)
+                .contains("Lunch on Friday, in Projects/Garden, 14:02")
+        );
     }
 
     #[test]

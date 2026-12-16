@@ -67,6 +67,42 @@ pub fn entries(store: &MailStore, folder: MailboxId, tz: &TimeZone) -> Vec<Entry
     out
 }
 
+/// Where an entry sits for assistive technology: its place among the
+/// messages (day headers don't count), and the day it falls under when
+/// that isn't today, for the row's label.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntryIndex {
+    pub position: usize,
+    pub day: Option<SharedString>,
+}
+
+/// [`EntryIndex`] for each entry, and the number of messages.
+pub fn index_entries(entries: &[Entry]) -> (Vec<EntryIndex>, usize) {
+    let mut out = Vec::with_capacity(entries.len());
+    let mut position = 0;
+    let mut day: Option<SharedString> = None;
+    for entry in entries {
+        match entry {
+            Entry::Day(text, _) => {
+                // The time alone says today; any other day is read out.
+                day = (text.as_ref() != "Today").then(|| text.clone());
+                out.push(EntryIndex {
+                    position,
+                    day: day.clone(),
+                });
+            }
+            Entry::Message(_) => {
+                out.push(EntryIndex {
+                    position,
+                    day: day.clone(),
+                });
+                position += 1;
+            }
+        }
+    }
+    (out, position)
+}
+
 /// What the list was last laid out for; a change resets its measurements.
 #[derive(Clone, Copy, PartialEq)]
 pub struct ListKey {
@@ -147,6 +183,9 @@ impl Shell {
                 (None, Some(folder)) => entries(&self.store, folder, &TimeZone::system()),
                 (None, None) => Vec::new(),
             });
+            let (index, count) = index_entries(&self.entries);
+            self.entry_index = Rc::new(index);
+            self.message_count = count;
         }
         if self.list_key != Some(key) {
             let keep_scroll = self
@@ -171,6 +210,7 @@ impl Shell {
         }
 
         let tz = TimeZone::system();
+        let cursor = self.selection.cursor();
         let list = list(
             self.list_state.clone(),
             cx.processor(move |this: &mut Self, ix: usize, _, cx| {
@@ -214,7 +254,9 @@ impl Shell {
                         options,
                         height,
                     )
+                    .place(this.entry_index[ix].clone())
                     .selected(this.selection.contains(id))
+                    .cursor(cursor == Some(id))
                     .drag(this.drag_for(id))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         let m = event.modifiers();
@@ -237,7 +279,21 @@ impl Shell {
         )
         .size_full();
 
+        // The listbox: named after the folder, sized by its messages (on
+        // the container: AT-SPI reads "n of m" from there, AccessKit #875).
+        // Only rows on screen are built; the cursor row scrolls into view
+        // as it moves, so the active descendant is always there.
+        let name: SharedString = match (&self.search.results, self.folder) {
+            (Some(_), _) => "Search results".into(),
+            (None, Some(folder)) => self.store.mailbox(folder).name.clone().into(),
+            (None, None) => "Messages".into(),
+        };
         let list = div()
+            .id("message-list")
+            .role(Role::ListBox)
+            .aria_label(name)
+            .aria_size_of_set(self.message_count)
+            .a11y_synthetic_children(|b| b.parent_node().set_multiselectable())
             .relative()
             .size_full()
             .bg(t.components.message_list.background)
@@ -333,8 +389,37 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, entries};
+    use super::{Entry, EntryIndex, entries, index_entries};
+    use fixtures::MessageId;
     use jiff::tz::TimeZone;
+
+    #[test]
+    fn the_index_counts_messages_only_and_names_days_other_than_today() {
+        let day = |s: &'static str| Entry::Day(s.into(), None);
+        let list = [
+            day("Today"),
+            Entry::Message(MessageId(7)),
+            Entry::Message(MessageId(8)),
+            day("Yesterday"),
+            Entry::Message(MessageId(9)),
+        ];
+        let (index, count) = index_entries(&list);
+        assert_eq!(count, 3);
+        let at = |position, day: Option<&'static str>| EntryIndex {
+            position,
+            day: day.map(Into::into),
+        };
+        assert_eq!(
+            index,
+            [
+                at(0, None),
+                at(0, None),
+                at(1, None),
+                at(2, Some("Yesterday")),
+                at(2, Some("Yesterday")),
+            ]
+        );
+    }
 
     #[test]
     fn every_message_appears_once_under_a_day() {

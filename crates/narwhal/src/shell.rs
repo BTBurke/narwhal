@@ -99,6 +99,9 @@ pub struct Shell {
     pub(crate) list_state: ListState,
     pub(crate) list_key: Option<ListKey>,
     pub(crate) entries: Rc<Vec<Entry>>,
+    /// Each entry's place among the messages, for assistive technology.
+    pub(crate) entry_index: Rc<Vec<crate::message_list::EntryIndex>>,
+    pub(crate) message_count: usize,
     /// Folder groups folded away in the sidebar.
     pub(crate) collapsed: HashSet<MailboxId>,
     /// The reading pane's scroll position and open body.
@@ -288,6 +291,8 @@ impl Shell {
             list_state: ListState::new(0, ListAlignment::Top, px(200.)),
             list_key: None,
             entries: Rc::new(Vec::new()),
+            entry_index: Rc::new(Vec::new()),
+            message_count: 0,
             collapsed: HashSet::new(),
             reader: crate::reader::ReaderState::default(),
             message_windows: Vec::new(),

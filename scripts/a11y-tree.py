@@ -231,6 +231,7 @@ def check_tree(root: Node, r: Report):
 def check_list(root: Node, r: Report):
     lists = by_role(root, Atspi.Role.LIST, Atspi.Role.LIST_BOX, Atspi.Role.TABLE)
     r.add("messages", bool(lists), "message list exposed as list/listbox/table")
+    r.add("messages", bool(lists) and all(x.name for x in lists), "message list named after its folder")
     rows = by_role(root, Atspi.Role.LIST_ITEM, Atspi.Role.TABLE_ROW)
     r.add("messages", len(rows) > 1 and all(x.name or x.text for x in rows),
           f"message rows are named items ({len(rows)})")

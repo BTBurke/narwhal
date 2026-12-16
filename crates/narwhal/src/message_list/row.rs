@@ -23,6 +23,8 @@ pub struct MessageRow {
     options: RowOptions,
     height: Pixels,
     selected: bool,
+    cursor: bool,
+    place: Option<super::EntryIndex>,
     on_click: Option<ClickHandler>,
     drag: Option<crate::drag::DraggedMessages>,
 }
@@ -35,6 +37,8 @@ impl MessageRow {
             options,
             height,
             selected: false,
+            cursor: false,
+            place: None,
             on_click: None,
             drag: None,
         }
@@ -42,6 +46,19 @@ impl MessageRow {
 
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// The keyboard's row: assistive technology reports it as focused
+    /// while the list holds focus.
+    pub fn cursor(mut self, cursor: bool) -> Self {
+        self.cursor = cursor;
+        self
+    }
+
+    /// Its place in the list, for assistive technology.
+    pub fn place(mut self, place: super::EntryIndex) -> Self {
+        self.place = Some(place);
         self
     }
 
@@ -67,8 +84,23 @@ impl RenderOnce for MessageRow {
         let m = self.style.metrics;
         let hover = self.style.row_hover.clone();
 
+        // Labels are built here, so only for the rows on screen.
+        let shown = &self.options.elements;
+        let day = self.place.as_ref().and_then(|p| p.day.as_deref());
+        let label = self.data.label(shown, day);
+        let snippet =
+            (shown.snippet && !self.data.snippet.is_empty()).then(|| self.data.snippet.clone());
+
         let row = h_flex()
             .id(("message", self.data.id.0))
+            .role(Role::ListBoxOption)
+            .aria_label(label)
+            .when_some(snippet, |row, s| row.aria_description(s))
+            .when_some(self.place.as_ref(), |row, p| {
+                row.aria_position_in_set(p.position)
+            })
+            .aria_selected(self.selected)
+            .when(self.cursor, |row| row.aria_active_descendant())
             .w_full()
             .h(self.height)
             .px(m.padding_x)
