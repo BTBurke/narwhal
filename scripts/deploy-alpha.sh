@@ -83,7 +83,7 @@ ufw allow 80/tcp >/dev/null
 ufw allow 443/tcp >/dev/null
 ufw --force enable >/dev/null
 
-install -d -m 0755 /usr/local/lib/narwhal
+install -d -m 0755 /usr/local/lib/narwhal /usr/local/share/narwhal/www
 
 cat > /etc/systemd/system/narwhal-server.service <<EOF
 [Unit]
@@ -127,7 +127,18 @@ EOF
 
 cat > /etc/caddy/Caddyfile <<EOF
 $SITE {
-	reverse_proxy 127.0.0.1:8787
+	# curl -fsSL https://$SITE/install.sh | bash  (scripts/install.sh)
+	handle /install.sh {
+		root * /usr/local/share/narwhal/www
+		header Content-Type "text/plain; charset=utf-8"
+		file_server
+	}
+	handle /download {
+		redir https://github.com/BTBurke/narwhal/releases 302
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8787
+	}
 	# Caddy's access log would record query strings (OAuth codes): keep it off.
 	log {
 		output discard
@@ -142,6 +153,7 @@ SETUP
 
 echo "deploy-alpha: installing the binary"
 rsync -az --checksum -e "ssh ${ssh_opts[*]}" "$binary" "root@$host:/usr/local/lib/narwhal/narwhal-server.new"
+rsync -z --checksum --chmod=F0644 -e "ssh ${ssh_opts[*]}" scripts/install.sh "root@$host:/usr/local/share/narwhal/www/install.sh"
 remote bash -s <<'INSTALL'
 set -euo pipefail
 cd /usr/local/lib/narwhal

@@ -16,7 +16,10 @@ in `target/deploy` (zig compiles the C parts), then as root over SSH:
 - on every run, idempotently: installs `caddy`, `ufw` (22, 80, 443), `unattended-upgrades` and time
   sync; key-only SSH; writes the unit and the Caddyfile;
 - rsyncs the binary next to the old one, swaps it in, restarts, and checks `/health` on the host
-  and from outside.
+  and from outside;
+- copies `scripts/install.sh` to the host. Caddy serves it at `/install.sh` (as plain text, so a
+  browser shows it) and redirects `/download` to the GitHub releases; everything else goes to the
+  server.
 
 `--skip-build` reinstalls the last build. `NARWHAL_DEPLOY_HOST` (an IP before DNS exists),
 `NARWHAL_DEPLOY_KEY` (default `~/.ssh/narwhal-alpha`) and `NARWHAL_PUBLIC_URL` override the
@@ -63,6 +66,13 @@ SSH alias `github-narwhal`):
 | Linux x86_64 | `.tar.gz`: binary, icon, desktop entry, `install.sh` into `~/.local` | `ubuntu-22.04` | glibc 2.35+; system Vulkan, Wayland/X11, fontconfig, xkbcommon. No AppImage (needs FUSE2) |
 | macOS arm64 | `.dmg` with `Narwhal.app`, ad-hoc signed, not notarized | `macos-latest` | Gatekeeper: Open Anyway once; the Keychain asks again after each update |
 | Windows x86_64 | `.zip` with `narwhal.exe` (static CRT) | `windows-latest` | SmartScreen: More info → Run anyway. Never tested before the alpha |
+
+Testers install and update with `curl -fsSL https://mail.narwhal.at/install.sh | bash`
+(`scripts/install.sh`). It asks GitHub's API for the newest release (prereleases included:
+`releases/latest` skips them), checks the download against `SHA256SUMS`, then on Linux runs the
+tarball's `install.sh` and on macOS copies `Narwhal.app` into `/Applications`. A curl download
+carries no quarantine flag, so Gatekeeper doesn't stop the first launch. `NARWHAL_RELEASE=vX`
+picks a release; `bash -s -- --uninstall` removes the app. Windows testers download the zip.
 
 The packaging is in `scripts/package/` (each package carries a README for testers). The app icon is
 rendered from `brand/narwhal-app-icon.svg` at build time.
