@@ -11,6 +11,6 @@
   <circle cx="1080" cy="110" r="14"/><circle cx="1130" cy="180" r="8"/><circle cx="1030" cy="200" r="6"/>
  </g>
  <image x="150" y="120" width="900" height="282" xlink:href="../narwhal-lockup-reverse.svg"/>
- <text x="600" y="478" text-anchor="middle" font-family="Inter" font-weight="600" font-size="44" fill="#ffffff">Keyboard-driven email for the Atmosphere</text>
+ <text x="600" y="478" text-anchor="middle" font-family="Inter" font-weight="600" font-size="44" fill="#ffffff">Native email client for the Atmosphere</text>
  <text x="600" y="545" text-anchor="middle" font-family="Inter" font-weight="500" font-size="30" fill="#84a2c0">narwhal.at</text>
 </svg>
