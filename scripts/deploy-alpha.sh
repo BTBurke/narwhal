@@ -138,9 +138,20 @@ $WWW {
 	# is cached briefly.
 	@immutable path /download/v*
 	header @immutable Cache-Control "public, max-age=31536000, immutable"
-	@fresh path /install.sh /robots.txt /download/LATEST /download/latest/* /download/
+	@fresh path /install.sh /robots.txt /og.png /.well-known/atproto-did /download/LATEST /download/latest/* /download/
 	header @fresh Cache-Control "public, max-age=300"
 	handle /robots.txt {
+		root * /usr/local/share/narwhal/www
+		file_server
+	}
+	# The brand account's handle, @$WWW: its DID (brand/atproto-did).
+	handle /.well-known/atproto-did {
+		root * /usr/local/share/narwhal/www
+		header Content-Type "text/plain; charset=utf-8"
+		file_server
+	}
+	# The social card for links to $WWW (brand/social/og.png).
+	handle /og.png {
 		root * /usr/local/share/narwhal/www
 		file_server
 	}
@@ -173,6 +184,11 @@ SETUP
 echo "deploy-alpha: installing the binary"
 rsync -az --checksum -e "ssh ${ssh_opts[*]}" "$binary" "root@$host:/usr/local/lib/narwhal/narwhal-server.new"
 rsync -z --checksum --chmod=F0644 -e "ssh ${ssh_opts[*]}" scripts/install.sh "root@$host:/usr/local/share/narwhal/www/install.sh"
+rsync -z --checksum --chmod=F0644 -e "ssh ${ssh_opts[*]}" brand/social/og.png "root@$host:/usr/local/share/narwhal/www/og.png"
+if [ -s brand/atproto-did ]; then
+    remote install -d -m 0755 /usr/local/share/narwhal/www/.well-known
+    rsync -z --checksum --chmod=F0644 -e "ssh ${ssh_opts[*]}" brand/atproto-did "root@$host:/usr/local/share/narwhal/www/.well-known/atproto-did"
+fi
 remote bash -s <<'INSTALL'
 set -euo pipefail
 cd /usr/local/lib/narwhal

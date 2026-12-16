@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 3000 1000" width="3000" height="1000">
+ <title>Narwhal banner</title>
+ <defs>
+  <radialGradient id="glow" cx="0.62" cy="0.45" r="0.6">
+   <stop offset="0" stop-color="#1a5f9e"/>
+   <stop offset="1" stop-color="#0b3a66"/>
+  </radialGradient>
+ </defs>
+ <rect width="3000" height="1000" fill="url(#glow)"/>
+ <g fill="#e6f0f7" opacity="0.35">
+  <circle cx="2620" cy="210" r="22"/><circle cx="2700" cy="330" r="12"/><circle cx="2540" cy="360" r="9"/>
+  <circle cx="420" cy="160" r="14"/><circle cx="500" cy="250" r="8"/>
+ </g>
+ <image x="1000" y="250" width="1470" height="460" xlink:href="../narwhal-lockup-reverse.svg"/>
+ <text x="1735" y="840" text-anchor="middle" font-family="Inter" font-weight="500" font-size="64" fill="#e6f0f7">Keyboard-driven email for the Atmosphere</text>
+</svg>
