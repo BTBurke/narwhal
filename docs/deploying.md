@@ -45,5 +45,27 @@ defaults. The host key is pinned on first contact in `~/.ssh/known_hosts.narwhal
 Release builds compile in `NARWHAL_DEFAULT_SERVER=https://mail.narwhal.at` and
 `NARWHAL_VERSION`, so a launched app signs in there with no environment
 (`crates/narwhal/src/build_info.rs`); `MAIL_SERVER_URL` still overrides, and empty means synthetic
-mail. Unsigned builds for Linux, macOS and Windows come from GitHub Actions on a GitHub mirror and
-are published as GitHub releases (issue 5419435).
+mail.
+
+Builds run on GitHub Actions in a public mirror, `github.com/BTBurke/narwhal`; tangled stays the
+source of truth. The sprite pushes to both remotes (`github` uses a deploy key for that one repo,
+SSH alias `github-narwhal`):
+
+- `just mirror` pushes `main` to the mirror.
+- `just publish 0.1.0-alpha.1` mirrors, tags `main` as `v0.1.0-alpha.1` on both remotes, and the tag
+  runs `.github/workflows/release.yml`: Linux, macOS and Windows build in parallel and a prerelease
+  gets the packages, `SHA256SUMS` and `scripts/package/release-notes.md`. Linux and macOS must
+  build; Windows may fail without holding the release up. Running the workflow by hand builds the
+  packages as workflow artifacts only.
+
+| Platform | Package | Built on | Notes |
+|---|---|---|---|
+| Linux x86_64 | `.tar.gz`: binary, icon, desktop entry, `install.sh` into `~/.local` | `ubuntu-22.04` | glibc 2.35+; system Vulkan, Wayland/X11, fontconfig, xkbcommon. No AppImage (needs FUSE2) |
+| macOS arm64 | `.dmg` with `Narwhal.app`, ad-hoc signed, not notarized | `macos-14` | Gatekeeper: Open Anyway once; the Keychain asks again after each update |
+| Windows x86_64 | `.zip` with `narwhal.exe` (static CRT) | `windows-latest` | SmartScreen: More info → Run anyway. Never tested before the alpha |
+
+The packaging is in `scripts/package/` (each package carries a README for testers). The app icon is
+rendered from `brand/narwhal-app-icon.svg` at build time.
+
+Later: a stable self-signed macOS identity (so the Keychain stops asking after updates), a Nix
+flake (fa70529), newest and minimum versions from the server (9e81b87).

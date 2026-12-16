@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Narwhal
+Comment=Keyboard-driven email for the Atmosphere
+Exec=narwhal
+Icon=at.narwhal.Narwhal
+Terminal=false
+Categories=Network;Email;
+StartupWMClass=at.narwhal.Narwhal

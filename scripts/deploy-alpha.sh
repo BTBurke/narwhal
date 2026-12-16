@@ -36,6 +36,7 @@ cd "$(dirname "$0")/.."
 known_hosts=$HOME/.ssh/known_hosts.narwhal-alpha
 ssh_opts=(-i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new
           -o UserKnownHostsFile="$known_hosts" -o ConnectTimeout=15)
+# shellcheck disable=SC2029 # the arguments are meant to expand here
 remote() { ssh "${ssh_opts[@]}" "root@$host" "$@"; }
 
 if [ "$build" = 1 ]; then

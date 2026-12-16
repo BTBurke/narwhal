@@ -26,10 +26,24 @@ server *ARGS:
 tunnel NAME:
     {{in_shell}} sh -c 'command -v cloudflared >/dev/null || { echo "cloudflared is not installed: run this inside the devenv shell"; exit 1; }; exec cloudflared tunnel run --url "http://127.0.0.1:$MAIL_SERVER_PORT" "{{NAME}}"'
 
-# Build the sign-in server (static, musl) and install it on the alpha host;
-# the first run sets the host up (scripts/deploy-alpha.sh, docs/deploying.md)
+# Build the server (static musl) and install it on the alpha VPS; docs/deploying.md
 deploy-alpha *ARGS:
     {{in_shell}} scripts/deploy-alpha.sh {{ARGS}}
+
+# Push main to the GitHub mirror (BTBurke/narwhal), where releases are built
+mirror:
+    {{in_shell}} sh -c 'jj bookmark track main --remote github >/dev/null 2>&1; jj git push --remote github --bookmark main'
+
+# Tag main as vVERSION (e.g. 0.1.0-alpha.1): GitHub builds and publishes a prerelease
+publish VERSION: mirror
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ "{{VERSION}}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
+        || { echo "publish: VERSION looks like 0.1.0-alpha.1, without the v" >&2; exit 1; }
+    git tag "v{{VERSION}}" main
+    git push origin "v{{VERSION}}"
+    git push github "v{{VERSION}}"
+    echo "publish: building at https://github.com/BTBurke/narwhal/actions"
 
 # Build and run an optimised build (MAIL_LIST_TIMING=1 logs scroll timing)
 release *ARGS:
