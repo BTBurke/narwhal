@@ -245,7 +245,7 @@ becomes records.
 ## Asks for comail
 
 What would make a third-party client simpler or safer, collected from the integration so far (issue
-79ccf16). Not sent yet; written so it can go to comail's developer as it stands.
+34c6079). Not sent yet; written so it can go to comail's developer as it stands.
 
 1. **The account's email address in a record.** Nothing in the mailbox space maps it to the address,
    and the handle doesn't give it. Today a client takes the latest `submissionIntent.sender` (only once
