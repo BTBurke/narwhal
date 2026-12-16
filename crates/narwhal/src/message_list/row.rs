@@ -24,6 +24,7 @@ pub struct MessageRow {
     height: Pixels,
     selected: bool,
     on_click: Option<ClickHandler>,
+    drag: Option<crate::drag::DraggedMessages>,
 }
 
 impl MessageRow {
@@ -35,11 +36,18 @@ impl MessageRow {
             height,
             selected: false,
             on_click: None,
+            drag: None,
         }
     }
 
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// What dragging the row carries (onto a folder, to move it).
+    pub fn drag(mut self, drag: crate::drag::DraggedMessages) -> Self {
+        self.drag = Some(drag);
         self
     }
 
@@ -78,7 +86,10 @@ impl RenderOnce for MessageRow {
                     })
                 }
             })
-            .when_some(self.on_click, |row, f| row.on_click(f));
+            .when_some(self.on_click, |row, f| row.on_click(f))
+            .when_some(self.drag, |row, drag| {
+                row.on_drag(drag, |drag, _, _, cx| drag.preview(cx))
+            });
 
         match self.options.density {
             Density::Comfortable => comfortable(row, &cx),

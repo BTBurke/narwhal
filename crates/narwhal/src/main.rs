@@ -9,6 +9,7 @@ mod band;
 mod commands;
 mod connection_details;
 mod connection_status;
+mod drag;
 mod eml;
 mod empty;
 mod empty_trash_dialog;

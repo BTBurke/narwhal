@@ -11,6 +11,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::drag::DraggedMessages;
 use crate::shell::Shell;
 use crate::theme::{ActiveTokens as _, TextRole as _};
 
@@ -69,6 +70,7 @@ impl Shell {
         let height = t.density.sidebar_item_height;
         let radius = t.shape.radius_md;
         let store = self.store.clone();
+        let (drop_bg, drop_fg) = (sb.selected, sb.selected_text);
 
         let mut items: Vec<AnyElement> = Vec::new();
         for mailbox in store.mailboxes() {
@@ -159,6 +161,20 @@ impl Shell {
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| this.select_folder(id, cx)))
+                    // Messages dragged from the list: light up where a drop
+                    // would move them, and move them on drop.
+                    .drag_over::<DraggedMessages>(move |style, drag, _, _| {
+                        if drag.moves_to(id) {
+                            style.bg(drop_bg).text_color(drop_fg)
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(
+                        cx.listener(move |this, drag: &DraggedMessages, window, cx| {
+                            this.drop_on_folder(drag, id, window, cx);
+                        }),
+                    )
                     .into_any_element(),
             );
         }

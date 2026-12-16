@@ -215,6 +215,7 @@ impl Shell {
                         height,
                     )
                     .selected(this.selection.contains(id))
+                    .drag(this.drag_for(id))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         let m = event.modifiers();
                         let kind = if m.shift {
