@@ -1,17 +1,28 @@
-//! The reading pane: a header (subject, sender, recipients, date) over the
-//! body. Markdown goes through `TextView`; plain text keeps its line breaks.
+//! The reading pane: a fixed toolbar with the message's actions, over a
+//! header (subject, sender, recipients, date) that scrolls with the body.
+//! Markdown goes through `TextView`; plain text keeps its line breaks.
+//!
+//! The toolbar is the one place to act on a message with the pointer, the
+//! same in the reading pane and a message window. It stays put while a long
+//! message scrolls, and leaves the subject the whole column to wrap in.
 
 use std::rc::Rc;
 
-use fixtures::{BodyFormat, ContactId, MailStore, MessageId};
+use fixtures::{BodyFormat, ContactId, MailStore, MailboxRole, MessageId};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{Icon, h_flex, text::TextView, tooltip::Tooltip, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::{
+    Disableable as _, Icon, Sizable as _, h_flex, text::TextView, tooltip::Tooltip, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
+use crate::commands::{self, Cmd, Run, Step};
 use crate::empty::empty_state;
+use crate::keymap::Keymap;
 use crate::message_list::data::{hue_from, initials};
 use crate::shell::Shell;
 use crate::theme::{ActiveTokens as _, TextRole as _};
@@ -92,8 +103,19 @@ impl Shell {
         };
 
         let store = self.store.clone();
+        let toolbar = ToolbarContext {
+            focus: self.reader_focus.clone(),
+            keymap: self.keymap.clone(),
+        };
         let mut wanted = Vec::new();
-        let element = render_message(&store, &mut self.reader, id, &mut |id| wanted.push(id), cx);
+        let element = render_message(
+            &store,
+            &mut self.reader,
+            id,
+            &toolbar,
+            &mut |id| wanted.push(id),
+            cx,
+        );
         for id in wanted {
             self.request_body(id);
         }
@@ -131,9 +153,161 @@ impl ReaderState {
     }
 }
 
-/// One message, header and body, for the reading pane or a message window.
-/// A comail message whose body isn't downloaded yet calls `request_body`.
+/// What a message's toolbar needs from the view that shows it.
+pub(crate) struct ToolbarContext {
+    /// The view's focus. A button focuses it before running its command, so
+    /// the command acts on this view's message exactly as its key would.
+    pub(crate) focus: FocusHandle,
+    /// For the shortcut each button's tooltip names.
+    pub(crate) keymap: Rc<Keymap>,
+}
+
+/// One message for the reading pane or a message window: the fixed toolbar
+/// over the header and body, which scroll. A comail message whose body
+/// isn't downloaded yet calls `request_body`.
 pub(crate) fn render_message(
+    store: &MailStore,
+    state: &mut ReaderState,
+    id: MessageId,
+    toolbar: &ToolbarContext,
+    request_body: &mut dyn FnMut(MessageId),
+    cx: &mut App,
+) -> AnyElement {
+    let content = render_content(store, state, id, request_body, cx);
+    v_flex()
+        .size_full()
+        .child(render_toolbar(store, id, toolbar, cx))
+        .child(div().flex_1().min_h_0().child(content))
+        .into_any_element()
+}
+
+/// The toolbar: Archive, Move (a menu of folders) and Delete on the left,
+/// the reply actions (not built yet) on the right. Its row lines up with the
+/// reading column below it.
+fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &App) -> AnyElement {
+    let t = cx.tokens();
+    let rd = t.components.reader.clone();
+    let here = store.message(id).mailbox;
+    let role = store.mailbox(here).role;
+    let command = |id: &'static str, icon: IconName, label: &'static str, pipeline: &str| {
+        let tip = match ctx.keymap.shortcut(pipeline) {
+            Some(keys) => format!("{label} ({keys})"),
+            None => label.to_owned(),
+        };
+        let focus = ctx.focus.clone();
+        let pipeline = pipeline.to_owned();
+        Button::new(id)
+            .ghost()
+            .small()
+            .icon(icon)
+            .label(label)
+            .tooltip(tip)
+            .on_click(move |_, window, cx| {
+                focus.focus(window, cx);
+                window.dispatch_action(Box::new(Run::new(pipeline.clone())), cx);
+            })
+    };
+
+    // Every folder but the message's own, by path, as the palette lists them.
+    let folders: Rc<Vec<(String, String)>> = Rc::new(
+        store
+            .mailboxes()
+            .iter()
+            .filter(|m| m.id != here)
+            .map(|m| {
+                let path = crate::shell::folder_path(store, m.id).join("/");
+                let pipeline = commands::join(&[Step::with_arg(Cmd::MoveToFolder, path.clone())]);
+                (path, pipeline)
+            })
+            .collect(),
+    );
+    let focus = ctx.focus.clone();
+    let move_tip = match ctx.keymap.shortcut("move-to-folder") {
+        Some(keys) => format!("Move to a folder ({keys})"),
+        None => "Move to a folder".to_owned(),
+    };
+    let move_button = Button::new("move")
+        .ghost()
+        .small()
+        .icon(IconName::FolderClosed)
+        .label("Move")
+        .dropdown_caret(true)
+        .tooltip(move_tip)
+        .disabled(folders.is_empty())
+        .dropdown_menu(move |menu, _, _| {
+            folders.iter().fold(
+                menu.scrollable(true)
+                    .min_w(px(200.))
+                    .max_h(px(360.))
+                    .action_context(focus.clone()),
+                |menu, (path, pipeline)| {
+                    menu.menu(path.clone(), Box::new(Run::new(pipeline.clone())))
+                },
+            )
+        });
+
+    let placeholder = |id: &'static str, icon: IconName, tip: &'static str| {
+        Button::new(id)
+            .ghost()
+            .small()
+            .icon(icon)
+            .tooltip(tip)
+            .disabled(true)
+    };
+
+    div()
+        .flex_none()
+        .w_full()
+        .flex()
+        .justify_center()
+        .bg(rd.background)
+        .border_b_1()
+        .border_color(rd.rule)
+        .child(
+            h_flex()
+                .w_full()
+                .max_w(reader_measure(cx))
+                // A ghost button's own padding brings its icon in line with
+                // the column's text (px_8 below).
+                .px_6()
+                .py_1p5()
+                .gap_1()
+                .child(
+                    command("archive", IconName::Archive, "Archive", "move-to-archive")
+                        .disabled(role == Some(MailboxRole::Archive)),
+                )
+                .child(move_button)
+                .child(
+                    command("delete", IconName::Trash, "Delete", "move-to-trash")
+                        .disabled(role == Some(MailboxRole::Trash)),
+                )
+                .child(div().flex_1())
+                .child(placeholder(
+                    "reply",
+                    IconName::Reply,
+                    "Reply (not built yet)",
+                ))
+                .child(placeholder(
+                    "reply-all",
+                    IconName::ReplyAll,
+                    "Reply all (not built yet)",
+                ))
+                .child(placeholder(
+                    "forward",
+                    IconName::Forward,
+                    "Forward (not built yet)",
+                ))
+                .child(placeholder(
+                    "more",
+                    IconName::Ellipsis,
+                    "More (not built yet)",
+                )),
+        )
+        .into_any_element()
+}
+
+/// The header and body, in their scrolling column.
+fn render_content(
     store: &MailStore,
     state: &mut ReaderState,
     id: MessageId,
@@ -291,8 +465,7 @@ impl HeaderData {
     }
 }
 
-/// A header button. Reply and the rest aren't built yet; they hold their
-/// place.
+/// A small icon button (an attachment's Download, not built yet).
 fn action(id: &'static str, icon: IconName, tip: &'static str, cx: &App) -> Stateful<Div> {
     let t = cx.tokens();
     let hover = t.colors.state.hover;
@@ -318,49 +491,15 @@ pub(crate) fn render_header(h: &HeaderData, cx: &App) -> AnyElement {
     v_flex()
         .gap_4()
         .child(
-            h_flex()
-                .gap_4()
-                .items_start()
+            // The subject has the whole column: the actions are in the
+            // toolbar above, so it wraps at the column's edge.
+            div()
                 .pb_4()
                 .border_b_1()
                 .border_color(rd.rule)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_role(&ty.subject)
-                        .text_color(rd.subject)
-                        .child(h.subject.clone()),
-                )
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .gap_1()
-                        .child(action(
-                            "reply",
-                            IconName::Reply,
-                            "Reply (not built yet)",
-                            cx,
-                        ))
-                        .child(action(
-                            "reply-all",
-                            IconName::ReplyAll,
-                            "Reply all (not built yet)",
-                            cx,
-                        ))
-                        .child(action(
-                            "forward",
-                            IconName::Forward,
-                            "Forward (not built yet)",
-                            cx,
-                        ))
-                        .child(action(
-                            "more",
-                            IconName::Ellipsis,
-                            "More (not built yet)",
-                            cx,
-                        )),
-                ),
+                .text_role(&ty.subject)
+                .text_color(rd.subject)
+                .child(h.subject.clone()),
         )
         .child(
             h_flex()

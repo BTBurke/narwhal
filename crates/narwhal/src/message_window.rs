@@ -17,7 +17,7 @@ use tracing::debug;
 
 use crate::band::Band;
 use crate::commands::{self, Cmd, Run, Step};
-use crate::reader::{ReaderState, render_message};
+use crate::reader::{ReaderState, ToolbarContext, render_message};
 use crate::shell::Shell;
 use crate::theme::{ActiveTokens as _, TextRole as _};
 
@@ -217,11 +217,12 @@ impl Render for MessageWindow {
             self.close(window);
             return div().into_any_element();
         };
-        let (store, version) = {
+        let (store, version, keymap) = {
             let shell = shell.read(cx);
             (
                 shell.store.clone(),
                 shell.body_versions.get(&self.id).copied().unwrap_or(0),
+                shell.keymap.clone(),
             )
         };
         // Archived, moved or deleted, here or elsewhere: nothing left to show.
@@ -245,6 +246,10 @@ impl Render for MessageWindow {
             &store,
             &mut self.reader,
             self.id,
+            &ToolbarContext {
+                focus: self.focus.clone(),
+                keymap,
+            },
             &mut |id| wanted.push(id),
             cx,
         );
