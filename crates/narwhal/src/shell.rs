@@ -88,6 +88,10 @@ pub struct Shell {
     pub(crate) connection_open: bool,
     /// The mail account picker's menu (top of the folder list).
     pub(crate) account_menu_open: bool,
+    /// Keys moved focus or navigated a pane since the last mouse press in
+    /// the panes: only then does the focused pane's strip light up (like
+    /// CSS `:focus-visible`, c474031).
+    pub(crate) keyboard_mode: bool,
     /// The connection and sync status the status bar widget renders.
     pub(crate) status: ConnectionStatus,
     /// Refreshes the widget's relative times and retry countdown.
@@ -278,6 +282,7 @@ impl Shell {
             settings_open: false,
             connection_open: false,
             account_menu_open: false,
+            keyboard_mode: false,
             status: ConnectionStatus::new(),
             status_task: None,
             list_state: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -674,6 +679,13 @@ impl Shell {
             cx.background_executor().timer(SAVE_DELAY).await;
             this.update(cx, |this, _| this.layout.save()).ok();
         }));
+    }
+
+    pub(crate) fn set_keyboard_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.keyboard_mode != on {
+            self.keyboard_mode = on;
+            cx.notify();
+        }
     }
 
     /// The folder list is showing, docked or over the list.
@@ -1127,10 +1139,7 @@ impl Shell {
             READER_MIN
         };
         let focused = self.focused_pane(window, cx);
-        let strip = FocusStrip {
-            focused: cx.tokens().colors.border.focus,
-            rest: cx.tokens().colors.border.default,
-        };
+        let strip = FocusStrip::new(cx);
         let sidebar = self.render_sidebar(window, cx).into_any_element();
         let list = self.render_message_list(window, cx);
         let reader = if reader_docked {
@@ -1142,7 +1151,45 @@ impl Shell {
         let (sidebar_bg, sidebar_border, border) =
             (k.sidebar.background, k.sidebar.border, k.reader.border);
 
-        h_resizable("panes")
+        // The strip is drawn once across all panes, over the lines between
+        // them, so it doesn't break at each border; the focused pane's part
+        // lights up. Each pane keeps its own strip's height underneath.
+        let sizes: Vec<f32> = self
+            .panes
+            .read(cx)
+            .sizes()
+            .iter()
+            .map(|w| px_f32(*w))
+            .collect();
+        let lit = focused.filter(|_| self.keyboard_mode).and_then(|pane| {
+            let i = match pane {
+                Pane::Folders => 0,
+                Pane::List => 1,
+                Pane::Reader => 2,
+            };
+            let width = *sizes.get(i)?;
+            (width > 0.).then(|| (sizes[..i].iter().sum::<f32>(), width))
+        });
+        let overlay = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(FOCUS_STRIP))
+            .bg(strip.rest)
+            .when_some(lit, |o, (left, width)| {
+                o.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(px(left))
+                        .w(px(width))
+                        .h_full()
+                        .bg(strip.focused),
+                )
+            });
+
+        let panes = h_resizable("panes")
             .with_state(&self.panes)
             .child(
                 resizable_panel()
@@ -1183,7 +1230,20 @@ impl Shell {
                             .border_color(border)
                             .child(self.pane_frame(Pane::Reader, focused, strip, reader)),
                     ),
+            );
+        div()
+            .relative()
+            .size_full()
+            // A key in a pane is keyboard navigation; a press with the mouse
+            // ends it. Both only listen: the event goes on as before.
+            .capture_key_down(
+                cx.listener(|this, _: &KeyDownEvent, _, cx| this.set_keyboard_mode(true, cx)),
             )
+            .capture_any_mouse_down(
+                cx.listener(|this, _: &MouseDownEvent, _, cx| this.set_keyboard_mode(false, cx)),
+            )
+            .child(panes)
+            .child(overlay)
     }
 
     fn render_sidebar_overlay(
@@ -1192,10 +1252,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let focused = self.focused_pane(window, cx);
-        let strip = FocusStrip {
-            focused: cx.tokens().colors.border.focus,
-            rest: cx.tokens().colors.border.default,
-        };
+        let strip = FocusStrip::new(cx);
         let sidebar = self.render_sidebar(window, cx).into_any_element();
         let t = cx.tokens();
         let (bg, border, scrim) = (
@@ -1252,7 +1309,7 @@ impl Shell {
             Pane::List => "MessageList",
             Pane::Reader => "MessageView",
         };
-        let strip = if focused == Some(pane) {
+        let strip = if focused == Some(pane) && self.keyboard_mode {
             strip.focused
         } else {
             strip.rest
@@ -1268,11 +1325,22 @@ impl Shell {
     }
 }
 
-/// The focus strip's colours: on the focused pane, and on the others.
+/// The focus strip's colours: on the focused pane, and on the others (the
+/// band's own colour, so the strip reads as the band's lower edge).
 #[derive(Clone, Copy)]
 struct FocusStrip {
     focused: Hsla,
     rest: Hsla,
+}
+
+impl FocusStrip {
+    fn new(cx: &App) -> Self {
+        let band = &cx.tokens().components.title_bar;
+        Self {
+            focused: band.pane_focus,
+            rest: band.background,
+        }
+    }
 }
 
 impl Focusable for Shell {

@@ -226,6 +226,10 @@ pub struct TitleBarTokens {
     pub search_background: Hsla,
     pub search_text: Hsla,
     pub search_placeholder: Hsla,
+    /// The strip under the band over the focused pane, in keyboard mode.
+    /// Otherwise the strip is the band's own colour, so the band reads as
+    /// one piece and only the focused pane lights up.
+    pub pane_focus: Hsla,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

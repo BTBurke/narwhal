@@ -245,6 +245,9 @@ fn derive_components(c: &Colors, p: &Palette) -> Components {
             search_background: alpha(band_text, 0.10),
             search_text: band_text,
             search_placeholder: band_secondary,
+            // Amber: it pops on the band, and stays clear of the coral
+            // that means unread. Shown only in keyboard mode.
+            pane_focus: ensure(rgb("#ffb224"), &[band], 3.0),
         },
         sidebar: SidebarTokens {
             background: chrome,
@@ -673,7 +676,7 @@ pub fn check(t: &Tokens) -> Vec<String> {
     let selected_row = over(ml.selected, ml.background);
     let hover_row = over(ml.hover, ml.background);
     let selected_folder = over(sb.selected, sb.background);
-    let pairs: [(&str, Hsla, Hsla, f32); 29] = [
+    let pairs: [(&str, Hsla, Hsla, f32); 30] = [
         ("titleBar.text", tb.text, tb.background, 4.5),
         (
             "titleBar.secondaryText",
@@ -761,6 +764,12 @@ pub fn check(t: &Tokens) -> Vec<String> {
             "border.focus",
             t.colors.border.focus,
             t.colors.surface.app,
+            3.0,
+        ),
+        (
+            "titleBar.paneFocus",
+            t.components.title_bar.pane_focus,
+            t.components.title_bar.background,
             3.0,
         ),
     ];

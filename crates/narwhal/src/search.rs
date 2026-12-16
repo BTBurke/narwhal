@@ -227,6 +227,8 @@ impl Shell {
                 &[first],
             );
             self.list_focus.focus(window, cx);
+            // Enter, Tab or Down from the box: keyboard navigation.
+            self.keyboard_mode = true;
         }
         cx.notify();
     }
@@ -235,6 +237,7 @@ impl Shell {
     /// as Enter does, or with the box empty straight to the list (the
     /// folder's messages).
     fn leave_search_for_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keyboard_mode = true;
         if self.search.text(cx).trim().is_empty() {
             self.list_focus.focus(window, cx);
             cx.notify();

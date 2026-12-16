@@ -618,6 +618,8 @@ impl Shell {
             return self.open_message_window(window, cx);
         }
         self.pane_focus(pane).focus(window, cx);
+        // Focus moved by a command (a key, or the palette): show where.
+        self.keyboard_mode = true;
         cx.notify();
         Ok(Flow::Continue)
     }
