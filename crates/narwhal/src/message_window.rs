@@ -10,13 +10,16 @@
 
 use std::cell::Cell;
 
-use fixtures::{MailboxId, MessageId};
+use fixtures::{MailStore, MailboxId, MessageId};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::command::{Command, CommandGroup, CommandState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use tracing::debug;
 
 use crate::band::Band;
 use crate::commands::{self, Cmd, Run, Step};
+use crate::keymap::Keymap;
 use crate::reader::{ReaderState, ToolbarContext, render_message};
 use crate::shell::Shell;
 use crate::theme::{ActiveTokens as _, TextRole as _};
@@ -39,6 +42,9 @@ pub(crate) struct MessageWindow {
     closing: Cell<bool>,
     /// The message this window last marked read on showing it.
     auto_read: Option<MessageId>,
+    /// The folder picker of `move-to-folder` with no folder, open over this
+    /// window: its state and the rest of the pipeline to run after the pick.
+    picker: Option<(Entity<CommandState>, Vec<Step>)>,
     _observe: Subscription,
 }
 
@@ -119,6 +125,7 @@ impl MessageWindow {
                     focus,
                     closing: Cell::new(false),
                     auto_read: None,
+                    picker: None,
                     _observe: observe,
                 }
             })
@@ -160,9 +167,18 @@ impl MessageWindow {
             Ok(steps) => steps,
             Err(_) => return,
         };
+        // A pick (or any command) ends an open picker.
+        self.picker = None;
         for (i, step) in steps.iter().enumerate() {
             use Cmd::*;
             match step.cmd {
+                // Pick the folder here, in this window: handing the picker to
+                // the main window needs it raised, which a compositor may
+                // refuse (nothing would seem to happen).
+                MoveToFolder if step.arg.is_none() => {
+                    self.open_picker(steps[i + 1..].to_vec(), window, cx);
+                    return;
+                }
                 ScrollDown => self.reader.scroll_by(|_| LINE),
                 ScrollUp => self.reader.scroll_by(|_| -LINE),
                 PageDown => self.reader.scroll_by(|page| page),
@@ -267,7 +283,7 @@ impl Render for MessageWindow {
             self.id,
             &ToolbarContext {
                 focus: self.focus.clone(),
-                keymap,
+                keymap: keymap.clone(),
             },
             &mut |id| wanted.push(id),
             cx,
@@ -280,6 +296,7 @@ impl Render for MessageWindow {
             });
         }
 
+        let picker = self.render_picker(&store, &keymap, cx);
         let t = cx.tokens();
         let (bg, fg) = (t.colors.surface.app, t.colors.text.primary);
         let font = crate::theme::font(&t.typography.fonts.ui, cx);
@@ -316,7 +333,66 @@ impl Render for MessageWindow {
                         .child(message),
                 ),
             )
+            .children(picker)
             .into_any_element()
+    }
+}
+
+impl MessageWindow {
+    fn open_picker(&mut self, rest: Vec<Step>, window: &mut Window, cx: &mut Context<Self>) {
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        state.update(cx, |state, cx| state.focus(window, cx));
+        self.picker = Some((state, rest));
+        cx.notify();
+    }
+
+    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.take().is_some() {
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// The folder picker over the window: every folder but the message's
+    /// own, as the palette lists them. A row runs `move-to-folder PATH` and
+    /// the rest of the pipeline, back through [`Self::run_action`].
+    fn render_picker(
+        &self,
+        store: &MailStore,
+        keymap: &Keymap,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let (state, rest) = self.picker.as_ref()?;
+        let items = store
+            .mailboxes()
+            .iter()
+            .filter(|m| m.id != self.folder)
+            .map(|m| {
+                let path = crate::shell::folder_path(store, m.id).join("/");
+                let mut steps = vec![Step::with_arg(Cmd::MoveToFolder, path.clone())];
+                steps.extend(rest.iter().cloned());
+                crate::palette::row(keymap, path.into(), None, &commands::join(&steps), false)
+            });
+        let this = cx.entity().downgrade();
+        let palette = Command::new(state)
+            .group(CommandGroup::new().items(items))
+            .placeholder("Move to folder…")
+            .bordered(false)
+            .large()
+            .max_h(px(420.))
+            .on_cancel(move |window, cx| {
+                this.update(cx, |this, cx| this.close_picker(window, cx))
+                    .ok();
+            });
+        let this = cx.entity().downgrade();
+        Some(crate::palette::overlay(
+            palette,
+            move |window, cx| {
+                this.update(cx, |this, cx| this.close_picker(window, cx))
+                    .ok();
+            },
+            cx,
+        ))
     }
 }
 

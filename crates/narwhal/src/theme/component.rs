@@ -40,8 +40,10 @@ pub fn config(t: &Tokens) -> ThemeConfig {
 
     set("muted.background", c.surface.muted);
     set("muted.foreground", c.text.secondary);
-    // Ghost button and menu item hover.
-    set("accent.background", c.state.hover);
+    // Ghost button and menu item hover, and the palette's highlighted row:
+    // the selection tint, as the message list's selected row. The hover wash
+    // (4% ink) was too faint to find the palette's row on some screens.
+    set("accent.background", c.state.selected);
     set("accent.foreground", c.text.primary);
     set("primary.background", t.palette.accent);
     set("primary.foreground", c.text.on_accent);

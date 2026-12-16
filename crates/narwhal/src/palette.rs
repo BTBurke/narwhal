@@ -12,6 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::commands::{self, COMMANDS, Cmd, Run, Step};
+use crate::keymap::Keymap;
 use crate::shell::{Pane, Shell, folder_path};
 use crate::theme::{ActiveTokens as _, AppTheme, AppearanceSetting, TextRole as _};
 
@@ -92,51 +93,7 @@ impl Shell {
         pipeline: &str,
         checked: bool,
     ) -> CommandItem {
-        let keys = self.keymap.shortcut(pipeline);
-        // The command id and pipeline are searchable but not shown: the row
-        // reads as the name and its shortcut (ids belong in the docs).
-        let mut keywords = vec![SharedString::from(pipeline.to_owned())];
-        keywords.extend(keyword);
-        CommandItem::new()
-            .label(title.clone())
-            .keywords(keywords)
-            .action(Box::new(Run::new(pipeline.to_owned())))
-            .child(move |_, cx| {
-                let t = cx.tokens();
-                let menu = t.components.menu.clone();
-                let ui = t.typography.ui.clone();
-                h_flex()
-                    .w_full()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_role(&ui.body)
-                            .text_color(menu.text)
-                            .child(title.clone()),
-                    )
-                    .when(checked, |row| {
-                        row.child(
-                            Icon::new(gpui_kit::assets::IconName::Check)
-                                .size(px(14.))
-                                .text_color(menu.check),
-                        )
-                    })
-                    .when_some(keys.clone(), |row, keys| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .px_1p5()
-                                .rounded(t.shape.radius_sm)
-                                .bg(t.colors.surface.muted)
-                                .text_role(&ui.caption)
-                                .text_color(menu.shortcut)
-                                .child(keys),
-                        )
-                    })
-            })
+        row(&self.keymap, title, keyword, pipeline, checked)
     }
 
     fn palette_entries(&self, mode: &PaletteMode, cx: &App) -> (Vec<CommandGroup>, &'static str) {
@@ -235,13 +192,6 @@ impl Shell {
         let mode = self.palette_mode.as_ref()?;
         let (groups, placeholder) = self.palette_entries(mode, cx);
         let typing = matches!(mode, PaletteMode::Handle { .. });
-        let t = cx.tokens();
-        let (bg, border, scrim, radius) = (
-            t.components.menu.background,
-            t.components.menu.border,
-            t.colors.surface.scrim,
-            t.shape.radius_lg,
-        );
         let shell = cx.entity().downgrade();
         let palette = groups
             .into_iter()
@@ -262,45 +212,122 @@ impl Shell {
                     .ok();
             });
 
-        Some(
-            div()
-                .absolute()
-                .inset_0()
+        let dismiss = cx.entity().downgrade();
+        Some(overlay(
+            palette,
+            move |window, cx| {
+                dismiss
+                    .update(cx, |this, cx| this.close_palette(true, window, cx))
+                    .ok();
+            },
+            cx,
+        ))
+    }
+}
+
+/// One palette row: the name, a check when `checked`, and the shortcut of
+/// `pipeline`, which the row runs when picked.
+pub(crate) fn row(
+    keymap: &Keymap,
+    title: SharedString,
+    keyword: Option<SharedString>,
+    pipeline: &str,
+    checked: bool,
+) -> CommandItem {
+    let keys = keymap.shortcut(pipeline);
+    // The command id and pipeline are searchable but not shown: the row
+    // reads as the name and its shortcut (ids belong in the docs).
+    let mut keywords = vec![SharedString::from(pipeline.to_owned())];
+    keywords.extend(keyword);
+    CommandItem::new()
+        .label(title.clone())
+        .keywords(keywords)
+        .action(Box::new(Run::new(pipeline.to_owned())))
+        .child(move |_, cx| {
+            let t = cx.tokens();
+            let menu = t.components.menu.clone();
+            let ui = t.typography.ui.clone();
+            h_flex()
+                .w_full()
+                .gap_3()
                 .child(
                     div()
-                        .id("palette-scrim")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .bg(scrim)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| this.close_palette(true, window, cx)),
-                        ),
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_role(&ui.body)
+                        .text_color(menu.text)
+                        .child(title.clone()),
                 )
+                .when(checked, |row| {
+                    row.child(
+                        Icon::new(gpui_kit::assets::IconName::Check)
+                            .size(px(14.))
+                            .text_color(menu.check),
+                    )
+                })
+                .when_some(keys.clone(), |row, keys| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .px_1p5()
+                            .rounded(t.shape.radius_sm)
+                            .bg(t.colors.surface.muted)
+                            .text_role(&ui.caption)
+                            .text_color(menu.shortcut)
+                            .child(keys),
+                    )
+                })
+        })
+}
+
+/// The palette's frame over a window: a scrim (a click on it calls
+/// `dismiss`) and the box at the top that holds `palette`.
+pub(crate) fn overlay(
+    palette: impl IntoElement,
+    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let t = cx.tokens();
+    let (bg, border, scrim, radius) = (
+        t.components.menu.background,
+        t.components.menu.border,
+        t.colors.surface.scrim,
+        t.shape.radius_lg,
+    );
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            div()
+                .id("palette-scrim")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(scrim)
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx)),
+        )
+        .child(
+            h_flex()
+                .absolute()
+                .top(px(72.))
+                .left_0()
+                .right_0()
+                .justify_center()
                 .child(
-                    h_flex()
-                        .absolute()
-                        .top(px(72.))
-                        .left_0()
-                        .right_0()
-                        .justify_center()
-                        .child(
-                            div()
-                                .id("palette")
-                                .occlude()
-                                .w(px(WIDTH))
-                                .max_w_full()
-                                .mx_4()
-                                .p_1()
-                                .rounded(radius)
-                                .bg(bg)
-                                .border_1()
-                                .border_color(border)
-                                .shadow_lg()
-                                .child(palette),
-                        ),
+                    div()
+                        .id("palette")
+                        .occlude()
+                        .w(px(WIDTH))
+                        .max_w_full()
+                        .mx_4()
+                        .p_1()
+                        .rounded(radius)
+                        .bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .shadow_lg()
+                        .child(palette),
                 ),
         )
-    }
 }
