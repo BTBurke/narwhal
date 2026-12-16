@@ -27,6 +27,7 @@ mod shell;
 mod shell_commands;
 mod sidebar;
 mod theme;
+mod welcome_dialog;
 
 use std::rc::Rc;
 use std::time::Instant;

@@ -360,6 +360,8 @@ impl Shell {
             self.close_palette(true, window, cx);
         } else if self.problems.is_open() {
             self.dismiss_problem(window, cx);
+        } else if self.welcome.is_some() {
+            self.welcome_dismiss(window, cx);
         } else if self.connection_open {
             self.close_connection_details(cx);
         } else if self.settings_open {

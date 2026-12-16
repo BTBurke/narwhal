@@ -84,11 +84,13 @@ impl Shell {
                 } else {
                     self.status.sign_in_failed();
                 }
+                self.welcome_error = Some(format!("Sign-in failed: {reason}").into());
                 self.notify_user(format!("Sign-in failed: {reason}"), cx);
                 return;
             }
         };
         info!(did = %signed.did, "signed in");
+        self.welcome_error = None;
         let Some(config) = &self.comail else {
             return;
         };
@@ -187,6 +189,8 @@ impl Shell {
                 match result {
                     Ok(()) => {
                         info!("sign-out done");
+                        // Nobody is signed in: welcome again.
+                        this.welcome_dismissed = false;
                         this.notify_user("Signed out; the local mail is deleted", cx)
                     }
                     Err(reason) => {

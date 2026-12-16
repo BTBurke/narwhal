@@ -128,6 +128,13 @@ pub struct Shell {
     pub(crate) problem_focus: FocusHandle,
     /// A background send of the reports a failed send left on disk.
     pub(crate) reports_flushing: bool,
+    /// The welcome dialog's handle box, while the dialog is open.
+    pub(crate) welcome: Option<crate::welcome_dialog::Welcome>,
+    /// Why the last sign-in from the welcome dialog failed, shown under it.
+    pub(crate) welcome_error: Option<SharedString>,
+    /// "Not now": no welcome dialog for the rest of this run, until a
+    /// sign-out leaves nobody signed in again.
+    pub(crate) welcome_dismissed: bool,
     /// While a pipeline runs: the folder and position of the cursor when it
     /// started, so the next message can be selected after a move.
     pub(crate) settle_from: Option<(Option<MailboxId>, usize)>,
@@ -253,6 +260,9 @@ impl Shell {
             notice: None,
             notice_task: None,
             problems: Problems::new(),
+            welcome: None,
+            welcome_error: None,
+            welcome_dismissed: false,
             problem_focus: cx.focus_handle(),
             reports_flushing: false,
             settle_from: None,
@@ -272,7 +282,7 @@ impl Shell {
         if let Some(account) = account {
             this.attach_account(account, cx);
         } else if this.comail.is_some() {
-            this.notice = Some("Not signed in: open the palette and run “Sign in…”".into());
+            this.notice = Some("Not signed in: use “Sign in” at the top right".into());
         }
         // Relative sync times (every 30 s) and the offline retry countdown
         // (every second while offline), not a per-frame timer.
@@ -752,33 +762,58 @@ impl Shell {
                     .tooltip(|window, cx| Tooltip::new("Search isn't built yet").build(window, cx)),
             )
             .child(div().flex_1())
-            .child(
-                h_flex().flex_none().h_full().gap_2().pr_3().child(
-                    h_flex()
-                        .gap_2()
-                        .pl_2()
-                        .child(
-                            div()
-                                .flex_none()
-                                .size(px(34.))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(hsla(
-                                    avatar_hue,
-                                    f32::from(tone.saturation) / 100.,
-                                    f32::from(tone.lightness) / 100.,
-                                    1.,
-                                ))
-                                .text_color(tone.text)
-                                .text_size(ui.caption.size)
-                                .font_weight(ui.caption.strong())
-                                .child(initials),
-                        )
-                        .child(div().text_role(&ui.body).child(handle)),
-                ),
-            )
+            // Nobody signed in: the account's place is a button that brings
+            // the welcome dialog back (after "Not now" or Esc).
+            .when(self.comail.is_some() && self.account.is_none(), |bar| {
+                bar.child(
+                    h_flex().flex_none().h_full().items_center().pr_3().child(
+                        h_flex()
+                            .id("title-sign-in")
+                            .h(px(32.))
+                            .px_3()
+                            .gap_2()
+                            .items_center()
+                            .rounded(radius)
+                            .border_1()
+                            .border_color(tb.control_border)
+                            .text_color(tb.text)
+                            .text_role(&ui.body)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(tb.control_hover))
+                            .child("Sign in")
+                            .on_click(cx.listener(|this, _, _, cx| this.open_welcome(cx))),
+                    ),
+                )
+            })
+            .when(self.comail.is_none() || self.account.is_some(), |bar| {
+                bar.child(
+                    h_flex().flex_none().h_full().gap_2().pr_3().child(
+                        h_flex()
+                            .gap_2()
+                            .pl_2()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(34.))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(hsla(
+                                        avatar_hue,
+                                        f32::from(tone.saturation) / 100.,
+                                        f32::from(tone.lightness) / 100.,
+                                        1.,
+                                    ))
+                                    .text_color(tone.text)
+                                    .text_size(ui.caption.size)
+                                    .font_weight(ui.caption.strong())
+                                    .child(initials),
+                            )
+                            .child(div().text_role(&ui.body).child(handle)),
+                    ),
+                )
+            })
     }
 
     /// Folder status on the left, connection status and view controls on the
@@ -1127,6 +1162,7 @@ impl Render for Shell {
             .children(self.render_settings_menu(window, cx))
             .children(self.render_connection_details(cx))
             .children(self.render_palette(cx))
+            .children(self.render_welcome_dialog(window, cx))
             .children(self.render_problem_dialog(cx))
     }
 }
