@@ -61,7 +61,7 @@ SSH alias `github-narwhal`):
 | Platform | Package | Built on | Notes |
 |---|---|---|---|
 | Linux x86_64 | `.tar.gz`: binary, icon, desktop entry, `install.sh` into `~/.local` | `ubuntu-22.04` | glibc 2.35+; system Vulkan, Wayland/X11, fontconfig, xkbcommon. No AppImage (needs FUSE2) |
-| macOS arm64 | `.dmg` with `Narwhal.app`, ad-hoc signed, not notarized | `macos-14` | Gatekeeper: Open Anyway once; the Keychain asks again after each update |
+| macOS arm64 | `.dmg` with `Narwhal.app`, ad-hoc signed, not notarized | `macos-latest` | Gatekeeper: Open Anyway once; the Keychain asks again after each update |
 | Windows x86_64 | `.zip` with `narwhal.exe` (static CRT) | `windows-latest` | SmartScreen: More info → Run anyway. Never tested before the alpha |
 
 The packaging is in `scripts/package/` (each package carries a README for testers). The app icon is

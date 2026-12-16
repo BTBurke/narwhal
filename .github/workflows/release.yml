@@ -71,7 +71,7 @@ jobs:
   macos:
     needs: version
     # Apple Silicon only for the alpha.
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       NARWHAL_VERSION: ${{ needs.version.outputs.version }}
       MACOSX_DEPLOYMENT_TARGET: "13.0"
