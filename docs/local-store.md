@@ -37,6 +37,11 @@ directory. Signing in as another account while one is signed in only switches wh
 app reads and writes: both stay on the device (say, a personal and a work account) until one is
 signed out. One account at a time for now; several signed in at once comes later.
 
+Beside them, `identity.json` and `avatar` keep the account's Atmosphere handle, display name and
+profile picture (from the DID document and the `app.bsky.actor.profile/self` record on the PDS),
+so the status bar shows them at launch; the worker fetches them again at each start, and the
+picture only when its blob CID changed (`crates/narwhal/src/identity.rs`).
+
 Why two files: bodies are most of the bytes and never change once written. Kept apart, the state
 file stays small and quick to back up, vacuum or rebuild, and a 15 MB newsletter doesn't go through
 the state file's WAL.

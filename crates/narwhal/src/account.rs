@@ -42,6 +42,8 @@ pub enum AccountEvent {
     Sync(SyncEvent),
     /// The worker could not start. A short, safe reason.
     Failed(String),
+    /// The account's handle, name and avatar, fetched again.
+    Identity(crate::identity::Identity),
 }
 
 /// The sign-in server this launch uses ([`crate::build_info::server_url`]). With one, the
@@ -267,7 +269,8 @@ impl Config {
 
     /// The account a sign-in just made.
     pub fn account(&self, signed: SignedIn) -> Result<Account, String> {
-        let cache = Cache::open(self.accounts_dir.join(&signed.did), &signed.did)
+        let dir = self.accounts_dir.join(&signed.did);
+        let cache = Cache::open(&dir, &signed.did)
             .map_err(|error| format!("the local store could not be opened: {error}"))?;
         Ok(Account {
             sign_in: Arc::clone(&self.sign_in),
@@ -276,6 +279,8 @@ impl Config {
             cache,
             projection: Projection::new(),
             owner: OwnerState::new(),
+            // Last launch's, until the worker fetches it again.
+            identity: crate::identity::load(&dir),
         })
     }
 
@@ -437,6 +442,7 @@ pub struct Account {
     cache: Cache,
     projection: Projection,
     owner: OwnerState,
+    identity: Option<crate::identity::Identity>,
 }
 
 impl Account {
@@ -471,6 +477,7 @@ impl Account {
             cache,
             projection,
             owner,
+            identity,
         } = self;
         let (events, receiver) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel::<()>();
@@ -519,6 +526,7 @@ impl Account {
             cache,
             projection,
             owner,
+            identity,
             events: Some(receiver),
             changes: None,
             stop,
@@ -535,6 +543,8 @@ pub struct Session {
     cache: Cache,
     projection: Projection,
     owner: OwnerState,
+    /// The handle, name and avatar: cached, then fetched again.
+    identity: Option<crate::identity::Identity>,
     events: Option<mpsc::UnboundedReceiver<AccountEvent>>,
     /// Wakes the worker to push queued changes, once it is open.
     changes: Option<Changes>,
@@ -544,6 +554,15 @@ pub struct Session {
 }
 
 impl Session {
+    /// The account's handle, name and avatar, once known.
+    pub fn identity(&self) -> Option<&crate::identity::Identity> {
+        self.identity.as_ref()
+    }
+
+    pub fn set_identity(&mut self, identity: crate::identity::Identity) {
+        self.identity = Some(identity);
+    }
+
     /// Re-project after a sync, and refresh the owner's address when something
     /// it depends on changed (the sender and heuristic sources can change).
     pub fn project(
@@ -748,6 +767,7 @@ impl Session {
             cache,
             projection: Projection::new(),
             owner: OwnerState::new(),
+            identity: None,
             events: None,
             changes: None,
             stop,
@@ -817,6 +837,27 @@ async fn worker(
             return;
         }
     };
+    // The handle and avatar, alongside the sync. A failure keeps the cached
+    // one (or the initials); the next start tries again.
+    {
+        let (did, dir, http, events) = (
+            did.clone(),
+            accounts_dir.join(&did),
+            http.clone(),
+            events.clone(),
+        );
+        tokio::spawn(async move {
+            match crate::identity::refresh(&did, &dir, &http).await {
+                Ok(identity) => {
+                    debug!(identity = ?identity, "identity refreshed");
+                    let _ = events.send(AccountEvent::Identity(identity));
+                }
+                Err(error) => {
+                    warn!(error = %format!("{error:#}"), "could not refresh the identity")
+                }
+            }
+        });
+    }
     // Resolving the mailbox host needs the network: a failure is retried
     // with backoff (sign-out or quit ends the wait), never shown.
     let mut delay = Duration::from_secs(5);
@@ -1040,6 +1081,7 @@ mod tests {
             cache,
             projection: Projection::new(),
             owner: OwnerState::new(),
+            identity: None,
         }
     }
 

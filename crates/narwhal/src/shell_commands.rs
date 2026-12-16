@@ -84,6 +84,7 @@ impl Shell {
             || self.welcome_wanted()
             || self.settings_open
             || self.connection_open
+            || self.account_menu_open
             || self.search.focused(window, cx)
     }
 
@@ -396,6 +397,8 @@ impl Shell {
             self.onboarding_dismiss(window, cx);
         } else if self.welcome.is_some() {
             self.welcome_dismiss(window, cx);
+        } else if self.account_menu_open {
+            self.close_account_menu(cx);
         } else if self.connection_open {
             self.close_connection_details(cx);
         } else if self.settings_open {

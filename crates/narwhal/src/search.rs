@@ -822,7 +822,6 @@ impl Shell {
             .id("search")
             .relative()
             .flex_1()
-            .max_w(px(560.))
             .min_w(px(120.))
             .h(px(38.))
             .pl_3()

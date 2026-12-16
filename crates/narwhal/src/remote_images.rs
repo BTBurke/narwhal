@@ -193,7 +193,7 @@ fn fetch(url: &str) -> anyhow::Result<(Arc<RenderImage>, u32, u32)> {
 
 /// The image type from its first bytes. SVG (scriptable, and a different
 /// renderer) and anything unknown are refused.
-fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
+pub(crate) fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some(ImageFormat::Png)
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {

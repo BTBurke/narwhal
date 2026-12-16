@@ -47,7 +47,27 @@ impl Shell {
         let row_radius = t.shape.radius_sm;
         let bottom = t.density.status_bar_height + px(6.);
         let server = self.comail.as_ref().map(|config| config.server_url());
-        let details = self.status.details(Instant::now(), server);
+        let mut details = self.status.details(Instant::now(), server);
+        // Who is signed in, and the mailbox's address, before the connection.
+        let mut who = Vec::new();
+        if let Some(handle) = self
+            .account
+            .as_ref()
+            .and_then(|account| account.identity())
+            .and_then(|identity| identity.profile.handle.as_ref())
+        {
+            who.push(crate::connection_status::Detail {
+                label: "Signed in as",
+                value: format!("@{handle}"),
+            });
+        }
+        if self.account.is_some() {
+            who.push(crate::connection_status::Detail {
+                label: "Mail address",
+                value: self.mail_address_label().to_string(),
+            });
+        }
+        details.splice(0..0, who);
 
         let body = v_flex().children(details.into_iter().map(|detail| {
             h_flex()

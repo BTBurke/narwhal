@@ -86,6 +86,8 @@ pub struct Shell {
     pub(crate) settings_open: bool,
     /// The connection details popover in the status bar is open.
     pub(crate) connection_open: bool,
+    /// The mail account picker's menu (top of the folder list).
+    pub(crate) account_menu_open: bool,
     /// The connection and sync status the status bar widget renders.
     pub(crate) status: ConnectionStatus,
     /// Refreshes the widget's relative times and retry countdown.
@@ -275,6 +277,7 @@ impl Shell {
             sidebar_overlay: false,
             settings_open: false,
             connection_open: false,
+            account_menu_open: false,
             status: ConnectionStatus::new(),
             status_task: None,
             list_state: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -433,6 +436,12 @@ impl Shell {
                 cx.notify();
             }
             AccountEvent::Failed(message) => self.notify_user(message, cx),
+            AccountEvent::Identity(identity) => {
+                if let Some(account) = &mut self.account {
+                    account.set_identity(identity);
+                }
+                cx.notify();
+            }
             AccountEvent::Sync(event) => {
                 self.status.apply(&event, Instant::now());
                 cx.notify();
@@ -758,39 +767,6 @@ impl Shell {
         let tb = t.components.title_bar.clone();
         let ui = t.typography.ui.clone();
         let radius = t.shape.radius_md;
-        let me = self.store.me();
-        let source = self
-            .account
-            .as_ref()
-            .map(|account| account.owner_source())
-            .unwrap_or(mailcache::AddressSource::Unknown);
-        let handle: SharedString = match &me.atproto {
-            Some(at) => format!("@{}", at.handle).into(),
-            None if self.comail.is_none() => me.email.clone().into(),
-            None => match source {
-                mailcache::AddressSource::Config | mailcache::AddressSource::Sender
-                    if !me.email.is_empty() =>
-                {
-                    me.email.clone().into()
-                }
-                mailcache::AddressSource::Heuristic if !me.email.is_empty() => {
-                    format!("{} (guessed)", me.email).into()
-                }
-                _ => "address unknown".into(),
-            },
-        };
-        let initials: SharedString = me
-            .name
-            .split_whitespace()
-            .filter_map(|w| w.chars().next())
-            .take(2)
-            .collect::<String>()
-            .into();
-        let avatar_hue = me
-            .atproto
-            .as_ref()
-            .map_or(0.58, |at| f32::from(at.avatar_hue) / 360.);
-        let tone = t.avatar;
 
         // The brand sits over the sidebar so the search lines up with the
         // list, as in the approved comp.
@@ -818,10 +794,29 @@ impl Shell {
                             .text_color(tb.icon)
                     })),
             )
-            .child(self.render_search_box(window, cx))
-            .child(div().flex_1())
+            // The search spans the message list's column: as wide as the
+            // list pane when the reader is beside it, else the rest of the
+            // band. So it is never short on a small screen, and lines up
+            // with what it searches.
+            .map(|bar| {
+                let column = h_flex().h_full().items_center().pr_3();
+                match self.search_column_width(window, cx) {
+                    Some(w) => bar
+                        .child(
+                            column
+                                .flex_none()
+                                .w(w)
+                                .child(self.render_search_box(window, cx)),
+                        )
+                        .child(div().flex_1()),
+                    None => bar.child(column.flex_1().child(self.render_search_box(window, cx))),
+                }
+            })
             // Nobody signed in: the account's place is a button that brings
             // the welcome dialog back (after "Not now" or Esc).
+            // The account's place: the mail account is named at the top of
+            // the folder list and the Atmosphere identity in the status bar,
+            // so the band keeps only "Sign in" for when nobody is.
             .when(self.comail.is_some() && self.account.is_none(), |bar| {
                 bar.child(
                     h_flex().flex_none().h_full().items_center().pr_3().child(
@@ -840,35 +835,6 @@ impl Shell {
                             .hover(|s| s.bg(tb.control_hover))
                             .child("Sign in")
                             .on_click(cx.listener(|this, _, _, cx| this.open_welcome(cx))),
-                    ),
-                )
-            })
-            .when(self.comail.is_none() || self.account.is_some(), |bar| {
-                bar.child(
-                    h_flex().flex_none().h_full().gap_2().pr_3().child(
-                        h_flex()
-                            .gap_2()
-                            .pl_2()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(px(34.))
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(hsla(
-                                        avatar_hue,
-                                        f32::from(tone.saturation) / 100.,
-                                        f32::from(tone.lightness) / 100.,
-                                        1.,
-                                    ))
-                                    .text_color(tone.text)
-                                    .text_size(ui.caption.size)
-                                    .font_weight(ui.caption.strong())
-                                    .child(initials),
-                            )
-                            .child(div().text_role(&ui.body).child(handle)),
                     ),
                 )
             })
@@ -938,6 +904,8 @@ impl Shell {
             };
             (self.status.label(now), tone)
         });
+        let identity = self.status_identity();
+        let avatar_tone = t.avatar;
         let control = move |id: &'static str| {
             h_flex()
                 .id(id)
@@ -1017,8 +985,132 @@ impl Shell {
                                 })
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx))),
-                    ),
+                    )
+                    // The Atmosphere account, last: its avatar and handle.
+                    // Clicking opens the connection details, which name the
+                    // mail address too.
+                    .when_some(identity, |row, identity| {
+                        let tooltip: SharedString =
+                            format!("Signed in as {}", identity.handle).into();
+                        let avatar = match identity.avatar {
+                            Some(image) => img(image)
+                                .flex_none()
+                                .size(px(18.))
+                                .rounded_full()
+                                .into_any_element(),
+                            None => div()
+                                .flex_none()
+                                .size(px(18.))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(hsla(
+                                    identity.hue,
+                                    f32::from(avatar_tone.saturation) / 100.,
+                                    f32::from(avatar_tone.lightness) / 100.,
+                                    1.,
+                                ))
+                                .text_color(avatar_tone.text)
+                                .text_size(px(10.))
+                                .font_weight(ui.caption.strong())
+                                .child(identity.initials)
+                                .into_any_element(),
+                        };
+                        let handle = div().text_color(sb.text).child(identity.handle);
+                        // The demo's identity is only shown; a real one
+                        // opens the connection details.
+                        if self.comail.is_none() {
+                            return row.child(
+                                h_flex()
+                                    .h_full()
+                                    .px_2()
+                                    .gap_1p5()
+                                    .child(avatar)
+                                    .child(handle),
+                            );
+                        }
+                        row.child(
+                            control("identity")
+                                .child(avatar)
+                                .child(handle)
+                                .when(self.connection_open, |c| c.bg(hover))
+                                .when(!self.connection_open, |c| {
+                                    c.tooltip(move |window, cx| {
+                                        Tooltip::new(tooltip.clone()).build(window, cx)
+                                    })
+                                })
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.toggle_connection_details(cx)
+                                    }),
+                                ),
+                        )
+                    }),
             )
+    }
+
+    /// The mailbox's own address as the app knows it, and how sure it is.
+    pub(crate) fn mail_address_label(&self) -> SharedString {
+        let me = self.store.me();
+        if self.comail.is_none() {
+            return me.email.clone().into();
+        }
+        let source = self
+            .account
+            .as_ref()
+            .map(|account| account.owner_source())
+            .unwrap_or(mailcache::AddressSource::Unknown);
+        match source {
+            mailcache::AddressSource::Config | mailcache::AddressSource::Sender
+                if !me.email.is_empty() =>
+            {
+                me.email.clone().into()
+            }
+            mailcache::AddressSource::Heuristic if !me.email.is_empty() => {
+                format!("{} (guessed)", me.email).into()
+            }
+            _ => "address unknown".into(),
+        }
+    }
+
+    /// The Atmosphere identity for the status bar: the signed-in account's,
+    /// or the demo's with synthetic mail. `None` while signed out, and until
+    /// a first sign-in's handle is fetched.
+    fn status_identity(&self) -> Option<StatusIdentity> {
+        if self.comail.is_none() {
+            let at = self.store.me().atproto.as_ref()?;
+            return Some(StatusIdentity {
+                handle: format!("@{}", at.handle).into(),
+                initials: initials_of(&self.store.me().name),
+                hue: f32::from(at.avatar_hue) / 360.,
+                avatar: None,
+            });
+        }
+        let account = self.account.as_ref()?;
+        let identity = account.identity()?;
+        let handle = identity.profile.handle.as_ref()?;
+        let name = identity.profile.display_name.as_deref().unwrap_or(handle);
+        Some(StatusIdentity {
+            handle: format!("@{handle}").into(),
+            initials: initials_of(name),
+            hue: crate::account_picker::account_hue(handle),
+            avatar: identity.avatar.clone(),
+        })
+    }
+
+    /// The list pane's width, for the band's search column; `None` when the
+    /// list fills the window (no docked reader).
+    fn search_column_width(&self, window: &Window, cx: &App) -> Option<Pixels> {
+        if !self.reader_docked(window) {
+            return None;
+        }
+        let laid_out = self.panes.read(cx).sizes().get(1).copied();
+        Some(
+            laid_out
+                .filter(|w| px_f32(*w) > 0.)
+                .unwrap_or(px(self.list_target(window))),
+        )
     }
 
     fn render_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1256,6 +1348,7 @@ impl Render for Shell {
             .child(self.render_status_bar(window, cx))
             .children(self.render_settings_menu(window, cx))
             .children(self.render_connection_details(cx))
+            .children(self.render_account_menu(cx))
             .children(self.render_palette(cx))
             .children(self.render_welcome_dialog(window, cx))
             .children(self.render_empty_trash_dialog(window, cx))
@@ -1328,4 +1421,24 @@ pub(crate) fn group_thousands(n: u32) -> String {
         out.push(c);
     }
     out
+}
+
+/// What the status bar draws for the Atmosphere account.
+struct StatusIdentity {
+    handle: SharedString,
+    initials: SharedString,
+    /// For the initials' circle, 0 to 1.
+    hue: f32,
+    avatar: Option<std::sync::Arc<RenderImage>>,
+}
+
+/// Up to two initials: the first letters of the name's words, else of the
+/// handle's first label.
+fn initials_of(name: &str) -> SharedString {
+    let words: String = name
+        .split(|c: char| c.is_whitespace() || c == '.')
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .collect();
+    words.to_uppercase().into()
 }

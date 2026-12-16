@@ -182,12 +182,17 @@ impl Shell {
             );
         }
 
-        v_flex()
-            .id("sidebar")
-            .size_full()
-            .py_2()
-            .gap_px()
-            .overflow_y_scroll()
-            .children(items)
+        // The mail account picker stays put; the folders scroll under it.
+        let header = self.render_account_header(cx);
+        v_flex().size_full().children(header).child(
+            v_flex()
+                .id("sidebar")
+                .flex_1()
+                .min_h_0()
+                .py_2()
+                .gap_px()
+                .overflow_y_scroll()
+                .children(items),
+        )
     }
 }

@@ -147,7 +147,7 @@ components:
 
 **Creative North Star: "The Weather Chart Under an Open Sky"**
 
-The account's sky sits over the mail. One committed deep-sky band runs the full width of the window and carries the mark, search and the signed-in ATproto account. Everything under it is a calm working surface: a pale sky-tinted folder sidebar, then a cloud-white list and reader ruled with fine chart-blue hairlines, the way an aviation weather chart is ruled. A thin status bar in the sidebar's tint closes the window at the bottom and carries the folder's counts and the view controls. Dawn coral is the only warm colour and it means one thing: unread.
+The account's sky sits over the mail. One committed deep-sky band runs the full width of the window and carries the mark and search; the search spans the message list's column, so it lines up with what it searches and is never short. Everything under it is a calm working surface: a pale sky-tinted folder sidebar, then a cloud-white list and reader ruled with fine chart-blue hairlines, the way an aviation weather chart is ruled. A thin status bar in the sidebar's tint closes the window at the bottom and carries the folder's counts, the view controls and, at the far right, the signed-in Atmosphere identity (avatar and handle). The mail account the window shows is named at the top of the folder list, pinned above the folders with its colour dot; it is the account picker, and the colour will mark each account's mail in a unified inbox. Dawn coral is the only warm colour and it means one thing: unread.
 
 The system is dense and quiet. It is a working tool open all day, so hierarchy comes from weight and position, not from size jumps, colour blocks or ornament. One sans (Inter) does everything. Surfaces are flat; depth is tonal (band, chrome, ground) and every division is a 1px line.
 
@@ -156,6 +156,7 @@ The system is also data. Every visual value is a token in a theme file that a us
 **Key Characteristics:**
 - One full-width band in the account's colour; the only saturated block in the window.
 - Folder status and view controls live in a quiet 28px status bar, not the band.
+- Two identities, two places: the mail account at the top of the folder list, the Atmosphere account (avatar, handle) at the status bar's right end.
 - Calm, near-white working ground with blue-tinted hairlines between rows.
 - Coral reserved for unread marks; blue for interaction and identity.
 - One family (Inter 400–700, bundled), hierarchy by weight.
@@ -167,7 +168,7 @@ The system is also data. Every visual value is a token in a theme file that a us
 A blue world: navy band, sky-tinted chrome, cloud-white ground, one coral accent for attention. Values below are the resolved built-in themes (`crates/narwhal/themes/light.json`, `dark.json`); the frontmatter lists the light theme first and the dark theme under `night-` names.
 
 ### Primary
-- **Deep Sky Band** (palette `band`): the title band behind the mark, search and account; also the selected-folder pill in the light sidebar (`chromeSelected: "$band"`), so the current folder reads as a piece of the sky. Text on it is white (`bandInk`).
+- **Deep Sky Band** (palette `band`): the title band behind the mark and search; also the selected-folder pill in the light sidebar (`chromeSelected: "$band"`), so the current folder reads as a piece of the sky. Text on it is white (`bandInk`).
 - **Chart Blue** (palette `accent`): interaction. Focus rings, links, selected-row tint when derived, primary buttons in projected stock widgets, and the reader's quote rule (mixed 45% into the ground). In dark it lifts to **Steel Blue**.
 
 ### Secondary

@@ -4,6 +4,7 @@
 mod account;
 mod account_commands;
 mod account_dialog;
+mod account_picker;
 mod assets;
 mod band;
 mod build_info;
@@ -14,6 +15,7 @@ mod drag;
 mod eml;
 mod empty;
 mod empty_trash_dialog;
+mod identity;
 mod keymap;
 mod layout_state;
 mod mail_body;
