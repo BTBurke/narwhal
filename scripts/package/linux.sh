@@ -16,6 +16,7 @@ rsvg-convert -w 256 -h 256 "$root/brand/narwhal-app-icon.svg" -o "$stage/$dir/at
 install -m 0644 "$here/at.narwhal.Narwhal.desktop" "$stage/$dir/"
 install -m 0755 "$here/install-linux.sh" "$stage/$dir/install.sh"
 install -m 0644 "$here/README-linux.txt" "$stage/$dir/README.txt"
+install -m 0644 "$root/LICENSE" "$stage/$dir/LICENSE"
 
 mkdir -p "$out"
 tar -C "$stage" -czf "$out/$dir.tar.gz" "$dir"

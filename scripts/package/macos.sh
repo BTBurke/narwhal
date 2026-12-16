@@ -40,6 +40,7 @@ codesign --verify --strict "$app"
 codesign --display --requirements - "$app" 2>&1 | sed -n 's/^designated => /designated requirement: /p'
 
 cp "$here/README-macos.txt" "$stage/dmg/README.txt"
+cp "$root/LICENSE" "$stage/dmg/LICENSE.txt"
 ln -s /Applications "$stage/dmg/Applications"
 mkdir -p "$out"
 dmg=$out/narwhal-$name-macos-arm64.dmg

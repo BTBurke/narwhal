@@ -130,6 +130,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "stage/$name", dist | Out-Null
           Copy-Item target/release/narwhal.exe "stage/$name/"
           Copy-Item scripts/package/README-windows.txt "stage/$name/README.txt"
+          Copy-Item LICENSE "stage/$name/LICENSE.txt"
           Compress-Archive -Path "stage/$name" -DestinationPath "dist/$name.zip"
       - uses: actions/upload-artifact@v4
         with:
