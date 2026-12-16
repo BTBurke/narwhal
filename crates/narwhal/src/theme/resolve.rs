@@ -245,9 +245,9 @@ fn derive_components(c: &Colors, p: &Palette) -> Components {
             search_background: alpha(band_text, 0.10),
             search_text: band_text,
             search_placeholder: band_secondary,
-            // Amber: it pops on the band, and stays clear of the coral
-            // that means unread. Shown only in keyboard mode.
-            pane_focus: ensure(rgb("#ffb224"), &[band], 3.0),
+            // Bright yellow: it pops on the band, and stays clear of the
+            // coral that means unread. Shown only in keyboard mode.
+            pane_focus: ensure(rgb("#ffdd00"), &[band], 3.0),
         },
         sidebar: SidebarTokens {
             background: chrome,

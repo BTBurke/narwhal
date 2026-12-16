@@ -1168,7 +1168,11 @@ impl Shell {
                 Pane::Reader => 2,
             };
             let width = *sizes.get(i)?;
-            (width > 0.).then(|| (sizes[..i].iter().sum::<f32>(), width))
+            // The last pane (the reader, or the list without one) takes the
+            // rest of the window, wider than its recorded size: run to the
+            // edge.
+            let last = pane == Pane::Reader || (pane == Pane::List && !reader_docked);
+            (width > 0.).then(|| (sizes[..i].iter().sum::<f32>(), (!last).then_some(width)))
         });
         let overlay = div()
             .absolute()
@@ -1178,15 +1182,12 @@ impl Shell {
             .h(px(FOCUS_STRIP))
             .bg(strip.rest)
             .when_some(lit, |o, (left, width)| {
-                o.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(px(left))
-                        .w(px(width))
-                        .h_full()
-                        .bg(strip.focused),
-                )
+                let segment = div().absolute().top_0().left(px(left)).h_full();
+                let segment = match width {
+                    Some(w) => segment.w(px(w)),
+                    None => segment.right_0(),
+                };
+                o.child(segment.bg(strip.focused))
             });
 
         let panes = h_resizable("panes")
