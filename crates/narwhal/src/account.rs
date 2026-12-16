@@ -731,6 +731,31 @@ impl Session {
         }
         result
     }
+
+    /// A session over `cache` for tests that drive a write path without a
+    /// sync worker.
+    #[cfg(test)]
+    pub(crate) fn for_test(cache: Cache) -> Self {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let sign_in = Arc::new(
+            SignIn::new(
+                "https://mail.example.com",
+                Arc::new(signin::MemoryStorage::new()),
+            )
+            .expect("test sign-in"),
+        );
+        let (stop, _stopped) = oneshot::channel();
+        Self {
+            sign_in,
+            cache,
+            projection: Projection::new(),
+            owner: OwnerState::new(),
+            events: None,
+            changes: None,
+            stop,
+            thread: None,
+        }
+    }
 }
 
 fn runtime() -> Option<tokio::runtime::Runtime> {

@@ -86,6 +86,7 @@ define_commands! {
         NotSpam "not-spam" "Not spam (move to Inbox)";
         MoveToFolder "move-to-folder" "Move to folder…" arg Folder;
         PermanentDelete "permanent-delete" "Delete permanently";
+        EmptyTrash "empty-trash" "Empty Trash…";
     }
     "Selection" {
         NextMessage "next-message" "Next message";

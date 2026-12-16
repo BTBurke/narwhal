@@ -25,6 +25,7 @@ Without one, the palette asks for it.
 | `not-spam` | Not spam (move to Inbox) |  |
 | `move-to-folder` | Move to folder… | a folder path |
 | `permanent-delete` | Delete permanently |  |
+| `empty-trash` | Empty Trash… |  |
 
 ## Selection
 

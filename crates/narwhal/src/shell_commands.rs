@@ -13,9 +13,10 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use fixtures::{MailboxId, MailboxRole, MessageId};
+use fixtures::{MailStore, MailboxId, MailboxRole, MessageId};
 use gpui_kit::*;
 
+use crate::account::Session;
 use crate::commands::{self, ArgKind, Cmd, Run, Step};
 use crate::keymap::Keymap;
 use crate::message_list::selection::ClickKind;
@@ -204,6 +205,7 @@ impl Shell {
                 self.move_targets(to)
             }
             PermanentDelete => self.edit_targets(Edit::Delete),
+            EmptyTrash => self.open_empty_trash(window, cx),
 
             NextMessage => self.step_cursor(1, ClickKind::Replace),
             PreviousMessage => self.step_cursor(-1, ClickKind::Replace),
@@ -377,6 +379,8 @@ impl Shell {
             self.close_palette(true, window, cx);
         } else if self.problems.is_open() {
             self.dismiss_problem(window, cx);
+        } else if self.empty_trash.is_some() {
+            self.dismiss_empty_trash(window, cx);
         } else if self.onboarding.is_some() {
             self.onboarding_dismiss(window, cx);
         } else if self.welcome.is_some() {
@@ -401,6 +405,27 @@ impl Shell {
         self.store.mailbox_by_role(role).id
     }
 
+    /// Delete every message in Trash through the normal write path: the same
+    /// change `permanent-delete` queues, one write per message present when
+    /// the dialog is confirmed. Tells the user how many were deleted.
+    pub(crate) fn confirm_empty_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.empty_trash.take().is_none() {
+            return;
+        }
+        self.pane_focus(Pane::List).focus(window, cx);
+        let ids = trash_messages(&self.store);
+        let count = ids.len();
+        let result = self.edit_ids(ids, Edit::Delete);
+        self.settle(cx);
+        match result {
+            Ok(_) => {
+                let noun = if count == 1 { "message" } else { "messages" };
+                self.notify_user(format!("Permanently deleted {count} {noun} from Trash"), cx);
+            }
+            Err(reason) => self.notify_user(format!("empty-trash: {reason}"), cx),
+        }
+    }
+
     fn targets(&self) -> Result<Vec<MessageId>, String> {
         if let Some(id) = self.target_override {
             return Ok(vec![id]);
@@ -419,71 +444,26 @@ impl Shell {
     /// `.eml`) is changed in memory.
     fn edit_targets(&mut self, edit: Edit) -> StepResult {
         let ids = self.targets()?;
-        let (remote, local): (Vec<MessageId>, Vec<MessageId>) = ids
-            .into_iter()
-            .filter(|&id| self.store.exists(id))
-            .partition(|&id| self.account.as_ref().is_some_and(|a| a.owns(id)));
+        self.edit_ids(ids, edit)
+    }
 
-        if !local.is_empty() {
+    /// Apply `edit` to exact messages, for commands that choose their own
+    /// targets (`empty-trash`) as well as the selection.
+    fn edit_ids(&mut self, ids: Vec<MessageId>, edit: Edit) -> StepResult {
+        let outcome = {
             let store = Rc::make_mut(&mut self.store);
-            let mut changed = false;
-            for id in local {
-                changed |= match edit {
-                    Edit::Seen(seen) => store.set_seen(id, seen),
-                    Edit::Flagged(flagged) => store.set_flagged(id, flagged),
-                    Edit::Move(to) => store.move_to(id, to),
-                    Edit::Delete => store.destroy(id),
-                };
-            }
-            if changed {
-                self.store_changed();
-            }
-        }
-
-        if remote.is_empty() {
-            return Ok(Flow::Continue);
-        }
-        let change = match edit {
-            Edit::Seen(seen) => comail::intent::Change::keyword("$seen", seen),
-            Edit::Flagged(flagged) => comail::intent::Change::keyword("$flagged", flagged),
-            Edit::Move(to) => {
-                let folder = self
-                    .account
-                    .as_ref()
-                    .and_then(|account| account.folder_id(to))
-                    .ok_or("that folder isn't in your comail mailbox")?;
-                comail::intent::Change::move_to(folder)
-            }
-            Edit::Delete => comail::intent::Change::delete(),
+            apply_edit(store, self.account.as_mut(), ids, edit)
         };
-        let mut queued = 0;
-        let mut failed = None;
-        for id in remote {
-            // Nothing to write when it's already so: every write is two
-            // permanent records.
-            let message = self.store.message(id);
-            let already = match edit {
-                Edit::Seen(seen) => message.flags.seen == seen,
-                Edit::Flagged(flagged) => message.flags.flagged == flagged,
-                Edit::Move(to) => message.mailbox == to,
-                Edit::Delete => false,
-            };
-            if already {
-                continue;
-            }
-            let account = self.account.as_mut().expect("partitioned by account");
-            match account.submit(id, &change) {
-                Ok(()) => queued += 1,
-                Err(reason) => failed = Some(reason),
-            }
+        if outcome.changed {
+            self.store_changed();
         }
-        if queued > 0 {
+        if outcome.queued {
             if let Some(account) = &self.account {
                 account.push();
             }
             self.reproject_now();
         }
-        match failed {
+        match outcome.failed {
             Some(reason) => Err(reason),
             None => Ok(Flow::Continue),
         }
@@ -650,5 +630,309 @@ impl Shell {
     fn scroll_reader(&mut self, by: impl Fn(f32) -> f32) -> StepResult {
         self.reader.scroll_by(by);
         Ok(Flow::Continue)
+    }
+}
+
+/// Every message in the Trash folder right now, newest first. `empty-trash`
+/// targets exactly these, never the open folder's selection.
+pub(crate) fn trash_messages(store: &MailStore) -> Vec<MessageId> {
+    let trash = store.mailbox_by_role(MailboxRole::Trash).id;
+    store.messages_in(trash).to_vec()
+}
+
+struct EditOutcome {
+    changed: bool,
+    queued: bool,
+    failed: Option<String>,
+}
+
+/// Apply one edit to specific messages. Comail messages are queued in the
+/// account's store; synthetic and `.eml` messages are changed in memory.
+fn apply_edit(
+    store: &mut MailStore,
+    mut account: Option<&mut Session>,
+    ids: Vec<MessageId>,
+    edit: Edit,
+) -> EditOutcome {
+    let (remote, local): (Vec<MessageId>, Vec<MessageId>) = ids
+        .into_iter()
+        .filter(|&id| store.exists(id))
+        .partition(|&id| account.as_ref().is_some_and(|a| a.owns(id)));
+
+    let mut changed = false;
+    for id in local {
+        changed |= match edit {
+            Edit::Seen(seen) => store.set_seen(id, seen),
+            Edit::Flagged(flagged) => store.set_flagged(id, flagged),
+            Edit::Move(to) => store.move_to(id, to),
+            Edit::Delete => store.destroy(id),
+        };
+    }
+
+    if remote.is_empty() {
+        return EditOutcome {
+            changed,
+            queued: false,
+            failed: None,
+        };
+    }
+    let change = match edit {
+        Edit::Seen(seen) => comail::intent::Change::keyword("$seen", seen),
+        Edit::Flagged(flagged) => comail::intent::Change::keyword("$flagged", flagged),
+        Edit::Move(to) => {
+            let Some(folder) = account
+                .as_ref()
+                .and_then(|account| account.folder_id(to))
+                .map(str::to_owned)
+            else {
+                return EditOutcome {
+                    changed,
+                    queued: false,
+                    failed: Some("that folder isn't in your comail mailbox".into()),
+                };
+            };
+            comail::intent::Change::move_to(folder)
+        }
+        Edit::Delete => comail::intent::Change::delete(),
+    };
+    let mut queued = 0;
+    let mut failed = None;
+    for id in remote {
+        // Nothing to write when it's already so: every write is two
+        // permanent records.
+        let message = store.message(id);
+        let already = match edit {
+            Edit::Seen(seen) => message.flags.seen == seen,
+            Edit::Flagged(flagged) => message.flags.flagged == flagged,
+            Edit::Move(to) => message.mailbox == to,
+            Edit::Delete => false,
+        };
+        if already {
+            continue;
+        }
+        let account = account.as_mut().expect("partitioned by account");
+        match account.submit(id, &change) {
+            Ok(()) => queued += 1,
+            Err(reason) => failed = Some(reason),
+        }
+    }
+    EditOutcome {
+        changed,
+        queued: queued > 0,
+        failed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Edit, apply_edit, trash_messages};
+    use atproto_space::commit::Commit;
+    use atproto_space::set_hash::{LtHash, SetHash as _, record_element_bytes};
+    use comail::{Entry, Record};
+    use fixtures::MailboxRole;
+    use mailcache::Cache;
+    use std::collections::HashSet;
+    use tempfile::tempdir;
+
+    use crate::account::Session;
+    use crate::empty_trash_dialog::empty_trash_count;
+
+    const DID: &str = "did:plc:emptytreshtest1234567890abcd";
+    const CREATED_AT: &str = "2026-12-01T09:00:00Z";
+
+    fn record_cid(record: &Record) -> String {
+        atproto_dasl::atproto_json::compute_cid(&record.to_value())
+            .expect("record encodes")
+            .to_string()
+    }
+
+    fn snapshot(entries: &[Entry], rev: &str) -> comail::Snapshot {
+        let mut set_hash = LtHash::empty();
+        let mut with_cids = Vec::new();
+        for entry in entries {
+            let cid = record_cid(&entry.record);
+            set_hash.add(&record_element_bytes(
+                entry.record.collection(),
+                &entry.rkey,
+                &cid,
+            ));
+            with_cids.push((entry.clone(), cid));
+        }
+        comail::Snapshot {
+            commit: Commit {
+                ver: 1,
+                repo: DID.to_owned(),
+                space: comail::mailbox_space(DID),
+                rev: rev.to_owned(),
+                data: set_hash.digest(),
+            },
+            set_hash,
+            entries: with_cids,
+        }
+    }
+
+    fn entries_of(batch: &comail::Batch) -> Vec<Entry> {
+        batch
+            .writes
+            .iter()
+            .map(|(rkey, record)| Entry {
+                rkey: rkey.clone(),
+                record: record.clone(),
+            })
+            .collect()
+    }
+
+    fn merge(entries: &mut Vec<Entry>, batch: &comail::Batch) {
+        for (rkey, record) in &batch.writes {
+            if let Some(entry) = entries.iter_mut().find(|entry| {
+                entry.rkey == *rkey && entry.record.collection() == record.collection()
+            }) {
+                entry.record = record.clone();
+            } else {
+                entries.push(Entry {
+                    rkey: rkey.clone(),
+                    record: record.clone(),
+                });
+            }
+        }
+    }
+
+    fn raw_message(seq: usize, to: &str) -> Vec<u8> {
+        format!(
+            "From: Friend <friend@example.com>\r\n\
+             To: {to}\r\n\
+             Subject: Test {seq}\r\n\
+             Date: Tue, 08 Dec 2026 14:00:00 +0000\r\n\
+             Message-ID: <{seq}@example.com>\r\n\
+             \r\n\
+             Body {seq}.\r\n"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn empty_trash_on_empty_trash_does_nothing() {
+        let mut store = fixtures::empty();
+        assert!(trash_messages(&store).is_empty());
+        assert_eq!(empty_trash_count(&store), None);
+        let targets = trash_messages(&store);
+        let outcome = apply_edit(&mut store, None, targets, Edit::Delete);
+        assert!(!outcome.changed);
+        assert!(!outcome.queued);
+        assert!(outcome.failed.is_none());
+        assert!(store.messages().is_empty());
+    }
+
+    #[test]
+    fn empty_trash_targets_the_trash_not_the_selection() {
+        let mut store = fixtures::generate(&fixtures::GenerateOptions {
+            seed: 9,
+            message_count: 1000,
+            ..Default::default()
+        });
+        let trash = store.mailbox_by_role(MailboxRole::Trash).id;
+        for id in store.messages_in(trash).to_vec() {
+            store.destroy(id);
+        }
+        assert!(trash_messages(&store).is_empty());
+
+        let inbox = store.mailbox_by_role(MailboxRole::Inbox).id;
+        let selected = store.messages_in(inbox)[0];
+        let kept = store.messages_in(inbox)[1];
+        let archive = store.mailbox_by_role(MailboxRole::Archive).id;
+        let archived = store.messages_in(archive)[0];
+        store.move_to(selected, trash);
+        store.move_to(archived, trash);
+
+        let targets = trash_messages(&store);
+        assert_eq!(targets.len(), 2);
+        assert!(targets.contains(&selected));
+        assert!(targets.contains(&archived));
+        assert!(!targets.contains(&kept));
+        assert_eq!(empty_trash_count(&store), Some(2));
+
+        let outcome = apply_edit(&mut store, None, targets, Edit::Delete);
+        assert!(outcome.failed.is_none());
+        assert!(!store.exists(selected));
+        assert!(!store.exists(archived));
+        assert!(store.exists(kept));
+    }
+
+    #[test]
+    fn confirming_empty_trash_queues_one_delete_per_trash_message() {
+        let mut entries = entries_of(&comail::intent::standard_folders(DID, CREATED_AT).unwrap());
+        let trash_id = comail::ids::standard_folder_id(DID, comail::Role::Trash);
+        let mut logicals = Vec::new();
+        for seq in 0..3 {
+            let raw = raw_message(seq, "Me <me@comail.at>");
+            let at = format!("2026-12-0{}T10:00:00Z", seq + 1);
+            let batch =
+                comail::intent::store_inbound(DID, &raw, comail::BlobRef::for_message(&raw), &at)
+                    .unwrap();
+            let logical = match &batch.writes[0].1 {
+                Record::Message(message) => message.logical_message_id.clone(),
+                _ => unreachable!("an inbound store writes the message first"),
+            };
+            merge(&mut entries, &batch);
+            logicals.push(logical);
+        }
+        for (ix, logical) in logicals.iter().take(2).enumerate() {
+            let mailbox = comail::Mailbox::reduce(DID, entries.iter().cloned());
+            let op = format!("move-trash-{ix}");
+            let at = format!("2026-12-0{}T12:00:00Z", ix + 4);
+            let change = comail::intent::change(
+                DID,
+                &mailbox.messages[logical],
+                &op,
+                &comail::Change::move_to(trash_id.clone()),
+                &at,
+                "snapshot",
+            )
+            .unwrap();
+            merge(&mut entries, &change);
+        }
+
+        let dir = tempdir().unwrap();
+        let mut cache = Cache::open(dir.path(), DID).unwrap();
+        cache
+            .replace_all(&snapshot(&entries, "3rev000000000"))
+            .unwrap();
+        let mut session = Session::for_test(cache);
+        let mut store = fixtures::empty();
+        session.project(&mut store, None).unwrap();
+
+        let trash = store.mailbox_by_role(MailboxRole::Trash).id;
+        let targets = trash_messages(&store);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(
+            store
+                .messages_in(store.mailbox_by_role(MailboxRole::Inbox).id)
+                .len(),
+            1
+        );
+
+        let outcome = apply_edit(
+            &mut store,
+            Some(&mut session),
+            targets.clone(),
+            Edit::Delete,
+        );
+        assert!(outcome.queued);
+        assert!(outcome.failed.is_none());
+
+        let pending = session.report_data().pending;
+        assert_eq!(pending.len(), targets.len());
+        assert!(pending.iter().all(|note| note.change == "delete"));
+        assert_eq!(
+            pending
+                .iter()
+                .map(|note| note.logical.clone())
+                .collect::<HashSet<_>>()
+                .len(),
+            targets.len()
+        );
+
+        session.project(&mut store, None).unwrap();
+        assert!(store.messages_in(trash).is_empty());
     }
 }

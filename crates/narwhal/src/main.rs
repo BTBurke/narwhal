@@ -11,6 +11,7 @@ mod connection_details;
 mod connection_status;
 mod eml;
 mod empty;
+mod empty_trash_dialog;
 mod keymap;
 mod layout_state;
 mod mail_body;

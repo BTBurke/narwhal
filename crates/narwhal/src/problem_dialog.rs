@@ -29,6 +29,7 @@ impl Shell {
             // it.
             self.settings_open = false;
             self.palette_mode = None;
+            self.empty_trash = None;
         }
         cx.notify();
     }
@@ -100,6 +101,7 @@ impl Shell {
     /// The palette's "Send a report…": the same dialog with no new fault.
     pub(crate) fn open_problem_dialog(&mut self, cx: &mut Context<Self>) {
         self.settings_open = false;
+        self.empty_trash = None;
         self.problems.open_manual();
         cx.notify();
     }

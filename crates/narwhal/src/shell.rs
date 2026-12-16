@@ -131,6 +131,14 @@ pub struct Shell {
     pub(crate) problems: Problems,
     /// The dialog holds focus while it is open.
     pub(crate) problem_focus: FocusHandle,
+    /// The empty-trash dialog: how many messages Trash held when it opened,
+    /// while the dialog is open.
+    pub(crate) empty_trash: Option<usize>,
+    /// The empty-trash dialog holds focus while it is open.
+    pub(crate) empty_trash_focus: FocusHandle,
+    /// The empty-trash dialog's buttons, tab stops inside its focus trap.
+    pub(crate) empty_trash_cancel_focus: FocusHandle,
+    pub(crate) empty_trash_delete_focus: FocusHandle,
     /// A background send of the reports a failed send left on disk.
     pub(crate) reports_flushing: bool,
     /// The welcome dialog's handle box, while the dialog is open.
@@ -297,6 +305,10 @@ impl Shell {
             welcome_error: None,
             welcome_dismissed: false,
             problem_focus: cx.focus_handle(),
+            empty_trash: None,
+            empty_trash_focus: cx.focus_handle(),
+            empty_trash_cancel_focus: cx.focus_handle().tab_stop(true),
+            empty_trash_delete_focus: cx.focus_handle().tab_stop(true),
             reports_flushing: false,
             settle_from: None,
             focus,
@@ -1196,6 +1208,11 @@ impl Render for Shell {
         // The problem dialog holds the keys while it is open.
         if self.problems.is_open() && !self.problem_focus.contains_focused(window, cx) {
             self.problem_focus.focus(window, cx);
+        } else if self.empty_trash.is_some()
+            && self.palette_mode.is_none()
+            && !self.empty_trash_focus.contains_focused(window, cx)
+        {
+            self.empty_trash_focus.focus(window, cx);
         }
         let overlay = self.sidebar_overlay;
         let t = cx.tokens();
@@ -1232,6 +1249,7 @@ impl Render for Shell {
             .children(self.render_connection_details(cx))
             .children(self.render_palette(cx))
             .children(self.render_welcome_dialog(window, cx))
+            .children(self.render_empty_trash_dialog(window, cx))
             .children(self.render_account_dialog(window, cx))
             .children(self.render_problem_dialog(cx))
     }
@@ -1291,7 +1309,7 @@ fn find_folder(store: &MailStore, path: &[String]) -> Option<MailboxId> {
 }
 
 /// 50013 → "50,013".
-fn group_thousands(n: u32) -> String {
+pub(crate) fn group_thousands(n: u32) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {

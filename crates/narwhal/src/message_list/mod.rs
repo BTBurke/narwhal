@@ -23,8 +23,10 @@ mod timing;
 
 use std::rc::Rc;
 
-use fixtures::{MailStore, MailboxId, MessageId};
+use fixtures::{MailStore, MailboxId, MailboxRole, MessageId};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::tz::TimeZone;
@@ -98,16 +100,25 @@ impl Shell {
             )
             .into_any_element();
         };
+        // Trash's bar, over its list or its empty state; not over search
+        // results.
+        let trash = match (search, self.folder) {
+            (None, Some(folder)) if self.store.mailbox(folder).role == Some(MailboxRole::Trash) => {
+                Some(folder)
+            }
+            _ => None,
+        };
         if let (None, Some(folder)) = (search, self.folder)
             && self.store.messages_in(folder).is_empty()
         {
-            return empty_state(
+            let empty = empty_state(
                 IconName::Inbox,
                 "Nothing here",
                 format!("{} has no messages.", self.store.mailbox(folder).name),
                 cx,
             )
             .into_any_element();
+            return self.with_trash_bar(trash, empty, cx);
         }
 
         let options = self.row_options();
@@ -237,18 +248,85 @@ impl Shell {
                 .child(div().flex_1().min_h_0().child(list)),
             None => div().size_full().child(list),
         };
-        if !timing::enabled() {
-            return list.into_any_element();
-        }
-        // Painted after the list, to mark the end of its frame.
-        list.child(
-            canvas(|_, _, _| {}, |_, _, _, _| timing::painted())
-                .absolute()
-                .top_0()
-                .left_0()
-                .size(px(1.)),
-        )
-        .into_any_element()
+        let list = if timing::enabled() {
+            // Painted after the list, to mark the end of its frame.
+            list.child(
+                canvas(|_, _, _| {}, |_, _, _, _| timing::painted())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size(px(1.)),
+            )
+            .into_any_element()
+        } else {
+            list.into_any_element()
+        };
+        self.with_trash_bar(trash, list, cx)
+    }
+
+    /// The Trash folder's bar above its message list: the count in Trash and
+    /// "Empty Trash", styled like the reader toolbar so the two line up.
+    fn with_trash_bar(
+        &self,
+        trash: Option<MailboxId>,
+        content: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(folder) = trash else {
+            return content;
+        };
+        let count = self.store.messages_in(folder).len();
+        let t = cx.tokens();
+        let rd = t.components.reader.clone();
+        let ui = t.typography.ui.clone();
+        let label = match count {
+            1 => "1 message in Trash".to_owned(),
+            n => format!(
+                "{} messages in Trash",
+                crate::shell::group_thousands(n as u32)
+            ),
+        };
+        let bar = div()
+            .flex_none()
+            .w_full()
+            .flex()
+            .justify_center()
+            .bg(rd.background)
+            .border_b_1()
+            .border_color(rd.rule)
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_6()
+                    .py_1p5()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_role(&ui.caption)
+                            .text_color(t.colors.text.secondary)
+                            .child(label),
+                    )
+                    .child(
+                        Button::new("empty-trash")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Trash)
+                            .label("Empty Trash")
+                            .disabled(count == 0)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_empty_trash(window, cx).ok();
+                            })),
+                    ),
+            );
+        v_flex()
+            .size_full()
+            .child(bar)
+            .child(div().relative().flex_1().min_h_0().child(content))
+            .into_any_element()
     }
 }
 
