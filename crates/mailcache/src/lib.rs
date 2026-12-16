@@ -39,7 +39,7 @@ use tracing::debug;
 pub use error::{Error, Result};
 pub use owner::{AddressSource, OwnerAddress, OwnerInputs};
 pub use query::{Filters, ParsedQuery, Query, QueryWarning, TextField, TextTerm, parse_query};
-pub use search::{AddressSuggestion, SearchResults};
+pub use search::{AddressSuggestion, MATCH_END, MATCH_START, SearchResults};
 
 /// A folder as the reduced mailbox has it.
 #[derive(Debug, Clone, PartialEq, Eq)]

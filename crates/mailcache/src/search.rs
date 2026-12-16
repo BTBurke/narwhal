@@ -27,7 +27,16 @@ pub struct SearchResults {
     /// Matches whose body has not been downloaded and indexed yet: they were
     /// searched by header only.
     pub header_only_matches: usize,
+    /// For each id, a few words of its body around the matched terms, with
+    /// each match between [`MATCH_START`] and [`MATCH_END`]. `None` when the
+    /// query has no text terms, or the body has no match.
+    pub snippets: Vec<Option<String>>,
 }
+
+/// Marks the start of a matched word in [`SearchResults::snippets`].
+pub const MATCH_START: char = '\u{1}';
+/// Marks the end of a matched word in [`SearchResults::snippets`].
+pub const MATCH_END: char = '\u{2}';
 
 /// A known sender or recipient, for `from:`/`to:` completion.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -365,6 +374,24 @@ pub(crate) fn search(conn: &Connection, query: &Query, limit: usize) -> Result<S
             ));
         }
     }
+    for folder in &filters.exclude_folders {
+        let folder_ids = resolve_folders(conn, folder)?;
+        if folder_ids.is_empty() {
+            continue;
+        }
+        let mut marks = Vec::with_capacity(folder_ids.len());
+        for folder_id in folder_ids {
+            marks.push(bind(&mut values, SqlValue::Text(folder_id)));
+        }
+        conditions.push(format!(
+            "NOT EXISTS (
+               SELECT 1 FROM message_folders mf
+               WHERE mf.logical_id = m.logical_id
+                 AND mf.folder_id IN ({})
+             )",
+            marks.join(",")
+        ));
+    }
     if let Some(before) = &filters.before {
         let mark = bind(&mut values, SqlValue::Text(before.clone()));
         conditions.push(format!(
@@ -402,10 +429,18 @@ pub(crate) fn search(conn: &Connection, query: &Query, limit: usize) -> Result<S
         ids: Vec::new(),
         total: total.max(0) as usize,
         header_only_matches: header_only.max(0) as usize,
+        snippets: Vec::new(),
     };
     if limit > 0 && results.total > 0 {
+        // The body column (3) around the matches; a body with no match
+        // gives its first words unmarked, which the app shows as None.
+        let snippet = if uses_fts {
+            "snippet(message_fts, 3, char(1), char(2), '…', 16)"
+        } else {
+            "NULL"
+        };
         let ids_sql = format!(
-            "SELECT m.logical_id
+            "SELECT m.logical_id, {snippet}
                FROM {from}
               WHERE {where_clause}
               ORDER BY {order}
@@ -416,10 +451,14 @@ pub(crate) fn search(conn: &Connection, query: &Query, limit: usize) -> Result<S
         id_values.push(SqlValue::Integer(limit_param));
         let mut stmt = conn.prepare(&ids_sql)?;
         let rows = stmt.query_map(params_from_iter(id_values.iter()), |row| {
-            row.get::<_, String>(0)
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
         for row in rows {
-            results.ids.push(row?);
+            let (id, snippet) = row?;
+            results.ids.push(id);
+            results
+                .snippets
+                .push(snippet.filter(|text| text.contains(MATCH_START)));
         }
     }
     debug!(

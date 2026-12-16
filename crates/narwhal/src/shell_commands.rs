@@ -122,13 +122,27 @@ impl Shell {
             return;
         };
         let store = self.store.clone();
-        self.selection
-            .retain(|id| store.exists(id) && store.message(id).mailbox == folder);
+        // A search keeps what is still among its results (they were run
+        // again when the mail changed); a folder what is still in it.
+        let searching = self.search.results.is_some();
+        let order: std::collections::HashSet<MessageId> = if searching {
+            self.list_order().iter().copied().collect()
+        } else {
+            Default::default()
+        };
+        self.selection.retain(|id| {
+            store.exists(id)
+                && if searching {
+                    order.contains(&id)
+                } else {
+                    store.message(id).mailbox == folder
+                }
+        });
         if let Some((Some(was), ix)) = from
             && was == folder
             && self.selection.len() == 0
         {
-            let order = self.store.messages_in(folder);
+            let order = self.list_order();
             if let Some(&id) = order.get(ix.min(order.len().saturating_sub(1))) {
                 self.select_message(id, ClickKind::Replace);
             }
@@ -206,8 +220,8 @@ impl Shell {
                 Ok(Flow::Continue)
             }
             SelectAll => {
-                let folder = self.folder.ok_or("no folder open")?;
-                self.selection.select_all(self.store.messages_in(folder));
+                let order = self.list_order().to_vec();
+                self.selection.select_all(&order);
                 Ok(Flow::Continue)
             }
             ClearSelection => {
@@ -236,7 +250,10 @@ impl Shell {
             FocusReader => self.focus_pane(Pane::Reader, window, cx),
             FocusNextPane => self.cycle_pane(1, window, cx),
             FocusPreviousPane => self.cycle_pane(-1, window, cx),
-            FocusSearch => Err("search isn't built yet".into()),
+            FocusSearch => {
+                self.focus_search(window, cx);
+                Ok(Flow::Continue)
+            }
             OpenMessage => self.open_message_window(window, cx),
 
             ScrollDown => self.scroll_reader(|_| LINE),
@@ -368,6 +385,7 @@ impl Shell {
             self.close_connection_details(cx);
         } else if self.settings_open {
             self.close_settings(cx);
+        } else if self.dismiss_search(window, cx) {
         } else if self.sidebar_overlay {
             self.sidebar_overlay = false;
             if self.focused_pane(window, cx) == Some(Pane::Folders) {
@@ -503,17 +521,13 @@ impl Shell {
     /// Where the cursor is in the open folder.
     fn cursor_position(&self) -> Option<usize> {
         let id = self.selection.cursor()?;
-        self.store
-            .messages_in(self.folder?)
-            .iter()
-            .position(|&m| m == id)
+        self.list_order().iter().position(|&m| m == id)
     }
 
     fn select_message(&mut self, id: MessageId, kind: ClickKind) {
-        let Some(folder) = self.folder else { return };
         let before = self.selection.primary();
-        self.selection
-            .click(id, kind, self.store.messages_in(folder));
+        let order = self.list_order().to_vec();
+        self.selection.click(id, kind, &order);
         if self.selection.primary() != before {
             self.reader.scroll_to_top();
         }
@@ -521,25 +535,23 @@ impl Shell {
     }
 
     fn step_cursor(&mut self, by: isize, kind: ClickKind) -> StepResult {
-        let folder = self.folder.ok_or("no folder open")?;
-        let len = self.store.messages_in(folder).len();
+        let len = self.list_order().len();
         if len == 0 {
-            return Err("the folder is empty".into());
+            return Err("nothing in the list".into());
         }
         let ix = match self.cursor_position() {
             Some(ix) => ix.saturating_add_signed(by).min(len - 1),
             None => 0,
         };
-        let id = self.store.messages_in(folder)[ix];
+        let id = self.list_order()[ix];
         self.select_message(id, kind);
         Ok(Flow::Continue)
     }
 
     fn jump_cursor(&mut self, last: bool) -> StepResult {
-        let folder = self.folder.ok_or("no folder open")?;
-        let order = self.store.messages_in(folder);
+        let order = self.list_order();
         let id = if last { order.last() } else { order.first() };
-        let id = *id.ok_or("the folder is empty")?;
+        let id = *id.ok_or("nothing in the list")?;
         self.select_message(id, ClickKind::Replace);
         Ok(Flow::Continue)
     }

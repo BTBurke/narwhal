@@ -423,9 +423,13 @@ the `messages` rows and the bodies already in `blobs.sqlite`.
 - the last bare text term is a prefix match while the user types (for example `subj` matches
   `subject`).
 
-`Cache::search(&Query, limit) -> SearchResults { ids: Vec<String>, total, header_only_matches }`
-returns matching live logical message ids, best BM25 relevance first then newest date first (a
-filter-only query is newest first), at most `limit` ids. `total` counts every match before the
+`Cache::search(&Query, limit) -> SearchResults { ids: Vec<String>, total, header_only_matches,
+snippets }` returns matching live logical message ids, best BM25 relevance first then newest date
+first (a filter-only query is newest first), at most `limit` ids. `snippets` runs beside `ids`: for
+each, FTS5's `snippet()` of the body around the matched terms (16 tokens), each match between
+`MATCH_START` (U+0001) and `MATCH_END` (U+0002), or `None` when the body has no match or the query
+has no text terms. `Filters::exclude_folders` is never parsed: the caller sets it to leave folders
+out (names or roles, as for `in:`; a name no folder has is ignored). `total` counts every match before the
 limit; `header_only_matches` counts matched messages with `body_indexed = 0` (the UI's "N results;
 M not downloaded yet, searched by header only"). User text is always placed inside FTS5 string
 literals with quotes doubled, and all SQL filter values are bound parameters. Logs carry counts
@@ -434,6 +438,33 @@ and timings only, never the query text or results.
 `Cache::suggest_addresses(prefix, limit)` returns `AddressSuggestion { address, name, count }` over
 known senders and recipients of live messages whose address or display name starts with `prefix`
 (case-insensitive, LIKE metacharacters literal), most frequent first.
+
+### Search in the app
+
+`crates/narwhal/src/search.rs`. The title bar's box is a text input; `/` (`focus-search`) puts the
+cursor in it with its text selected.
+
+- **Live.** Results follow typing after a 150 ms pause; Enter runs the query at once, selects the
+  first result and focuses the list, where j/k, the message keys and the reader work on the
+  results as on a folder (`Shell::list_order` is the results or the folder's messages).
+- **Scope.** With no `in:` the app sets `exclude_folders = ["junk", "spam", "trash"]`: every folder
+  but Spam and Trash. `in:` names the folders instead, Spam and Trash included.
+- **Results** replace the folder in the message list until the search ends, newest-relevance order
+  with no day headers; each row has its folder as a badge, the day as well as the time, and the
+  body snippet with the matched words in bold. A header above them gives the count, the scope, the
+  `header_only_matches` note ("N not downloaded yet, searched by sender and subject only") and any
+  query warnings. At most 500 are listed; the count covers them all. When the mail changes (sync,
+  a move, a delete) the open search runs again, so a message moved out of an `in:` scope, or to
+  Trash, drops out, and the selection moves on as it does in a folder.
+- **Dropdown.** While the box has focus: filter help when it is empty; after `from:` or `to:`
+  (also `-from:`), up to six `suggest_addresses` matches, ↑↓ to choose, Tab or Enter to insert.
+- **Ending.** Esc in the box closes the dropdown, then empties the box and returns to the folder,
+  then leaves the box; picking a folder also ends the search. Esc elsewhere doesn't end it.
+- **Synthetic mail** has no index: `search_store` matches the same query in memory, on sender,
+  recipients, subject and snippet (word prefixes, case ignored), with the same filters and scope,
+  newest first, and marks matched words in the snippet itself.
+
+Nothing in the app logs the query text or what it found.
 
 ## Errors
 

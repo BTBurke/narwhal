@@ -292,6 +292,30 @@ JVBERi0=\r\n\
     );
     assert_eq!(ids(&cache, "in:archive"), set(vec![m1.clone()]));
     assert!(ids(&cache, "in:Projects/Nope").is_empty());
+
+    // What the app adds when the query has no in:: leave a folder out.
+    let mut parsed = parse_query("project");
+    parsed.query.filters.exclude_folders = vec!["archive".to_owned(), "Nope".to_owned()];
+    let left = cache.search(&parsed.query, 10).unwrap();
+    assert_eq!(set(left.ids.clone()), set(vec![m0.clone(), m2.clone()]));
+    let mut parsed = parse_query("lunch");
+    parsed.query.filters.exclude_folders = vec!["archive".to_owned()];
+    assert!(cache.search(&parsed.query, 10).unwrap().ids.is_empty());
+
+    // Each result carries its body's matched words, marked.
+    let found = run(&cache, "invoice", 10);
+    assert_eq!(found.ids, vec![m2.clone()]);
+    assert_eq!(
+        found.snippets,
+        vec![Some(format!(
+            "project alpha {}invoice{}",
+            mailcache::MATCH_START,
+            mailcache::MATCH_END
+        ))]
+    );
+    // A match only in a header leaves the snippet empty; filters give none.
+    assert_eq!(run(&cache, "from:carol", 10).snippets, vec![None]);
+    assert_eq!(run(&cache, "is:flagged", 10).snippets, vec![None]);
     assert_eq!(ids(&cache, "is:unread"), set(vec![m0.clone(), m2.clone()]));
     assert_eq!(ids(&cache, "is:read"), set(vec![m1.clone(), m3.clone()]));
     assert_eq!(ids(&cache, "is:flagged"), set(vec![m1.clone()]));

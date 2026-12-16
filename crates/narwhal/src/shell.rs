@@ -111,6 +111,9 @@ pub struct Shell {
     pub(crate) target_override: Option<MessageId>,
     /// The message the reading pane last marked read on opening.
     pub(crate) auto_read: Option<MessageId>,
+    /// The title bar's search box, and the results that replace the folder
+    /// in the list while a search is on.
+    pub(crate) search: crate::search::SearchState,
     /// Bumped when the store changes, so the list rebuilds its entries.
     pub(crate) list_revision: u64,
     /// A message to scroll into view on the next frame.
@@ -275,6 +278,7 @@ impl Shell {
             body_versions: HashMap::new(),
             target_override: None,
             auto_read: None,
+            search: Self::new_search(window, cx),
             list_revision: 0,
             reveal: None,
             keymap,
@@ -494,6 +498,17 @@ impl Shell {
     /// The store changed under the list.
     pub(crate) fn store_changed(&mut self) {
         self.list_revision += 1;
+        self.refresh_search();
+    }
+
+    /// The messages the list shows, in its order: the search's results, or
+    /// the open folder's.
+    pub(crate) fn list_order(&self) -> &[MessageId] {
+        match (&self.search.results, self.folder) {
+            (Some(results), _) => &results.ids,
+            (None, Some(folder)) => self.store.messages_in(folder),
+            (None, None) => &[],
+        }
     }
 
     /// Ask the sync worker for a comail message's body, once per open.
@@ -662,6 +677,11 @@ impl Shell {
     pub(crate) fn select_folder(&mut self, id: MailboxId, cx: &mut Context<Self>) {
         self.settle_from = None;
         self.sidebar_overlay = false;
+        // Picking a folder ends a search, even the folder already open.
+        if self.search.results.is_some() {
+            self.end_search();
+            self.selection.clear();
+        }
         if self.folder != Some(id) {
             self.folder = Some(id);
             self.selection.clear();
@@ -706,10 +726,9 @@ impl Shell {
     }
 
     pub(crate) fn click_message(&mut self, id: MessageId, kind: ClickKind, cx: &mut Context<Self>) {
-        let Some(folder) = self.folder else { return };
         let before = self.selection.primary();
-        self.selection
-            .click(id, kind, self.store.messages_in(folder));
+        let order = self.list_order().to_vec();
+        self.selection.click(id, kind, &order);
         if self.selection.primary() != before {
             self.reader.scroll_to_top();
         }
@@ -787,24 +806,7 @@ impl Shell {
                             .text_color(tb.icon)
                     })),
             )
-            .child(
-                // Search isn't built yet; the field holds its place.
-                h_flex()
-                    .id("search")
-                    .flex_1()
-                    .max_w(px(560.))
-                    .min_w(px(120.))
-                    .h(px(38.))
-                    .px_3()
-                    .gap_2()
-                    .rounded(radius)
-                    .bg(tb.search_background)
-                    .text_color(tb.search_placeholder)
-                    .text_role(&ui.body)
-                    .child(Icon::new(assets::IconName::Search).size(px(16.)))
-                    .child(div().truncate().child("Search mail"))
-                    .tooltip(|window, cx| Tooltip::new("Search isn't built yet").build(window, cx)),
-            )
+            .child(self.render_search_box(window, cx))
             .child(div().flex_1())
             // Nobody signed in: the account's place is a button that brings
             // the welcome dialog back (after "Not now" or Esc).
@@ -878,8 +880,30 @@ impl Shell {
                 n => format!("{} unread · {total}", group_thousands(n)),
             }
         });
+        let (title, status) = match &self.search.results {
+            Some(results) => {
+                let found = match results.total {
+                    0 => "no results".to_owned(),
+                    1 => "1 result".to_owned(),
+                    n => format!("{} results", group_thousands(n as u32)),
+                };
+                let back = self
+                    .folder
+                    .map(|id| {
+                        format!(
+                            " · Esc in the box returns to {}",
+                            self.store.mailbox(id).name
+                        )
+                    })
+                    .unwrap_or_default();
+                (Some("Search".to_owned()), Some(format!("{found}{back}")))
+            }
+            None => (
+                self.folder.map(|id| self.store.mailbox(id).name.clone()),
+                status,
+            ),
+        };
         let status = self.notice.clone().map(String::from).or(status);
-        let title = self.folder.map(|id| self.store.mailbox(id).name.clone());
         let hover = sb.control_hover;
         // Synthetic mode has no account server, so no connection widget: a
         // quiet label says so instead.
@@ -1146,6 +1170,7 @@ impl Focusable for Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.apply_search_clear(window, cx);
         let viewport = window.viewport_size();
         let laid_out = (viewport, Self::pane_width(window));
         if self.laid_out_at != Some(laid_out) {

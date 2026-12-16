@@ -33,6 +33,11 @@ pub struct RowData {
     pub attachments: usize,
     /// Messages in the conversation, this one included.
     pub thread_len: usize,
+    /// In search results: the folder the message is in.
+    pub folder: Option<SharedString>,
+    /// In search results: where the snippet's matched words are, to show in
+    /// bold.
+    pub snippet_marks: Vec<std::ops::Range<usize>>,
 }
 
 impl RowData {
@@ -78,7 +83,45 @@ impl RowData {
             answered: m.flags.answered,
             attachments: m.attachments.len(),
             thread_len: store.thread(m.thread).messages.len(),
+            folder: None,
+            snippet_marks: Vec::new(),
         }
+    }
+
+    /// A search result: its folder, the day as well as the time (results
+    /// aren't grouped by day), and the body words around the match.
+    pub fn searched(
+        mut self,
+        store: &MailStore,
+        tz: &TimeZone,
+        snippet: Option<&crate::search::Marked>,
+    ) -> Self {
+        let m = store.message(self.id);
+        self.folder = Some(crate::shell::folder_path(store, m.mailbox).join("/").into());
+        let now = store.now().to_zoned_datetime(tz.clone());
+        let at = m.received_at.to_zoned_datetime(tz.clone());
+        self.date = result_date(&now, &at).into();
+        if let Some(marked) = snippet {
+            self.snippet = marked.text.clone();
+            self.snippet_marks = marked.ranges.clone();
+        }
+        self
+    }
+}
+
+/// A search result's date: the time today, the weekday and time within the
+/// week, "2 Dec" this year, "2 Dec 2024" before.
+pub fn result_date(now: &ZonedDateTime, at: &ZonedDateTime) -> String {
+    let (today, day) = (now.date(), at.date());
+    let days_ago = day.duration_until(today).as_secs() / 86_400;
+    if day == today {
+        at.strftime("%H:%M").to_string()
+    } else if (1..7).contains(&days_ago) {
+        at.strftime("%a %H:%M").to_string()
+    } else if day.year() == today.year() {
+        at.strftime("%-d %b").to_string()
+    } else {
+        at.strftime("%-d %b %Y").to_string()
     }
 }
 
@@ -160,6 +203,10 @@ mod tests {
             day_label(&now, &at("2024-12-07T08:00:00")),
             "7 December 2024"
         );
+        assert_eq!(result_date(&now, &at("2026-12-07T10:42:00")), "10:42");
+        assert_eq!(result_date(&now, &at("2026-12-01T08:31:00")), "Tue 08:31");
+        assert_eq!(result_date(&now, &at("2026-11-30T08:00:00")), "30 Nov");
+        assert_eq!(result_date(&now, &at("2024-12-07T08:00:00")), "7 Dec 2024");
     }
 
     #[test]

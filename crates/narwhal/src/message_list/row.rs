@@ -133,6 +133,7 @@ fn first_line(cx: &RowCx) -> Div {
         .child(parts::sender(cx))
         .children(parts::atproto_badge(cx))
         .children(parts::thread_count(cx))
+        .children(parts::folder(cx))
         .child(div().flex_1())
         .child(indicators(cx))
         .children(parts::date(cx))
@@ -163,7 +164,8 @@ fn compact(row: Stateful<Div>, cx: &RowCx) -> Stateful<Div> {
         .gap_1()
         .child(parts::sender(cx))
         .children(parts::atproto_badge(cx))
-        .children(parts::thread_count(cx));
+        .children(parts::thread_count(cx))
+        .children(parts::folder(cx));
     let text = h_flex()
         .flex_1()
         .min_w_0()

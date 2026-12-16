@@ -45,6 +45,9 @@ pub struct Filters {
     pub before: Option<String>,
     /// `after:YYYY-MM-DD`: messages dated strictly after this day.
     pub after: Option<String>,
+    /// Folders (names or roles) to leave out. Never parsed: the caller sets
+    /// it, as the app does with Spam and Trash when the query has no `in:`.
+    pub exclude_folders: Vec<String>,
 }
 
 /// A parsed search query.

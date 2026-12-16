@@ -573,6 +573,32 @@ impl Session {
         self.projection.refresh_body(&self.cache, store, cid)
     }
 
+    /// Search the account's mail: the cache's results, each paired with the
+    /// message it projects to (`None` for one not projected, which the
+    /// caller drops).
+    pub fn search(
+        &self,
+        query: &mailcache::Query,
+        limit: usize,
+    ) -> mailcache::Result<(mailcache::SearchResults, Vec<Option<fixtures::MessageId>>)> {
+        let results = self.cache.search(query, limit)?;
+        let ids = results
+            .ids
+            .iter()
+            .map(|logical| self.projection.message_id(logical))
+            .collect();
+        Ok((results, ids))
+    }
+
+    /// Senders and recipients whose address or name starts with `prefix`.
+    pub fn suggest_addresses(
+        &self,
+        prefix: &str,
+        limit: usize,
+    ) -> mailcache::Result<Vec<mailcache::AddressSuggestion>> {
+        self.cache.suggest_addresses(prefix, limit)
+    }
+
     /// How many local writes are waiting for confirmation.
     pub fn pending_count(&self) -> u64 {
         self.cache

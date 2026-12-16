@@ -68,7 +68,9 @@ pub fn entries(store: &MailStore, folder: MailboxId, tz: &TimeZone) -> Vec<Entry
 /// What the list was last laid out for; a change resets its measurements.
 #[derive(Clone, Copy, PartialEq)]
 pub struct ListKey {
-    folder: MailboxId,
+    folder: Option<MailboxId>,
+    /// [`crate::search::Results::generation`], or 0 out of search.
+    search: u64,
     /// [`Shell::list_revision`]: the store changed.
     revision: u64,
     row_height: Pixels,
@@ -81,7 +83,13 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(folder) = self.folder else {
+        let search = self.search.results.as_ref().map(|r| r.generation);
+        if let Some(results) = &self.search.results
+            && results.ids.is_empty()
+        {
+            return self.render_no_results(cx);
+        }
+        if search.is_none() && self.folder.is_none() {
             return empty_state(
                 IconName::FolderClosed,
                 "No folder selected",
@@ -90,7 +98,9 @@ impl Shell {
             )
             .into_any_element();
         };
-        if self.store.messages_in(folder).is_empty() {
+        if let (None, Some(folder)) = (search, self.folder)
+            && self.store.messages_in(folder).is_empty()
+        {
             return empty_state(
                 IconName::Inbox,
                 "Nothing here",
@@ -108,17 +118,29 @@ impl Shell {
         let ml = t.components.message_list.clone();
         let header_height = label.line_height + px(16.);
 
+        let search = search.unwrap_or(0);
         let key = ListKey {
-            folder,
+            folder: self.folder,
+            search,
             revision: self.list_revision,
             row_height: height,
             header_height,
         };
-        if self.list_key.map(|k| (k.folder, k.revision)) != Some((folder, self.list_revision)) {
-            self.entries = Rc::new(entries(&self.store, folder, &TimeZone::system()));
+        if self.list_key.map(|k| (k.folder, k.search, k.revision))
+            != Some((self.folder, search, self.list_revision))
+        {
+            self.entries = Rc::new(match (&self.search.results, self.folder) {
+                // Results go by relevance, so no day headers: each row
+                // carries its date.
+                (Some(results), _) => results.ids.iter().map(|&id| Entry::Message(id)).collect(),
+                (None, Some(folder)) => entries(&self.store, folder, &TimeZone::system()),
+                (None, None) => Vec::new(),
+            });
         }
         if self.list_key != Some(key) {
-            let keep_scroll = self.list_key.is_some_and(|k| k.folder == folder);
+            let keep_scroll = self
+                .list_key
+                .is_some_and(|k| k.folder == self.folder && k.search == search);
             let top = self.list_state.logical_scroll_top();
             self.list_state
                 .reset_with_uniform_height(self.entries.len(), height);
@@ -169,7 +191,14 @@ impl Shell {
                         })
                         .into_any_element(),
                     &Entry::Message(id) => MessageRow::new(
-                        RowData::new(&this.store, id, &tz),
+                        match &this.search.results {
+                            Some(results) => RowData::new(&this.store, id, &tz).searched(
+                                &this.store,
+                                &tz,
+                                results.snippets.get(&id),
+                            ),
+                            None => RowData::new(&this.store, id, &tz),
+                        },
                         style.clone(),
                         options,
                         height,
@@ -201,6 +230,13 @@ impl Shell {
             .size_full()
             .bg(t.components.message_list.background)
             .child(list);
+        let list = match self.render_search_header(cx) {
+            Some(header) => gpui_kit::component::v_flex()
+                .size_full()
+                .child(header)
+                .child(div().flex_1().min_h_0().child(list)),
+            None => div().size_full().child(list),
+        };
         if !timing::enabled() {
             return list.into_any_element();
         }

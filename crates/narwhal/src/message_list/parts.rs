@@ -121,6 +121,44 @@ pub fn thread_count(cx: &RowCx) -> Option<AnyElement> {
     )
 }
 
+/// In search results: the folder the message is in.
+pub fn folder(cx: &RowCx) -> Option<AnyElement> {
+    let folder = cx.data.folder.clone()?;
+    Some(
+        div()
+            .flex_none()
+            .max_w(px(160.))
+            .px_1p5()
+            .rounded(px(4.))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .refine_style(&cx.style.thread_count)
+            .child(folder)
+            .into_any_element(),
+    )
+}
+
+/// The snippet's text, its matched words (search results) in bold.
+fn snippet_text(cx: &RowCx, prefix: &str) -> AnyElement {
+    if cx.data.snippet_marks.is_empty() {
+        return SharedString::from(format!("{prefix}{}", cx.data.snippet)).into_any_element();
+    }
+    let bold = HighlightStyle {
+        font_weight: Some(FontWeight::BOLD),
+        ..Default::default()
+    };
+    let shift = prefix.len();
+    StyledText::new(format!("{prefix}{}", cx.data.snippet))
+        .with_highlights(
+            cx.data
+                .snippet_marks
+                .iter()
+                .map(|r| (r.start + shift..r.end + shift, bold)),
+        )
+        .into_any_element()
+}
+
 pub fn subject(cx: &RowCx) -> Option<AnyElement> {
     if !cx.options.elements.subject {
         return None;
@@ -152,7 +190,7 @@ pub fn snippet(cx: &RowCx) -> Option<AnyElement> {
                     d.line_clamp(lines)
                 }
             })
-            .child(cx.data.snippet.clone())
+            .child(snippet_text(cx, ""))
             .into_any_element(),
     )
 }
@@ -162,12 +200,21 @@ pub fn inline_snippet(cx: &RowCx) -> Option<AnyElement> {
     if !cx.options.elements.snippet || cx.data.snippet.is_empty() {
         return None;
     }
-    let text = if cx.options.elements.subject {
-        format!("— {}", cx.data.snippet)
+    let prefix = if cx.options.elements.subject {
+        "— "
     } else {
-        cx.data.snippet.to_string()
+        ""
     };
-    Some(one_line(&cx.style.snippet, text.into()).into_any_element())
+    Some(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .refine_style(&cx.style.snippet)
+            .child(snippet_text(cx, prefix))
+            .into_any_element(),
+    )
 }
 
 pub fn date(cx: &RowCx) -> Option<AnyElement> {

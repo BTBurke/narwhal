@@ -23,6 +23,7 @@ mod projection;
 mod reader;
 mod reader_timing;
 mod remote_images;
+mod search;
 mod settings_menu;
 mod shell;
 mod shell_commands;
