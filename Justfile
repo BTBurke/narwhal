@@ -144,3 +144,41 @@ shot *ARGS:
     remote="/home/sprite/screenshots/shot-$(date +%Y%m%d-%H%M%S).png"
     fly sprites file push "$@" -p "$tmp" "$remote"
     echo "$remote"
+
+# Runs on your machine, outside the dev shell: needs fly and jq. Starts the
+# sprite and Claude in it, or reattaches to the Claude session already running
+# there, so the sprite has only one. When the tunnel drops, it reattaches; when
+# Claude exits (/exit), it stops the sprite. Ctrl+\ detaches, then Ctrl-C
+# during the reattach countdown leaves Claude and the sprite running.
+# Work in Claude on the sprite, reattaching when the tunnel drops
+remote-dev SPRITE="narwhal":
+    #!/usr/bin/env bash
+    set -uo pipefail
+    sprite="{{SPRITE}}"
+    cmd="fish -lc claude"
+    # Prints the oldest Claude session's ID, or nothing when none is running.
+    # Fails (without printing) when the sprite can't be reached, which must not
+    # be taken for "Claude has exited".
+    claude_session() {
+        local json
+        json=$(fly sprites sessions list -s "$sprite" --json) || return 1
+        jq -r --arg c "$cmd" 'map(select(.command == $c)) | sort_by(.created) | .[0].id // empty' <<<"$json"
+    }
+    fly sprites start "$sprite" >/dev/null || { echo "remote-dev: could not start $sprite" >&2; exit 1; }
+    if id=$(claude_session) && [ -z "$id" ]; then
+        fly sprites exec -s "$sprite" --tty --dir /home/sprite/narwhal -- $cmd
+    fi
+    while :; do
+        sleep 1
+        if ! id=$(claude_session); then
+            echo "remote-dev: can't reach $sprite; retrying in 5s (Ctrl-C to give up)" >&2
+            sleep 4
+            continue
+        fi
+        [ -n "$id" ] || break
+        echo "remote-dev: reattaching to $id in 3s (Ctrl-C to leave it running)" >&2
+        sleep 3
+        fly sprites sessions attach -s "$sprite" "$id"
+    done
+    echo "remote-dev: Claude has exited; stopping $sprite" >&2
+    fly sprites stop "$sprite"
