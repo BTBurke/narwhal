@@ -52,8 +52,15 @@ uninstall() {
 main() {
     if [ "${1:-}" = --uninstall ]; then uninstall; return; fi
     command -v curl >/dev/null || die "needs curl"
-    local suffix release=${NARWHAL_RELEASE:-latest}
+    local suffix release=${NARWHAL_RELEASE:-}
     suffix=$(platform)
+    # The newest tag, so every download below is a versioned path that never
+    # changes (and caches well); only LATEST itself is short-lived.
+    if [ -z "$release" ]; then
+        release=$(curl -fsSL "$downloads/LATEST") || die "could not reach $downloads/"
+        release=$(printf '%s' "$release" | tr -d '[:space:]')
+        [[ "$release" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]] || die "$downloads/LATEST is not a release tag"
+    fi
     # Global, not local: the EXIT trap runs after main has returned.
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
@@ -66,7 +73,7 @@ main() {
     file=${file#\*}
     [ -n "$want" ] && [ -n "$file" ] || die "release $release has no $suffix build; see $downloads/"
 
-    say "downloading $file"
+    say "downloading $file ($release)"
     curl -fL --progress-bar -o "$tmp/$file" "$downloads/$release/$file"
     [ "$(sha256 "$tmp/$file")" = "$want" ] || die "checksum mismatch for $file: not installing"
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Copy a finished release from the GitHub build mirror to the alpha VPS, so
 # testers download from https://narwhal.at/download/ and never from GitHub:
-# download/vX/ gets the files and download/latest points at the newest.
+# download/vX/ gets the files; download/LATEST (the newest tag, read by the
+# installer) and the download/latest link (for people browsing) move to it.
 #
 #   scripts/sync-release.sh vX [--no-latest]
 #
@@ -54,7 +55,10 @@ while read -r _ file; do
 done < "$stage/$tag/SHA256SUMS"
 (cd "$stage/$tag" && sha256sum --quiet -c SHA256SUMS)
 
-[ "$latest" = 1 ] && ln -s "$tag" "$stage/latest"
+if [ "$latest" = 1 ]; then
+    ln -s "$tag" "$stage/latest"
+    echo "$tag" > "$stage/LATEST"
+fi
 # -l keeps `latest` a link; no --delete, so older releases stay.
 rsync -rlz --chmod=D0755,F0644 -e "ssh ${ssh_opts[*]}" "$stage/" "$dest"
 echo "sync-release: $tag is at https://narwhal.at/download/$tag/$([ "$latest" = 1 ] && echo ' (and latest)')" >&2

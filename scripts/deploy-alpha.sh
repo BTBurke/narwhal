@@ -80,6 +80,8 @@ ufw allow 443/tcp >/dev/null
 ufw --force enable >/dev/null
 
 install -d -m 0755 /usr/local/lib/narwhal /usr/local/share/narwhal/www /usr/local/share/narwhal/www/download
+# Well-behaved crawlers stay out of the builds.
+printf 'User-agent: *\nDisallow: /download/\n' > /usr/local/share/narwhal/www/robots.txt
 
 cat > /etc/systemd/system/narwhal-server.service <<EOF
 [Unit]
@@ -131,6 +133,17 @@ $SITE {
 }
 
 $WWW {
+	# Cloudflare proxies this site (not $SITE). A release's files never change
+	# once synced, so it may cache them for good; what moves between releases
+	# is cached briefly.
+	@immutable path /download/v*
+	header @immutable Cache-Control "public, max-age=31536000, immutable"
+	@fresh path /install.sh /robots.txt /download/LATEST /download/latest/* /download/
+	header @fresh Cache-Control "public, max-age=300"
+	handle /robots.txt {
+		root * /usr/local/share/narwhal/www
+		file_server
+	}
 	# curl -fsSL https://$WWW/install.sh | bash  (scripts/install.sh)
 	handle /install.sh {
 		root * /usr/local/share/narwhal/www

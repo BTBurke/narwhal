@@ -6,8 +6,10 @@ it moves to Nix and Colmena (with Litestream backups) later.
 ## The server
 
 One small Hetzner VPS (CPX02, x86, Debian 13) at `mail.narwhal.at` (the server) and `narwhal.at`
-(the installer). Cloudflare holds both DNS records as **DNS only**: its proxy bot-challenges websocket upgrades and the PDS's fetches of the
-client metadata. Caddy terminates TLS (automatic certificates) and proxies to the server on
+(the installer and downloads). Cloudflare holds `mail.narwhal.at` as **DNS only**: its proxy
+bot-challenges websocket upgrades and the PDS's fetches of the client metadata. `narwhal.at` is
+**proxied**, so cached downloads don't cost the VPS anything (see "Cloudflare in front of
+narwhal.at"). Caddy terminates TLS (automatic certificates) and proxies to the server on
 `127.0.0.1:8787`; the server runs as the systemd unit `narwhal-server`.
 
 `just deploy-alpha` (`scripts/deploy-alpha.sh`) builds a static `x86_64-unknown-linux-musl` binary
@@ -30,9 +32,31 @@ in `target/deploy` (zig compiles the C parts), then as root over SSH:
 1. Make an ed25519 key for this host only and put the private half on the sprite at
    `~/.ssh/narwhal-alpha` (mode 600).
 2. Create the VPS with that public key and Debian 13; point A and AAAA records for
-   `mail.narwhal.at` and `narwhal.at` at it, DNS only.
-3. `just deploy-alpha`. Caddy gets its certificate once DNS resolves; until then the last check
-   says the site isn't answering.
+   `mail.narwhal.at` and `narwhal.at` at it, DNS only for now.
+3. `just deploy-alpha`. Caddy gets its certificates once DNS resolves; until then the last checks
+   say the sites aren't answering.
+4. Turn on Cloudflare's proxy for `narwhal.at` only, with the settings below.
+
+### Cloudflare in front of narwhal.at
+
+- **First deploy with `narwhal.at` DNS only**, so Caddy gets its certificate directly; then turn the
+  proxy on.
+- **SSL/TLS mode Full (strict).** Caddy's own Let's Encrypt certificate is what Cloudflare checks.
+- **Leave "Always Use HTTPS" off** (Caddy redirects to HTTPS itself). Renewal answers Let's Encrypt
+  over plain HTTP at `/.well-known/acme-challenge/`, through the proxy; Cloudflare's redirect would
+  turn that into an HTTPS request to an origin whose certificate is expiring.
+- **No challenges on `/install.sh` or `/download/*`**: Bot Fight Mode, Under Attack mode and managed
+  challenges answer `curl` with a page it can't solve, and the installer fails. On the free plan Bot
+  Fight Mode can't exempt paths, so leave it off.
+- **A Cache Rule**: hostname `narwhal.at` and URI path starting with `/download/v` → eligible for
+  cache, edge TTL from the origin's `Cache-Control`. By default Cloudflare caches only some file
+  extensions (`SHA256SUMS` has none). Caddy marks `download/vX/*` immutable for a year (a synced
+  release never changes); `LATEST`, `latest/`, the listing, `install.sh` and `robots.txt` get five
+  minutes. The installer reads `LATEST`, then fetches only versioned paths, so repeat downloads
+  (people or bots) are served from Cloudflare's cache. `robots.txt` keeps polite crawlers out of
+  `/download/`.
+- The VPS also answers `narwhal.at` on its own IP (it shares the IP with `mail.narwhal.at`), so a
+  bot that skips DNS reaches it directly. Not worth guarding against in the alpha.
 
 ### Operating
 
@@ -63,7 +87,7 @@ both remotes (`github` uses a deploy key for that one repo, SSH alias `github-na
   artifacts only.
 - `just publish` then runs `scripts/sync-release.sh vX`: it waits for the release's `SHA256SUMS`,
   fetches every file it names, checks them, and rsyncs them to the VPS as
-  `narwhal.at/download/vX/`, moving `download/latest` to it. Older releases stay. If the wait is cut
+  `narwhal.at/download/vX/`, moving `download/LATEST` and the `download/latest` link to it. Older releases stay. If the wait is cut
   short, `just sync-release vX` finishes it.
 
 | Platform | Package | Built on | Notes |
@@ -73,8 +97,8 @@ both remotes (`github` uses a deploy key for that one repo, SSH alias `github-na
 | Windows x86_64 | `.zip` with `narwhal.exe` (static CRT) | `windows-latest` | SmartScreen: More info → Run anyway. Never tested before the alpha |
 
 Testers install and update with `curl -fsSL https://narwhal.at/install.sh | bash`
-(`scripts/install.sh`). It reads `download/latest/SHA256SUMS` (which doubles as the index), fetches
-the file for its platform and checks it, then on Linux runs the tarball's `install.sh` and on macOS
+(`scripts/install.sh`). It reads `download/LATEST` for the newest tag, then that release's
+`SHA256SUMS` (which doubles as the index), fetches the file for its platform and checks it, then on Linux runs the tarball's `install.sh` and on macOS
 copies `Narwhal.app` into `/Applications`. A curl download
 carries no quarantine flag, so Gatekeeper doesn't stop the first launch. `NARWHAL_RELEASE=vX`
 picks a release; `bash -s -- --uninstall` removes the app. Windows testers download the zip from
