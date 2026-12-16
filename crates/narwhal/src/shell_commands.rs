@@ -256,7 +256,19 @@ impl Shell {
             NextFolder => self.step_folder(1, cx),
             PreviousFolder => self.step_folder(-1, cx),
             CollapseFolder => self.fold_folder(Some(true), cx),
-            ExpandFolder => self.fold_folder(Some(false), cx),
+            ExpandFolder => {
+                // Expand a collapsed folder; anywhere else, → and l go on to
+                // the message list, as they do from pane to pane (children
+                // are a j away).
+                let id = self.folder.ok_or("no folder open")?;
+                let has_children = self.store.children(Some(id)).next().is_some();
+                if has_children && self.collapsed.contains(&id) {
+                    self.toggle_collapsed(id, cx);
+                    Ok(Flow::Continue)
+                } else {
+                    self.focus_pane(Pane::List, window, cx)
+                }
+            }
             ToggleFolder => self.fold_folder(None, cx),
 
             FocusFolders => self.focus_pane(Pane::Folders, window, cx),
@@ -581,8 +593,7 @@ impl Shell {
     }
 
     /// `Some(true)` collapses (or goes to the parent if already collapsed or
-    /// a leaf), `Some(false)` expands (or goes to the first child), `None`
-    /// toggles.
+    /// a leaf), `Some(false)` expands, `None` toggles.
     fn fold_folder(&mut self, collapse: Option<bool>, cx: &mut Context<Self>) -> StepResult {
         let id = self.folder.ok_or("no folder open")?;
         let first_child = self.store.children(Some(id)).next().map(|m| m.id);
@@ -596,8 +607,7 @@ impl Shell {
                 }
             }
             (Some(false), Some(_)) if collapsed => self.toggle_collapsed(id, cx),
-            (Some(false), Some(child)) => self.select_folder(child, cx),
-            (_, None) => {}
+            (Some(false), _) | (_, None) => {}
         }
         Ok(Flow::Continue)
     }
