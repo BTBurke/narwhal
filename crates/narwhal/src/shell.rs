@@ -876,7 +876,7 @@ impl Shell {
 
     /// Folder status on the left, connection status and view controls on the
     /// right.
-    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let sb = t.components.status_bar.clone();
         let ui = t.typography.ui.clone();
@@ -899,6 +899,12 @@ impl Shell {
                     1 => "1 result".to_owned(),
                     n => format!("{} results", group_thousands(n as u32)),
                 };
+                // Typing in the box, the way on to the results isn't obvious.
+                let onward = if results.total > 0 && self.search.focused(window, cx) {
+                    " · Enter, Tab or ↓ goes to them"
+                } else {
+                    ""
+                };
                 let back = self
                     .folder
                     .map(|id| {
@@ -908,7 +914,10 @@ impl Shell {
                         )
                     })
                     .unwrap_or_default();
-                (Some("Search".to_owned()), Some(format!("{found}{back}")))
+                (
+                    Some("Search".to_owned()),
+                    Some(format!("{found}{onward}{back}")),
+                )
             }
             None => (
                 self.folder.map(|id| self.store.mailbox(id).name.clone()),
@@ -1244,7 +1253,7 @@ impl Render for Shell {
                         this.child(self.render_sidebar_overlay(window, cx))
                     }),
             )
-            .child(self.render_status_bar(cx))
+            .child(self.render_status_bar(window, cx))
             .children(self.render_settings_menu(window, cx))
             .children(self.render_connection_details(cx))
             .children(self.render_palette(cx))

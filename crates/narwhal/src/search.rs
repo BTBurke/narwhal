@@ -229,6 +229,18 @@ impl Shell {
         cx.notify();
     }
 
+    /// Down or Tab in the box while no dropdown shows: on to the results
+    /// as Enter does, or with the box empty straight to the list (the
+    /// folder's messages).
+    fn leave_search_for_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.text(cx).trim().is_empty() {
+            self.list_focus.focus(window, cx);
+            cx.notify();
+        } else {
+            self.search_enter(window, cx);
+        }
+    }
+
     /// `/`: put the cursor in the box, its text selected so typing replaces
     /// it.
     pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -742,20 +754,23 @@ impl Shell {
             .text_role(&ui.body)
             .key_context("Search")
             // The dropdown takes the arrows, Tab and Enter while it shows.
+            // Without one, Down and Tab go on to the results, as Enter does.
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
                 if this.step_suggestion(-1, cx) {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                if this.step_suggestion(1, cx) {
-                    cx.stop_propagation();
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if !this.step_suggestion(1, cx) {
+                    this.leave_search_for_list(window, cx);
                 }
+                cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if this.accept_suggestion(window, cx) {
-                    cx.stop_propagation();
+                if !this.accept_suggestion(window, cx) {
+                    this.leave_search_for_list(window, cx);
                 }
+                cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &Enter, window, cx| {
                 if this.accept_suggestion(window, cx) {
