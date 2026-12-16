@@ -55,7 +55,7 @@ Without one, the palette asks for it.
 | `next-folder` | Next folder |  |
 | `previous-folder` | Previous folder |  |
 | `collapse-folder` | Collapse folder |  |
-| `expand-folder` | Expand folder, or go to the message list |  |
+| `expand-folder` | Expand folder |  |
 | `toggle-folder` | Collapse or expand folder |  |
 
 ## Focus

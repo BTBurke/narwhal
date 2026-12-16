@@ -256,19 +256,7 @@ impl Shell {
             NextFolder => self.step_folder(1, cx),
             PreviousFolder => self.step_folder(-1, cx),
             CollapseFolder => self.fold_folder(Some(true), cx),
-            ExpandFolder => {
-                // Expand a collapsed folder; anywhere else, → and l go on to
-                // the message list, as they do from pane to pane (children
-                // are a j away).
-                let id = self.folder.ok_or("no folder open")?;
-                let has_children = self.store.children(Some(id)).next().is_some();
-                if has_children && self.collapsed.contains(&id) {
-                    self.toggle_collapsed(id, cx);
-                    Ok(Flow::Continue)
-                } else {
-                    self.focus_pane(Pane::List, window, cx)
-                }
-            }
+            ExpandFolder => self.fold_folder(Some(false), cx),
             ToggleFolder => self.fold_folder(None, cx),
 
             FocusFolders => self.focus_pane(Pane::Folders, window, cx),
@@ -592,8 +580,9 @@ impl Shell {
         Ok(Flow::Continue)
     }
 
-    /// `Some(true)` collapses (or goes to the parent if already collapsed or
-    /// a leaf), `Some(false)` expands, `None` toggles.
+    /// `Some(true)` collapses, `Some(false)` expands, `None` toggles the
+    /// open folder. Only state: moving between folders and panes is the
+    /// navigation keys' job.
     fn fold_folder(&mut self, collapse: Option<bool>, cx: &mut Context<Self>) -> StepResult {
         let id = self.folder.ok_or("no folder open")?;
         let first_child = self.store.children(Some(id)).next().map(|m| m.id);
@@ -601,13 +590,8 @@ impl Shell {
         match (collapse, first_child) {
             (None, Some(_)) => self.toggle_collapsed(id, cx),
             (Some(true), Some(_)) if !collapsed => self.toggle_collapsed(id, cx),
-            (Some(true), _) => {
-                if let Some(parent) = self.store.mailbox(id).parent {
-                    self.select_folder(parent, cx);
-                }
-            }
             (Some(false), Some(_)) if collapsed => self.toggle_collapsed(id, cx),
-            (Some(false), _) | (_, None) => {}
+            _ => {}
         }
         Ok(Flow::Continue)
     }

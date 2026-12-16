@@ -110,7 +110,7 @@ define_commands! {
         NextFolder "next-folder" "Next folder";
         PreviousFolder "previous-folder" "Previous folder";
         CollapseFolder "collapse-folder" "Collapse folder";
-        ExpandFolder "expand-folder" "Expand folder, or go to the message list";
+        ExpandFolder "expand-folder" "Expand folder";
         ToggleFolder "toggle-folder" "Collapse or expand folder";
     }
     "Focus" {

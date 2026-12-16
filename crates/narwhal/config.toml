@@ -110,12 +110,12 @@ j = "next-folder"
 down = "next-folder"
 k = "previous-folder"
 up = "previous-folder"
-h = "collapse-folder"
-left = "collapse-folder"
-l = "expand-folder"
-right = "expand-folder"
+# Navigation keys only move; Enter and space change state. Nothing is
+# left of the folder list, so h and left do nothing here.
+l = "focus-list"
+right = "focus-list"
+enter = "toggle-folder"
 space = "toggle-folder"
-enter = "focus-list"
 
 [keys.message-list]
 j = "next-message"
