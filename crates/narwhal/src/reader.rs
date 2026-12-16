@@ -219,16 +219,25 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
             })
     };
 
-    // Every folder but the message's own, by path, as the palette lists them.
-    let folders: Rc<Vec<(String, String)>> = Rc::new(
-        store
-            .mailboxes()
-            .iter()
-            .filter(|m| m.id != here)
-            .map(|m| {
-                let path = crate::shell::folder_path(store, m.id).join("/");
-                let pipeline = commands::join(&[Step::with_arg(Cmd::MoveToFolder, path.clone())]);
-                (path, pipeline)
+    // Every folder, as the sidebar shows them: icon and name, indented under
+    // its parent. The message's own is there but disabled, so the tree reads
+    // the same; a long name is cut short rather than widening the menu.
+    struct Entry {
+        name: SharedString,
+        icon: IconName,
+        depth: usize,
+        pipeline: String,
+        current: bool,
+    }
+    let entries: Rc<Vec<Entry>> = Rc::new(
+        crate::shell::folder_choices(store)
+            .into_iter()
+            .map(|folder| Entry {
+                icon: crate::sidebar::icon_for(store.mailbox(folder.id)),
+                pipeline: commands::join(&[Step::with_arg(Cmd::MoveToFolder, folder.path)]),
+                name: folder.name.into(),
+                depth: folder.depth,
+                current: folder.id == here,
             })
             .collect(),
     );
@@ -242,15 +251,28 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
         .small()
         .icon(IconName::FolderClosed)
         .tooltip(move_tip)
-        .disabled(folders.is_empty())
+        .disabled(entries.len() < 2)
         .dropdown_menu(move |menu, _, _| {
-            folders.iter().fold(
+            entries.iter().fold(
                 menu.scrollable(true)
                     .min_w(px(200.))
+                    .max_w(px(320.))
                     .max_h(px(360.))
                     .action_context(focus.clone()),
-                |menu, (path, pipeline)| {
-                    menu.menu(path.clone(), Box::new(Run::new(pipeline.clone())))
+                |menu, entry| {
+                    let (name, icon, depth) = (entry.name.clone(), entry.icon, entry.depth);
+                    menu.menu_element_with_disabled(
+                        Box::new(Run::new(entry.pipeline.clone())),
+                        entry.current,
+                        move |_, _| {
+                            h_flex()
+                                .min_w_0()
+                                .gap_2()
+                                .pl(px(depth as f32 * 14.))
+                                .child(Icon::new(icon).size(px(14.)))
+                                .child(div().min_w_0().truncate().child(name.clone()))
+                        },
+                    )
                 },
             )
         });

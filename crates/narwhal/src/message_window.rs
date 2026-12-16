@@ -6,7 +6,9 @@
 //! this message as their target, so they are queued and confirmed by sync
 //! like any other change. The window closes when its message leaves the
 //! folder it was opened from or is deleted, by a command here, one in the
-//! main window, or sync. One window per message: opening it again raises it.
+//! main window, or sync, and by the platform's own close (its button or
+//! shortcut). Esc never closes it: it closes the folder picker, if open.
+//! One window per message: opening it again raises it.
 
 use std::cell::Cell;
 
@@ -167,7 +169,13 @@ impl MessageWindow {
             Ok(steps) => steps,
             Err(_) => return,
         };
-        // A pick (or any command) ends an open picker.
+        // Esc closes an open picker and nothing else: the window itself
+        // closes only the platform's way (its close button or shortcut).
+        if steps.first().is_some_and(|step| step.cmd == Cmd::Dismiss) {
+            self.close_picker(window, cx);
+            return;
+        }
+        // A pick (or any other command) ends an open picker.
         self.picker = None;
         for (i, step) in steps.iter().enumerate() {
             use Cmd::*;
@@ -187,10 +195,8 @@ impl MessageWindow {
                 ScrollToBottom => self.reader.scroll_by(|_| f32::INFINITY),
                 NextMessage => self.step(1, window, cx),
                 PreviousMessage => self.step(-1, window, cx),
-                Dismiss => {
-                    self.close(window);
-                    return;
-                }
+                // Handled above: never closes the window.
+                Dismiss => {}
                 cmd if is_message_command(cmd) => {
                     // The rest of the pipeline runs in the main window, on
                     // this message: a chain like [report-spam,
@@ -363,15 +369,13 @@ impl MessageWindow {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let (state, rest) = self.picker.as_ref()?;
-        let items = store
-            .mailboxes()
-            .iter()
-            .filter(|m| m.id != self.folder)
-            .map(|m| {
-                let path = crate::shell::folder_path(store, m.id).join("/");
-                let mut steps = vec![Step::with_arg(Cmd::MoveToFolder, path.clone())];
+        let items = crate::shell::folder_choices(store)
+            .into_iter()
+            .filter(|folder| folder.id != self.folder)
+            .map(|folder| {
+                let mut steps = vec![Step::with_arg(Cmd::MoveToFolder, folder.path.clone())];
                 steps.extend(rest.iter().cloned());
-                crate::palette::row(keymap, path.into(), None, &commands::join(&steps), false)
+                crate::palette::folder_row(keymap, &folder, &commands::join(&steps), false)
             });
         let this = cx.entity().downgrade();
         let palette = Command::new(state)

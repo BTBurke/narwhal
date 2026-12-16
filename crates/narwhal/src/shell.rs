@@ -1212,6 +1212,39 @@ impl Render for Shell {
     }
 }
 
+/// A folder as the folder pickers list it.
+pub(crate) struct FolderChoice {
+    pub id: MailboxId,
+    pub name: String,
+    /// 0 for a top-level folder.
+    pub depth: usize,
+    /// The full path, `Projects/Atmosphere`: what `move-to-folder` takes.
+    pub path: String,
+    /// The parents' path, `Projects`; empty at the top.
+    pub parent_path: String,
+}
+
+/// Every folder in the sidebar's order (each parent right before its
+/// children), with what a picker shows of it.
+pub(crate) fn folder_choices(store: &MailStore) -> Vec<FolderChoice> {
+    store
+        .mailboxes()
+        .iter()
+        .map(|mailbox| {
+            let mut parts = folder_path(store, mailbox.id);
+            let path = parts.join("/");
+            parts.pop();
+            FolderChoice {
+                id: mailbox.id,
+                name: mailbox.name.clone(),
+                depth: parts.len(),
+                path,
+                parent_path: parts.join("/"),
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn folder_path(store: &MailStore, id: MailboxId) -> Vec<String> {
     let mut path = Vec::new();
     let mut current = Some(id);

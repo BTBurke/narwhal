@@ -107,7 +107,14 @@ fn main() {
     let mut store = if comail.is_some() {
         fixtures::empty()
     } else {
-        let store = fixtures::generate(&GenerateOptions::default());
+        let mut store = fixtures::generate(&GenerateOptions::default());
+        // A big folder tree, to try the folder lists at scale.
+        if let Some(count) = std::env::var("MAIL_SYNTHETIC_FOLDERS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+        {
+            fixtures::add_folder_tree(&mut store, count);
+        }
         tracing::info!(
             messages = store.messages().len(),
             ms = started.elapsed().as_millis() as u64,

@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use crate::commands::{self, COMMANDS, Cmd, Run, Step};
 use crate::keymap::Keymap;
-use crate::shell::{Pane, Shell, folder_path};
+use crate::shell::{FolderChoice, Pane, Shell, folder_choices};
 use crate::theme::{ActiveTokens as _, AppTheme, AppearanceSetting, TextRole as _};
 
 const WIDTH: f32 = 560.;
@@ -130,12 +130,11 @@ impl Shell {
                 (groups, "Type a command…")
             }
             PaletteMode::Folders { cmd, rest } => {
-                let items = self.store.mailboxes().iter().map(|m| {
-                    let path = folder_path(&self.store, m.id).join("/");
-                    let mut steps = vec![Step::with_arg(*cmd, path.clone())];
+                let items = folder_choices(&self.store).into_iter().map(|folder| {
+                    let mut steps = vec![Step::with_arg(*cmd, folder.path.clone())];
                     steps.extend(rest.iter().cloned());
-                    let current = *cmd == Cmd::GoToFolder && self.folder == Some(m.id);
-                    self.command_row(path.into(), None, &commands::join(&steps), current)
+                    let current = *cmd == Cmd::GoToFolder && self.folder == Some(folder.id);
+                    folder_row(&self.keymap, &folder, &commands::join(&steps), current)
                 });
                 let placeholder = if *cmd == Cmd::MoveToFolder {
                     "Move to folder…"
@@ -234,6 +233,18 @@ pub(crate) fn row(
     pipeline: &str,
     checked: bool,
 ) -> CommandItem {
+    row_with_detail(keymap, title, None, keyword, pipeline, checked)
+}
+
+/// A row with `detail` after the name, dimmed: a folder's parents.
+pub(crate) fn row_with_detail(
+    keymap: &Keymap,
+    title: SharedString,
+    detail: Option<SharedString>,
+    keyword: Option<SharedString>,
+    pipeline: &str,
+    checked: bool,
+) -> CommandItem {
     let keys = keymap.shortcut(pipeline);
     // The command id and pipeline are searchable but not shown: the row
     // reads as the name and its shortcut (ids belong in the docs).
@@ -251,13 +262,30 @@ pub(crate) fn row(
                 .w_full()
                 .gap_3()
                 .child(
-                    div()
+                    h_flex()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_role(&ui.body)
-                        .text_color(menu.text)
-                        .child(title.clone()),
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w_full()
+                                .truncate()
+                                .text_role(&ui.body)
+                                .text_color(menu.text)
+                                .child(title.clone()),
+                        )
+                        .when_some(detail.clone(), |row, detail| {
+                            row.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_role(&ui.caption)
+                                    .text_color(menu.shortcut)
+                                    .child(detail),
+                            )
+                        }),
                 )
                 .when(checked, |row| {
                     row.child(
@@ -330,4 +358,22 @@ pub(crate) fn overlay(
                         .child(palette),
                 ),
         )
+}
+
+/// A folder picker's row: the folder's name, its parents dimmed after it.
+/// Typing matches the whole path, so a parent's name finds its children.
+pub(crate) fn folder_row(
+    keymap: &Keymap,
+    folder: &FolderChoice,
+    pipeline: &str,
+    checked: bool,
+) -> CommandItem {
+    row_with_detail(
+        keymap,
+        folder.name.clone().into(),
+        (!folder.parent_path.is_empty()).then(|| folder.parent_path.clone().into()),
+        Some(folder.path.clone().into()),
+        pipeline,
+        checked,
+    )
 }

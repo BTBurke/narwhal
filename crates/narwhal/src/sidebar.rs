@@ -19,7 +19,7 @@ use crate::theme::{ActiveTokens as _, TextRole as _};
 const INDENT: f32 = 18.;
 const GUTTER: f32 = 18.;
 
-fn icon_for(mailbox: &Mailbox) -> IconName {
+pub(crate) fn icon_for(mailbox: &Mailbox) -> IconName {
     match mailbox.role {
         Some(MailboxRole::Inbox) => IconName::Inbox,
         Some(MailboxRole::Drafts) => IconName::FilePen,

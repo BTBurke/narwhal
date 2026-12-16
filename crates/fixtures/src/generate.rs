@@ -718,3 +718,71 @@ impl Generator {
         }
     }
 }
+
+/// Append about `count` empty folders as a deep tree, parents first: clients,
+/// their projects, and years and quarters under some, with a few very long
+/// names. For trying folder lists at scale (`MAIL_SYNTHETIC_FOLDERS`).
+pub fn add_folder_tree(store: &mut MailStore, count: usize) {
+    const CLIENTS: &[&str] = &[
+        "Acme",
+        "Globex",
+        "Initech",
+        "Umbrella",
+        "Hooli",
+        "Stark Industries",
+        "Wayne Enterprises",
+        "Cyberdyne",
+        "Soylent",
+        "Tyrell",
+    ];
+    const PROJECTS: &[&str] = &[
+        "Website",
+        "Billing",
+        "Onboarding",
+        "Support",
+        "A project with a remarkably long name that will not fit in a menu",
+        "Migration",
+        "Hiring",
+        "Legal",
+    ];
+    let mut added = 0;
+    let root = store.add_mailbox(None, "Clients", None);
+    added += 1;
+    'outer: for round in 0.. {
+        for client in CLIENTS {
+            if added >= count {
+                break 'outer;
+            }
+            let name = if round == 0 {
+                (*client).to_owned()
+            } else {
+                format!("{client} {}", round + 1)
+            };
+            let client = store.add_mailbox(Some(root), &name, None);
+            added += 1;
+            for (i, project) in PROJECTS.iter().enumerate() {
+                if added >= count {
+                    break 'outer;
+                }
+                let project = store.add_mailbox(Some(client), project, None);
+                added += 1;
+                if i % 3 == 0 {
+                    for year in ["2025", "2026"] {
+                        if added >= count {
+                            break 'outer;
+                        }
+                        let year = store.add_mailbox(Some(project), year, None);
+                        added += 1;
+                        for quarter in ["Q1", "Q2", "Q3", "Q4"] {
+                            if added >= count {
+                                break 'outer;
+                            }
+                            store.add_mailbox(Some(year), quarter, None);
+                            added += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
