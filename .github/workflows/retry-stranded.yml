@@ -1,0 +1,58 @@
+# Re-run a release run's jobs that GitHub never started.
+#
+# GitHub's Apple Silicon runners are sometimes out of capacity: the macOS job
+# sits queued, then fails without a runner ("The job was not acquired by
+# Runner"). A real build failure has a runner and steps; it is left alone.
+#
+# One job loops (re-run, wait, check) instead of relying on each re-run's
+# completion to start this workflow again: events caused by GITHUB_TOKEN may
+# not trigger workflows.
+name: retry stranded jobs
+
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Re-run jobs that never got a runner
+        run: |
+          set -euo pipefail
+          for round in 1 2 3 4 5 6 7 8; do
+            attempt=$(gh api "repos/$REPO/actions/runs/$RUN" --jq .run_attempt)
+            jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN/attempts/$attempt/jobs" --jq '.jobs[]')
+            stranded=$(jq -s '[.[] | select(.conclusion == "failure" and ((.runner_name // "") == ""))] | length' <<<"$jobs")
+            failed=$(jq -s '[.[] | select(.conclusion == "failure" and ((.runner_name // "") != ""))] | length' <<<"$jobs")
+            jq -rs '.[] | "\(.name): \(.conclusion // .status) runner=\(.runner_name // "none")"' <<<"$jobs"
+            if [ "$failed" -gt 0 ]; then
+              echo "attempt $attempt has a real build failure: not retrying"; exit 0
+            fi
+            if [ "$stranded" -eq 0 ]; then
+              echo "attempt $attempt: nothing stranded"; exit 0
+            fi
+            echo "attempt $attempt: $stranded job(s) never started; re-running (round $round)"
+            sleep $((round * 60))
+            gh run rerun "$RUN" --failed -R "$REPO"
+            # Wait for the new attempt to finish.
+            sleep 30
+            while [ "$(gh api "repos/$REPO/actions/runs/$RUN" --jq .status)" != completed ]; do
+              sleep 60
+            done
+            if [ "$(gh api "repos/$REPO/actions/runs/$RUN" --jq .conclusion)" = success ]; then
+              echo "run succeeded"; exit 0
+            fi
+          done
+          echo "still stranded after 8 rounds: re-run by hand later"
+          exit 1

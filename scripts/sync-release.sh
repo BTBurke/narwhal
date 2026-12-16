@@ -6,7 +6,7 @@
 #
 #   scripts/sync-release.sh vX [--no-latest]
 #
-# `just publish` runs it after pushing the tag: it waits (up to an hour) for
+# `just publish` runs it after pushing the tag: it waits (up to 3 hours) for
 # the workflow to attach SHA256SUMS, fetches every file it names, checks them
 # and rsyncs them over. Run it again by hand if the wait was cut short.
 #
@@ -37,11 +37,11 @@ mkdir -p "$stage/$tag"
 
 # Release downloads, not the API: no rate limit worth worrying about.
 echo "sync-release: waiting for $tag's builds (SHA256SUMS)" >&2
-for _ in $(seq 120); do
+for _ in $(seq 360); do
     curl -fsSL -o "$stage/$tag/SHA256SUMS" "$source/SHA256SUMS" 2>/dev/null && break
     sleep 30
 done
-[ -s "$stage/$tag/SHA256SUMS" ] || { echo "sync-release: no SHA256SUMS for $tag after an hour" >&2; exit 1; }
+[ -s "$stage/$tag/SHA256SUMS" ] || { echo "sync-release: no SHA256SUMS for $tag after 3 hours" >&2; exit 1; }
 
 # The workflow uploads every file in one step; one may land a moment late.
 while read -r _ file; do

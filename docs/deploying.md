@@ -84,8 +84,10 @@ both remotes (`github` uses a deploy key for that one repo, SSH alias `github-na
   runs `.github/workflows/release.yml`: Linux, macOS and Windows build in parallel and a GitHub
   prerelease gets the packages and `SHA256SUMS`. All three must build: most alpha testers are on
   macOS. GitHub's Apple Silicon runners are sometimes out of capacity, and the macOS job then fails
-  without starting ("not acquired by Runner"): re-run the failed jobs until it gets one;
-  `just sync-release vX` waits up to an hour, and can be run again after that. Running the workflow by hand builds the packages as workflow
+  without starting ("not acquired by Runner"). `.github/workflows/retry-stranded.yml` handles that:
+  when a release run fails, it re-runs the jobs that never got a runner (never a real build
+  failure), waits, and checks again, up to 8 rounds. `just sync-release vX` waits up to 3 hours, and
+  can be run again after that. Running the workflow by hand builds the packages as workflow
   artifacts only.
 - `just publish` then runs `scripts/sync-release.sh vX`: it waits for the release's `SHA256SUMS`,
   fetches every file it names, checks them, and rsyncs them to the VPS as
