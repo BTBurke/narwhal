@@ -70,7 +70,8 @@ impl Shell {
         let height = t.density.sidebar_item_height;
         let radius = t.shape.radius_md;
         let store = self.store.clone();
-        let (drop_bg, drop_fg) = (sb.selected, sb.selected_text);
+        // A drop target looks like a hovered folder.
+        let drop_bg = sb.hover;
 
         let mut items: Vec<AnyElement> = Vec::new();
         for mailbox in store.mailboxes() {
@@ -164,8 +165,10 @@ impl Shell {
                     // Messages dragged from the list: light up where a drop
                     // would move them, and move them on drop.
                     .drag_over::<DraggedMessages>(move |style, drag, _, _| {
-                        if drag.moves_to(id) {
-                            style.bg(drop_bg).text_color(drop_fg)
+                        // The open folder keeps its own colours: its text
+                        // is for the selected background.
+                        if drag.moves_to(id) && !selected {
+                            style.bg(drop_bg)
                         } else {
                             style
                         }

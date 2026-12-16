@@ -5,7 +5,8 @@
 //! A row drags the whole selection when it is part of it, or just itself
 //! (which becomes the selection on drop). A pill with the subject, or
 //! "N messages", follows the pointer; a folder lights up as a target unless
-//! every dragged message is already in it; a drop anywhere else does nothing.
+//! every dragged message is already in it (with the hover colour, as under
+//! the pointer); a drop anywhere else does nothing.
 
 use fixtures::{MailStore, MailboxId, MessageId};
 use gpui_kit::assets::IconName;
