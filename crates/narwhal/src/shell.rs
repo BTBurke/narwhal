@@ -1304,18 +1304,25 @@ impl Shell {
         focused: Option<Pane>,
         strip: FocusStrip,
         child: impl IntoElement,
-    ) -> Div {
-        let context = match pane {
-            Pane::Folders => "FolderList",
-            Pane::List => "MessageList",
-            Pane::Reader => "MessageView",
+    ) -> Stateful<Div> {
+        let (context, id) = match pane {
+            Pane::Folders => ("FolderList", "folders-pane"),
+            Pane::List => ("MessageList", "list-pane"),
+            Pane::Reader => ("MessageView", "reader-pane"),
         };
         let strip = if focused == Some(pane) && self.keyboard_mode {
             strip.focused
         } else {
             strip.rest
         };
+        // The frame holds the pane's keyboard focus, so it needs an id and a
+        // role to be in the accessible tree: otherwise screen readers read
+        // the whole window on focus. It's an unnamed group; the widget
+        // inside carries the name, and its cursor row claims focus as the
+        // active descendant.
         div()
+            .id(id)
+            .role(Role::Group)
             .size_full()
             .flex()
             .flex_col()

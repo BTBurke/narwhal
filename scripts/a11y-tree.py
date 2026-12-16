@@ -215,6 +215,11 @@ def check_tree(root: Node, r: Report):
     items = by_role(root, Atspi.Role.TREE_ITEM)
     r.add("mailboxes", len(items) > 1 and all(i.name for i in items),
           f"mailboxes are named tree items ({len(items)})")
+    r.add("mailboxes", any("selected" in i.states for i in items), "the open folder reports selected")
+    nested = [i for i in items if any(c.role == Atspi.Role.TREE_ITEM for c in list(i.walk())[1:])]
+    r.add("mailboxes", bool(nested), f"subfolders nest under their parent ({len(nested)} parents)")
+    r.add("mailboxes", all("posinset" in i.attrs for i in items),
+          "every tree item reports its position among its siblings")
     # AccessKit's AT-SPI adapter drops expanded state and level (AccessKit
     # #824, PR #665), so these warn until that lands instead of failing.
     r.add("mailboxes", True if any("expandable" in i.states for i in items) else None,
