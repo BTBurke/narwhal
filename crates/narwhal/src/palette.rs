@@ -88,13 +88,15 @@ impl Shell {
     fn command_row(
         &self,
         title: SharedString,
-        name: Option<SharedString>,
+        keyword: Option<SharedString>,
         pipeline: &str,
         checked: bool,
     ) -> CommandItem {
         let keys = self.keymap.shortcut(pipeline);
+        // The command id and pipeline are searchable but not shown: the row
+        // reads as the name and its shortcut (ids belong in the docs).
         let mut keywords = vec![SharedString::from(pipeline.to_owned())];
-        keywords.extend(name.clone());
+        keywords.extend(keyword);
         CommandItem::new()
             .label(title.clone())
             .keywords(keywords)
@@ -108,19 +110,12 @@ impl Shell {
                     .gap_3()
                     .child(
                         div()
-                            .flex_none()
-                            .text_role(&ui.body)
-                            .text_color(menu.text)
-                            .child(title.clone()),
-                    )
-                    .child(
-                        div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_role(&ui.caption)
-                            .text_color(menu.shortcut)
-                            .children(name.clone()),
+                            .text_role(&ui.body)
+                            .text_color(menu.text)
+                            .child(title.clone()),
                     )
                     .when(checked, |row| {
                         row.child(

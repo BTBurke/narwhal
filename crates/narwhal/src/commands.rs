@@ -299,6 +299,17 @@ mod tests {
         }
     }
 
+    /// The palette shows names, not ids, so docs/commands.md is where users
+    /// find the ids for their bindings: every command has a row there.
+    #[test]
+    fn every_command_is_documented() {
+        let doc = include_str!("../../../docs/commands.md");
+        for spec in COMMANDS {
+            let row = format!("| `{}` | {} |", spec.name, spec.title);
+            assert!(doc.contains(&row), "docs/commands.md lacks: {row}");
+        }
+    }
+
     #[test]
     fn parses_steps_and_arguments() {
         let steps = parse(
