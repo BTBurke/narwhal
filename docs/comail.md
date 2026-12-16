@@ -237,6 +237,28 @@ becomes records.
   tombstoning a folder while another writer moves a message into it leaves a live message in a deleted
   folder, which comail's reducer rejects (`live folder`). Never delete folders from our client. IMAP UID
   allocation is comail's; don't write `imapIdentity`.
-- **Sending latency.** Intents from other clients wait for the relay's sweep (18 minutes once). Ask comail for a faster path.
+- **Sending latency.** Intents from other clients wait for the relay's sweep (18 minutes once). See
+  "Asks for comail" below.
 - **Stability.** All of this is alpha. Pin to the record versions seen, refuse unknown ones, and keep
   in touch with comail's developer.
+
+## Asks for comail
+
+What would make a third-party client simpler or safer, collected from the integration so far (issue
+79ccf16). Not sent yet; written so it can go to comail's developer as it stands.
+
+1. **The account's email address in a record.** Nothing in the mailbox space maps it to the address,
+   and the handle doesn't give it. Today a client takes the latest `submissionIntent.sender` (only once
+   the user has sent through comail) or guesses from the To/Cc of received mail. A small profile
+   record in the mailbox space (address, and aliases if there are any) would settle it.
+2. **A "poke" for outgoing mail.** A client that writes a Sent copy and a `submissionIntent` to the
+   user's PDS has no way to tell the relay; the intent waits for the periodic sweep (18 minutes in our
+   test, against ~4 s for webmail sends). An authenticated XRPC call, "check this PDS for outgoing
+   mail now" (DID plus operation id, the caller proving it acts for the DID), would make sending from
+   any client as quick as webmail.
+3. **Spam and not-spam reports.** Moving a message to Spam is only a folder change; nothing tells
+   comail's classifier. A way to report spam / not spam (a record type the classifier reads, or an
+   endpoint) is needed before a client offers a Report spam button that does more than move.
+4. **Typed errors and a changelog for record shapes.** The reducer's rules were worked out from the
+   open-source broker. A list of the validation errors a write can hit (as stable codes), and notice
+   when a record version or shape changes, would let a client tell its own bug from a format change.
