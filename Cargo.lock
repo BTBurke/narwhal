@@ -7590,6 +7590,7 @@ dependencies = [
  "narwhal-server",
  "reqwest",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",

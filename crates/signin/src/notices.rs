@@ -328,7 +328,7 @@ async fn attempt(
             .map_err(|_| Refusal::from_error(Error::Config("the request id is not a header")))?,
     );
     let timeout = options.connect_timeout.max(Duration::from_millis(1));
-    match tokio::time::timeout(timeout, connect_async(request)).await {
+    match tokio::time::timeout(timeout, connect(request)).await {
         Err(_) => {
             let refusal =
                 Refusal::from_error(Error::Network("the notice connection timed out".into()));
@@ -449,6 +449,23 @@ fn parse_notice(text: &str) -> Option<Notice> {
         "spaceDeleted" => Some(Notice::SpaceDeleted { space: wire.space? }),
         _ => None,
     }
+}
+
+/// Open the websocket. A `wss` URL needs a process-wide rustls provider, and
+/// rustls can't choose one when more than one is compiled in (ring for the
+/// app, aws-lc-rs for reqwest): without it the handshake panics. Install ring,
+/// as the app does; this is a no-op when a provider is already set.
+async fn connect(
+    request: tokio_tungstenite::tungstenite::handshake::client::Request,
+) -> std::result::Result<
+    (
+        Socket,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    tokio_tungstenite::tungstenite::Error,
+> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    connect_async(request).await
 }
 
 async fn close(socket: &mut Socket) {
@@ -594,6 +611,26 @@ fn header<B>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_wss_connection_fails_cleanly_without_a_provider_set_by_the_caller() {
+        // A listener that is not TLS: the handshake must fail with an error,
+        // not panic for want of a rustls provider (as the CLI did).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
+        let request = format!("wss://127.0.0.1:{port}/notices")
+            .into_client_request()
+            .unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), connect(request))
+            .await
+            .expect("the handshake ended in time");
+        assert!(outcome.is_err());
+    }
 
     #[test]
     fn only_known_notices_are_yielded() {
