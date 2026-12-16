@@ -95,7 +95,7 @@ both remotes (`github` uses a deploy key for that one repo, SSH alias `github-na
 | Platform | Package | Built on | Notes |
 |---|---|---|---|
 | Linux x86_64 | `.tar.gz`: binary, icon, desktop entry, `install.sh` into `~/.local` | `ubuntu-22.04` | glibc 2.35+; system Vulkan, Wayland/X11, fontconfig, xkbcommon. No AppImage (needs FUSE2) |
-| macOS arm64 | `.dmg` with `Narwhal.app`, ad-hoc signed, not notarized | `macos-latest` | Gatekeeper: Open Anyway once; the Keychain asks again after each update |
+| macOS arm64 | `.dmg` with `Narwhal.app`, signed with our self-signed certificate, not notarized | `macos-latest` | Gatekeeper: Open Anyway once (not with the curl installer) |
 | Windows x86_64 | `.zip` with `narwhal.exe` (static CRT) | `windows-latest` | SmartScreen: More info → Run anyway. Never tested before the alpha |
 
 Testers install and update with `curl -fsSL https://narwhal.at/install.sh | bash`
@@ -109,5 +109,23 @@ picks a release; `bash -s -- --uninstall` removes the app. Windows testers downl
 The packaging is in `scripts/package/` (each package carries a README for testers). The app icon is
 rendered from `brand/narwhal-app-icon.svg` at build time.
 
-Later: a stable self-signed macOS identity (so the Keychain stops asking after updates), a Nix
-flake (fa70529), newest and minimum versions from the server (9e81b87).
+### macOS signing
+
+Every macOS build is signed with one self-signed code-signing certificate, `Narwhal Alpha
+(self-signed)` (SHA-1 `D0EFD8180A3187B174B3B1ECB55926D479AF9907`, valid to 2036). Apple doesn't
+know it, so it does nothing for Gatekeeper; what it buys is a stable designated requirement. The
+Keychain lets the app that stored an item read it back when the reader meets that requirement:
+ad hoc, the requirement is the build's hash and every update is a stranger that has to ask; with the
+certificate, updates match and the sign-in keeps working without a prompt. The build log prints the
+requirement.
+
+- The certificate, its key and the PKCS#12 password live on the sprite in
+  `~/.config/narwhal-signing/` (mode 700), never in the repository. The key matters: anything signed
+  with it can read the sign-ins Narwhal stored in testers' keychains.
+- GitHub has it as two repository secrets: `MACOS_SIGNING_P12` (`macos-signing.p12.b64`) and
+  `MACOS_SIGNING_P12_PASSWORD` (`p12-password`). The workflow imports it into a temporary keychain
+  and signs by fingerprint; without the secrets it signs ad hoc.
+- A new certificate (lost, leaked, or expired in 2036) changes the requirement: every tester's
+  Keychain asks once more after that update. Change the fingerprint in the workflow with it.
+
+Later: a Nix flake (fa70529), newest and minimum versions from the server (9e81b87).

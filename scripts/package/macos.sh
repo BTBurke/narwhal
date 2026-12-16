@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
-# Package a macOS release build as Narwhal.app in a .dmg, ad-hoc signed (no
-# Apple identity, not notarized). Used by .github/workflows/release.yml.
+# Package a macOS release build as Narwhal.app in a .dmg, not notarized and
+# signed without an Apple identity. Used by .github/workflows/release.yml.
 #   scripts/package/macos.sh BINARY NAME OUT_DIR
+#
+# NARWHAL_MACOS_IDENTITY (a certificate's SHA-1 in the keychain search list)
+# signs with our self-signed certificate: every build then has the same
+# designated requirement, so the Keychain keeps trusting updates with the
+# sign-in it stored. Unset, the app is signed ad hoc (each build is a
+# stranger to the Keychain, which asks again).
 set -euo pipefail
 binary=$1 name=$2 out=$3
 here=$(cd "$(dirname "$0")" && pwd)
@@ -25,10 +31,13 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/Narwhal.icns"
 
-# Ad-hoc: a valid signature (Apple Silicon runs nothing unsigned) that names
-# no developer. Gatekeeper still blocks the first launch (README-macos.txt).
-codesign --force --sign - --timestamp=none "$app"
+# Either way Gatekeeper blocks a downloaded .dmg's first launch
+# (README-macos.txt); the curl installer avoids that.
+codesign --force --sign "${NARWHAL_MACOS_IDENTITY:--}" --timestamp=none "$app"
 codesign --verify --strict "$app"
+# The requirement the Keychain matches updates against: with the certificate
+# it names the certificate, not this build's hash.
+codesign --display --requirements - "$app" 2>&1 | sed -n 's/^designated => /designated requirement: /p'
 
 cp "$here/README-macos.txt" "$stage/dmg/README.txt"
 ln -s /Applications "$stage/dmg/Applications"

@@ -9,6 +9,6 @@ or notarized, so macOS blocks the first launch:
 
 Or, in Terminal: xattr -dr com.apple.quarantine /Applications/Narwhal.app
 
-Your sign-in is kept in the login keychain. After each update macOS asks
-whether Narwhal may use it: choose Always Allow. It signs in through
+Your sign-in is kept in the login keychain. The first time, macOS may ask
+whether Narwhal can use it: choose Always Allow. Updates keep that answer. It signs in through
 https://mail.narwhal.at. Logs: ~/Library/Application Support/narwhal/logs.
