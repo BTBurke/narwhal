@@ -1,8 +1,9 @@
 //! The signed-in comail account, if this launch has one.
 //!
-//! `MAIL_SERVER_URL` names the sign-in server. When it is unset, or it has no
-//! stored `default` session, there is no account and the app runs on synthetic
-//! mail exactly as before (`docs/local-store.md`, "Launch").
+//! `MAIL_SERVER_URL` (or the build's default, [`crate::build_info`]) names
+//! the sign-in server. When there is none, or it has no stored `default`
+//! session, there is no account and the app runs on synthetic mail exactly as
+//! before (`docs/local-store.md`, "Launch").
 //!
 //! The app opens the account's [`mailcache::Cache`] on its own read
 //! connection and projects the warm store into the [`MailStore`] before the
@@ -43,7 +44,7 @@ pub enum AccountEvent {
     Failed(String),
 }
 
-/// The sign-in server this launch uses, from `MAIL_SERVER_URL`. With one, the
+/// The sign-in server this launch uses ([`crate::build_info::server_url`]). With one, the
 /// app shows comail mail (or an empty mailbox until someone signs in);
 /// without one it runs on synthetic mail.
 pub struct Config {
@@ -54,10 +55,7 @@ pub struct Config {
 impl Config {
     /// The configuration from the environment, or `None` for synthetic mail.
     pub fn from_env() -> Option<Config> {
-        let server = std::env::var("MAIL_SERVER_URL").ok()?;
-        if server.trim().is_empty() {
-            return None;
-        }
+        let server = crate::build_info::server_url()?;
         // The app already links rustls; install its provider before any HTTP
         // client (the sign-in client builds one below).
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -219,7 +217,7 @@ impl Config {
                         runtime.block_on(async {
                             let http = reqwest::Client::builder()
                                 .timeout(Duration::from_secs(30))
-                                .user_agent(concat!("atmosphere-mail/", env!("CARGO_PKG_VERSION")))
+                                .user_agent(crate::build_info::user_agent())
                                 .build()
                                 .map_err(|_| "could not make an HTTP client".to_owned())?;
                             mailsync::probe_mailbox(&sign_in, &did, &http)
@@ -807,7 +805,7 @@ async fn worker(
 ) {
     let http = match reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
-        .user_agent(concat!("atmosphere-mail/", env!("CARGO_PKG_VERSION")))
+        .user_agent(crate::build_info::user_agent())
         .build()
     {
         Ok(http) => http,

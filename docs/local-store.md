@@ -2,8 +2,10 @@
 
 Status: built, 2026-12-13: `crates/mailcache` (the store, pending writes), `crates/mailsync` (the
 sync worker, pushing writes, and the error bins), and the app's projection of the store
-(`crates/narwhal/src/projection.rs`, `account.rs`). The app shows comail mail when `MAIL_SERVER_URL`
-names the sign-in server; "Sign in…" and "Sign out" are palette commands, and signing out deletes
+(`crates/narwhal/src/projection.rs`, `account.rs`). The app shows comail mail when it has a
+sign-in server: `MAIL_SERVER_URL`, else the default a release build was compiled with
+(`NARWHAL_DEFAULT_SERVER`, `https://mail.narwhal.at`; `crates/narwhal/src/build_info.rs`). Set
+`MAIL_SERVER_URL` empty for synthetic mail in a release build. "Sign in…" and "Sign out" are palette commands, and signing out deletes
 the account's directory. A bug that will not fix itself asks the user to send a report
 (`docs/reports.md`).
 

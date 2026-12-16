@@ -129,7 +129,7 @@ impl Problems {
         let report_id = self.report_id()?.to_owned();
         Some(Report {
             report_id,
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: crate::build_info::version().to_owned(),
             os: std::env::consts::OS.to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
             created_at: mailsync::report::now(),

@@ -6,6 +6,7 @@ mod account_commands;
 mod account_dialog;
 mod assets;
 mod band;
+mod build_info;
 mod commands;
 mod connection_details;
 mod connection_status;
@@ -61,7 +62,7 @@ fn main() {
     }) {
         eprintln!("narwhal: could not start logging: {error}");
     }
-    let server = std::env::var("MAIL_SERVER_URL").unwrap_or_default();
+    let server = build_info::server_url().unwrap_or_default();
     let data_dir_text = data_dir
         .as_ref()
         .map(|dir| dir.display().to_string())
@@ -71,16 +72,17 @@ fn main() {
         .map(|path| path.display().to_string())
         .unwrap_or_default();
     tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = build_info::version(),
         server = %server,
         data_dir = %data_dir_text,
         log = %log_text,
         debug_on = is_debug,
         "narwhal starting"
     );
-    // With a sign-in server (MAIL_SERVER_URL) the app shows comail mail: the
-    // stored account's warm cache is projected before the window opens and
-    // syncs in the background, or the mailbox stays empty until "Sign in…".
+    // With a sign-in server (MAIL_SERVER_URL, or the build's default) the app
+    // shows comail mail: the stored account's warm cache is projected before
+    // the window opens and syncs in the background, or the mailbox stays
+    // empty until "Sign in…".
     // Without one this is exactly the synthetic app as before.
     let comail = account::Config::from_env();
     // A stored sign-in whose comail mailbox the user added opens at once; one
