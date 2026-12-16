@@ -130,7 +130,8 @@ impl Shell {
             }
         };
         let mut store = fixtures::empty();
-        if let Err(error) = account.project(&mut store) {
+        let address = self.keymap.address.clone();
+        if let Err(error) = account.project(&mut store, address.as_deref()) {
             warn!(error = %error, "the local mail could not be read");
             self.notify_user(format!("the local mail could not be read: {error}"), cx);
         }

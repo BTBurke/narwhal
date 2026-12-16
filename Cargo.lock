@@ -5187,6 +5187,7 @@ dependencies = [
  "mailcache",
  "mailsync",
  "reqwest",
+ "rusqlite",
  "rustls",
  "serde",
  "serde_json",

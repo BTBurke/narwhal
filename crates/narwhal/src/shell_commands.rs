@@ -334,6 +334,9 @@ impl Shell {
         let mut errors = keymap.errors.clone();
         errors.extend(keymap.install(Some(&self.keymap), cx));
         self.keymap = Rc::new(keymap);
+        if self.account.is_some() {
+            self.reproject(cx);
+        }
         match errors.first() {
             None => self.notify_user("Settings reloaded", cx),
             Some(first) if errors.len() == 1 => self.notify_user(first.clone(), cx),

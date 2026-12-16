@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use atproto_space::commit::Commit;
 use atproto_space::set_hash::SetHash as _;
 use atproto_space::sync::RepoOp;
-use comail::Mailbox;
+use comail::{Mailbox, Role};
 use mailcache::Cache;
 use support::mailbox_folder;
 
@@ -100,4 +100,44 @@ fn recorded_archive_then_empty_incremental_then_rebuild() {
     let cursor = cache.cursor().unwrap().expect("a cursor");
     assert_eq!(cursor.rev, snapshot.commit.rev);
     assert_eq!(cursor.set_hash.digest(), snapshot.set_hash.digest());
+}
+
+#[test]
+fn recorded_owner_address_is_sender_and_matches_sent_copies() {
+    let Ok(star) = std::fs::read(dir().join("repo-5.star")) else {
+        return;
+    };
+    let snapshot = comail::snapshot::read(DID, &star).unwrap();
+    let mailbox = Mailbox::reduce(DID, snapshot.entries.iter().map(|(entry, _)| entry.clone()));
+
+    let cache_dir = tempfile::tempdir().unwrap();
+    let mut cache = Cache::open(cache_dir.path(), DID).unwrap();
+    cache.replace_all(&snapshot).unwrap();
+
+    let owner = cache.owner_address(None).unwrap();
+    assert_eq!(owner.source, mailcache::AddressSource::Sender);
+    let Some(address) = owner.address.as_deref() else {
+        panic!("the sender source had no address");
+    };
+
+    let sent = mailbox.folder(Role::Sent).expect("sent folder");
+    let mut checked = 0;
+    for (_, message) in mailbox.messages_in(&sent.folder_id) {
+        let path = dir()
+            .join("blobs")
+            .join(format!("{}.eml", message.raw.link.cid));
+        let Ok(raw) = std::fs::read(path) else {
+            continue;
+        };
+        let parsed = mailbody::Message::parse(&raw);
+        let (_, from) = parsed.from();
+        assert!(
+            from.eq_ignore_ascii_case(address),
+            "a sent copy's From does not match the resolved sender"
+        );
+        checked += 1;
+    }
+    if dir().exists() {
+        assert!(checked > 0, "no sent blobs found to check");
+    }
 }

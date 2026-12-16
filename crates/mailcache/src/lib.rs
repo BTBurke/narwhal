@@ -19,6 +19,7 @@
 mod blobs;
 mod derive;
 mod error;
+mod owner;
 mod schema;
 
 use std::collections::BTreeSet;
@@ -34,6 +35,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use tracing::debug;
 
 pub use error::{Error, Result};
+pub use owner::{AddressSource, OwnerAddress, OwnerInputs};
 
 /// A folder as the reduced mailbox has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -539,6 +541,29 @@ impl Cache {
         logical_id: &str,
     ) -> Result<Option<comail::reduce::MessageState>> {
         derive::confirmed_state(&self.state, &self.did, logical_id)
+    }
+
+    /// The account owner's own address and which source it came from.
+    ///
+    /// `configured` is the user's `address` from `config.toml` (it always
+    /// wins). Without it, the latest `submissionIntent.sender` is used, then
+    /// a heuristic based on the To/Cc headers of received messages on the
+    /// account's domain, then [`AddressSource::Unknown`] with no address.
+    pub fn owner_address(&self, configured: Option<&str>) -> Result<OwnerAddress> {
+        let inputs = self.owner_inputs(configured)?;
+        self.owner_address_with(&inputs)
+    }
+
+    /// The cheap inputs owner resolution depends on. When these are unchanged,
+    /// a cached [`OwnerAddress`] still holds and resolution can be skipped.
+    pub fn owner_inputs(&self, configured: Option<&str>) -> Result<OwnerInputs> {
+        owner::inputs(&self.state, &self.blobs, configured)
+    }
+
+    /// Resolve the owner's address from inputs just read with
+    /// [`Cache::owner_inputs`].
+    pub fn owner_address_with(&self, inputs: &OwnerInputs) -> Result<OwnerAddress> {
+        owner::resolve(&self.state, &self.blobs, inputs)
     }
 }
 

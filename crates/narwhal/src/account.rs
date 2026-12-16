@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fixtures::MailStore;
-use mailcache::Cache;
+use mailcache::{AddressSource, Cache, OwnerAddress, OwnerInputs};
 use mailsync::report::PendingNote;
 use mailsync::{BodyRequests, Changes, Event as SyncEvent};
 use signin::{FileStorage, KeyringStorage, SignIn, SignedIn, Storage};
@@ -169,6 +169,7 @@ impl Config {
             accounts_dir: self.accounts_dir.clone(),
             cache,
             projection: Projection::new(),
+            owner: OwnerState::new(),
         })
     }
 
@@ -240,6 +241,68 @@ impl Config {
     }
 }
 
+/// The owner's address and the inputs it was resolved from. Resolution is
+/// skipped while the inputs are unchanged, so reprojection stays cheap and the
+/// heuristic does not run on every sync.
+struct OwnerState {
+    inputs: Option<OwnerInputs>,
+    resolution: OwnerAddress,
+    logged_source: Option<AddressSource>,
+}
+
+impl OwnerState {
+    fn new() -> Self {
+        Self {
+            inputs: None,
+            resolution: OwnerAddress {
+                address: None,
+                source: AddressSource::Unknown,
+            },
+            logged_source: Some(AddressSource::Unknown),
+        }
+    }
+
+    fn source(&self) -> AddressSource {
+        self.resolution.source
+    }
+}
+
+/// Apply the owner's address to `store`, resolving only when the inputs
+/// changed. Owner resolution never blocks projection: a failure logs a warning
+/// and keeps the previous result.
+fn apply_owner(
+    owner: &mut OwnerState,
+    cache: &Cache,
+    store: &mut MailStore,
+    configured: Option<&str>,
+    resolve: &mut dyn FnMut(&Cache, &OwnerInputs) -> mailcache::Result<OwnerAddress>,
+) {
+    match cache.owner_inputs(configured) {
+        Ok(inputs) => {
+            if owner.inputs.as_ref() != Some(&inputs) {
+                match resolve(cache, &inputs) {
+                    Ok(resolution) => {
+                        owner.resolution = resolution;
+                        owner.inputs = Some(inputs);
+                        if owner.logged_source != Some(owner.resolution.source) {
+                            owner.logged_source = Some(owner.resolution.source);
+                            info!(
+                                source = owner.resolution.source.as_str(),
+                                "account address resolved"
+                            );
+                        }
+                    }
+                    Err(_) => {
+                        warn!("the account address could not be resolved");
+                    }
+                }
+            }
+        }
+        Err(_) => warn!("the account address could not be resolved"),
+    }
+    store.set_me_address(owner.resolution.address.as_deref());
+}
+
 /// A signed-in account before its worker starts.
 pub struct Account {
     sign_in: Arc<SignIn>,
@@ -247,11 +310,29 @@ pub struct Account {
     accounts_dir: PathBuf,
     cache: Cache,
     projection: Projection,
+    owner: OwnerState,
 }
 
 impl Account {
-    /// Project the warm store into `store` before any network I/O.
-    pub fn project(&mut self, store: &mut MailStore) -> mailcache::Result<()> {
+    /// Project the warm store into `store` before any network I/O, and set
+    /// the owner's address from `configured` or the mailbox's records.
+    pub fn project(
+        &mut self,
+        store: &mut MailStore,
+        configured: Option<&str>,
+    ) -> mailcache::Result<()> {
+        self.project_with(store, configured, &mut |cache, inputs| {
+            cache.owner_address_with(inputs)
+        })
+    }
+
+    fn project_with(
+        &mut self,
+        store: &mut MailStore,
+        configured: Option<&str>,
+        resolve: &mut dyn FnMut(&Cache, &OwnerInputs) -> mailcache::Result<OwnerAddress>,
+    ) -> mailcache::Result<()> {
+        apply_owner(&mut self.owner, &self.cache, store, configured, resolve);
         self.projection.project(&self.cache, store)
     }
 
@@ -263,6 +344,7 @@ impl Account {
             accounts_dir,
             cache,
             projection,
+            owner,
         } = self;
         let (events, receiver) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel::<()>();
@@ -310,6 +392,7 @@ impl Account {
             sign_in: report_sign_in,
             cache,
             projection,
+            owner,
             events: Some(receiver),
             changes: None,
             stop,
@@ -325,6 +408,7 @@ pub struct Session {
     sign_in: Arc<SignIn>,
     cache: Cache,
     projection: Projection,
+    owner: OwnerState,
     events: Option<mpsc::UnboundedReceiver<AccountEvent>>,
     /// Wakes the worker to push queued changes, once it is open.
     changes: Option<Changes>,
@@ -334,9 +418,26 @@ pub struct Session {
 }
 
 impl Session {
-    /// Re-project after a sync.
-    pub fn project(&mut self, store: &mut MailStore) -> mailcache::Result<()> {
+    /// Re-project after a sync, and refresh the owner's address when something
+    /// it depends on changed (the sender and heuristic sources can change).
+    pub fn project(
+        &mut self,
+        store: &mut MailStore,
+        configured: Option<&str>,
+    ) -> mailcache::Result<()> {
+        apply_owner(
+            &mut self.owner,
+            &self.cache,
+            store,
+            configured,
+            &mut |cache, inputs| cache.owner_address_with(inputs),
+        );
         self.projection.project(&self.cache, store)
+    }
+
+    /// Where the current owner address came from.
+    pub fn owner_source(&self) -> AddressSource {
+        self.owner.source()
     }
 
     /// Update the messages a body arrival filled in.
@@ -611,5 +712,236 @@ fn change_kind(change: &comail::intent::Change) -> &'static str {
         "keywords"
     } else {
         "change"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use atproto_space::commit::Commit;
+    use atproto_space::set_hash::{LtHash, SetHash as _, record_element_bytes};
+    use comail::records::{SubmissionIntent, collection};
+    use comail::{BlobRef, Entry, Record};
+    use fixtures::MailboxRole;
+    use signin::{MemoryStorage, SignIn, SignedIn};
+    use tempfile::tempdir;
+
+    const DID: &str = "did:plc:accountownertest123456789abcd";
+    const CREATED_AT: &str = "2026-12-01T09:00:00Z";
+
+    fn record_cid(record: &Record) -> String {
+        atproto_dasl::atproto_json::compute_cid(&record.to_value())
+            .expect("record encodes")
+            .to_string()
+    }
+
+    fn snapshot(entries: &[Entry]) -> comail::Snapshot {
+        let mut set_hash = LtHash::empty();
+        let mut with_cids = Vec::new();
+        for entry in entries {
+            let cid = record_cid(&entry.record);
+            set_hash.add(&record_element_bytes(
+                entry.record.collection(),
+                &entry.rkey,
+                &cid,
+            ));
+            with_cids.push((entry.clone(), cid));
+        }
+        comail::Snapshot {
+            commit: Commit {
+                ver: 1,
+                repo: DID.to_owned(),
+                space: comail::mailbox_space(DID),
+                rev: "3accountowner000".to_owned(),
+                data: set_hash.digest(),
+            },
+            set_hash,
+            entries: with_cids,
+        }
+    }
+
+    fn entries_of(batch: &comail::Batch) -> Vec<Entry> {
+        batch
+            .writes
+            .iter()
+            .map(|(rkey, record)| Entry {
+                rkey: rkey.clone(),
+                record: record.clone(),
+            })
+            .collect()
+    }
+
+    fn merge(entries: &mut Vec<Entry>, batch: &comail::Batch) {
+        for (rkey, record) in &batch.writes {
+            if let Some(entry) = entries.iter_mut().find(|entry| {
+                entry.rkey == *rkey && entry.record.collection() == record.collection()
+            }) {
+                entry.record = record.clone();
+            } else {
+                entries.push(Entry {
+                    rkey: rkey.clone(),
+                    record: record.clone(),
+                });
+            }
+        }
+    }
+
+    fn raw_message(seq: usize, to: &str) -> Vec<u8> {
+        format!(
+            "From: Friend <friend@example.com>\r\n\
+             To: {to}\r\n\
+             Subject: Test {seq}\r\n\
+             Date: Tue, 08 Dec 2026 14:00:00 +0000\r\n\
+             Message-ID: <{seq}@example.com>\r\n\
+             \r\n\
+             Body {seq}.\r\n"
+        )
+        .into_bytes()
+    }
+
+    fn add_inbound(entries: &mut Vec<Entry>, raw: &[u8], seq: usize) -> (String, String, Vec<u8>) {
+        let at = format!("2026-12-{:02}T10:00:00Z", seq + 1);
+        let blob = BlobRef::for_message(raw);
+        let batch = comail::intent::store_inbound(DID, raw, blob.clone(), &at).unwrap();
+        merge(entries, &batch);
+        (String::new(), blob.link.cid, raw.to_vec())
+    }
+
+    fn intent_entry(rkey: &str, sender: &str, not_before: Option<&str>) -> Entry {
+        Entry {
+            rkey: rkey.to_owned(),
+            record: Record::SubmissionIntent(SubmissionIntent {
+                kind: collection::SUBMISSION_INTENT.into(),
+                operation_id: format!("op-{rkey}"),
+                request_digest: "digest".into(),
+                logical_message_id: "logical".into(),
+                fingerprint: "fingerprint".into(),
+                sender: sender.to_owned(),
+                recipients: vec!["recipient@example.com".into()],
+                not_before: not_before.map(str::to_owned),
+                dsn_notify: None,
+            }),
+        }
+    }
+
+    fn open_cache(entries: &[Entry], bodies: &[(String, Vec<u8>)]) -> (tempfile::TempDir, Cache) {
+        let dir = tempdir().unwrap();
+        let mut cache = Cache::open(dir.path(), DID).unwrap();
+        cache.replace_all(&snapshot(entries)).unwrap();
+        for (cid, raw) in bodies {
+            cache.store_body(cid, raw).unwrap();
+        }
+        (dir, cache)
+    }
+
+    fn account(cache: Cache) -> Account {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let sign_in = Arc::new(
+            SignIn::new("https://mail.example.com", Arc::new(MemoryStorage::new())).unwrap(),
+        );
+        let dir = tempdir().unwrap();
+        Account {
+            sign_in,
+            signed: SignedIn {
+                did: DID.to_owned(),
+                server: "https://mail.example.com".into(),
+            },
+            accounts_dir: dir.path().to_owned(),
+            cache,
+            projection: Projection::new(),
+            owner: OwnerState::new(),
+        }
+    }
+
+    fn received_fixture() -> (tempfile::TempDir, Cache) {
+        let mut entries = entries_of(&comail::intent::standard_folders(DID, CREATED_AT).unwrap());
+        let raw = raw_message(0, "Me <me@comail.at>");
+        let (_, cid, raw) = add_inbound(&mut entries, &raw, 0);
+        open_cache(&entries, &[(cid, raw)])
+    }
+
+    #[test]
+    fn second_project_with_unchanged_inputs_skips_owner_resolution() {
+        let (_dir, cache) = received_fixture();
+        let mut account = account(cache);
+        let mut store = fixtures::empty();
+        let mut calls = 0;
+
+        account
+            .project_with(&mut store, None, &mut |cache, inputs| {
+                calls += 1;
+                cache.owner_address_with(inputs)
+            })
+            .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(account.owner.source(), AddressSource::Heuristic);
+        assert_eq!(store.me().email, "me@comail.at");
+
+        account
+            .project_with(&mut store, None, &mut |cache, inputs| {
+                calls += 1;
+                cache.owner_address_with(inputs)
+            })
+            .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(account.owner.source(), AddressSource::Heuristic);
+        assert_eq!(store.me().email, "me@comail.at");
+    }
+
+    #[test]
+    fn malformed_intent_does_not_block_projection_and_valid_sender_wins() {
+        let mut entries = entries_of(&comail::intent::standard_folders(DID, CREATED_AT).unwrap());
+        entries.push(intent_entry(
+            "submission-good",
+            "sender@comail.at",
+            Some("2026-12-01T00:00:00Z"),
+        ));
+        let raw = raw_message(0, "Me <me@comail.at>");
+        let (_, cid, raw) = add_inbound(&mut entries, &raw, 0);
+        let (_dir, cache) = open_cache(&entries, &[(cid, raw)]);
+        let db = rusqlite::Connection::open(cache.dir().join("state.sqlite")).unwrap();
+        db.execute(
+            "INSERT INTO records (collection, rkey, cid, subject, value)
+             VALUES (?1, ?2, ?3, NULL, ?4)",
+            rusqlite::params![
+                collection::SUBMISSION_INTENT,
+                "submission-bad",
+                "bad-cid",
+                "{ not json"
+            ],
+        )
+        .unwrap();
+        drop(db);
+
+        let mut account = account(cache);
+        let mut store = fixtures::empty();
+        account.project(&mut store, None).unwrap();
+        assert_eq!(account.owner.source(), AddressSource::Sender);
+        assert_eq!(store.me().email, "sender@comail.at");
+        let inbox = store.mailbox_by_role(MailboxRole::Inbox).id;
+        assert_eq!(store.messages_in(inbox).len(), 1);
+    }
+
+    #[test]
+    fn owner_resolution_failure_keeps_the_previous_result_and_projects() {
+        let (_dir, cache) = received_fixture();
+        let mut account = account(cache);
+        let mut store = fixtures::empty();
+        account.project(&mut store, None).unwrap();
+        assert_eq!(account.owner.source(), AddressSource::Heuristic);
+        assert_eq!(store.me().email, "me@comail.at");
+
+        // A changed configured value triggers resolution; this failure must not
+        // hide the mailbox or lose the previous owner.
+        account
+            .project_with(&mut store, Some("alias@other.example"), &mut |_, _| {
+                Err(mailcache::Error::Recovery("boom".into()))
+            })
+            .unwrap();
+        assert_eq!(account.owner.source(), AddressSource::Heuristic);
+        assert_eq!(store.me().email, "me@comail.at");
+        let inbox = store.mailbox_by_role(MailboxRole::Inbox).id;
+        assert_eq!(store.messages_in(inbox).len(), 1);
     }
 }

@@ -39,6 +39,33 @@ Why two files: bodies are most of the bytes and never change once written. Kept 
 file stays small and quick to back up, vacuum or rebuild, and a 15 MB newsletter doesn't go through
 the state file's WAL.
 
+## The account's address
+
+comail has no record that maps the mailbox space to the user's email address, and the handle is not
+the address. The app resolves the owner's address in this order, from `Cache::owner_address`:
+
+1. **`address` in the user's `config.toml`** (`crates/narwhal/config.toml` documents the key). The
+   user's value always wins, including aliases.
+2. **The latest `submissionIntent.sender`** in the mailbox's records, newest by its timestamp
+   (`notBefore`) or by rkey when it has none.
+3. **A heuristic:** the most common To/Cc address on the account's domain across the newest 500
+   received messages whose bodies are already stored (by received date), reading only their header
+   blocks. The domain comes from the From addresses of sent mail (or submission intents) when there
+   is one, otherwise `comail.at`. It is a guess: Bcc, mailing lists and aliases mislead it. Ties pick
+   the lexicographically smallest address.
+4. **Nothing:** no placeholder address. The UI shows "address unknown" where it would show the
+   address.
+
+The app sets the store's owner contact from this after opening the account and after each sync
+(sources 2 and 3 can change), and marks a heuristic result as guessed. Resolution is skipped while
+its cheap inputs (the configured value, the submission intents' count and highest rkey, and the
+number of stored bodies) are unchanged, so reprojection does not run the heuristic every sync.
+Stored submission intents that fail to decode are skipped and counted, never printed; a resolution
+failure logs a warning and keeps the previous result rather than hiding the mailbox. Logs carry the
+source (`config`, `sender`, `heuristic`, `unknown`) when it changes, but never the address itself:
+it is personal data. There is one address for the signed-in account for now; per-account addresses
+come with multi-account. Synthetic mail (no `MAIL_SERVER_URL`) is unchanged.
+
 ## Keep the records, derive the rest
 
 `state.sqlite` keeps **every record**, not only the reduced state, and the folder and message tables

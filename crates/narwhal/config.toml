@@ -7,6 +7,17 @@
 
 version = 1
 
+# The account's own email address
+# ---------------------------------
+#
+# With a comail account the app works this address out from the mailbox's
+# records: the latest sent-message intent, or else the most common address
+# your mail is sent to on your domain (a guess). Set it here to be sure,
+# for example when you use aliases. One address for the signed-in account;
+# per-account addresses come with multi-account.
+#
+# address = "you@example.com"
+
 # Key bindings
 # ------------
 #

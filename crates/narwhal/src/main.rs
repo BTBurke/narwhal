@@ -99,9 +99,10 @@ fn main() {
         );
         store.import("Test mail", messages);
     }
+    let keymap = Rc::new(Keymap::load());
     let account = account.take().map(|mut account| {
         let started = Instant::now();
-        match account.project(&mut store) {
+        match account.project(&mut store, keymap.address.as_deref()) {
             Ok(()) => tracing::info!(
                 ms = started.elapsed().as_millis() as u64,
                 "local mail projected"
@@ -136,7 +137,6 @@ fn main() {
                 ])
                 .expect("bundled fonts load");
             theme::init(layout.appearance, layout.text_scale, cx);
-            let keymap = Rc::new(Keymap::load());
             for err in keymap.install(None, cx) {
                 tracing::warn!(error = %err, "keymap");
             }

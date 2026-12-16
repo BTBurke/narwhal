@@ -185,11 +185,9 @@ impl MailStore {
         (name, email): &(Option<String>, String),
         kind: ContactKind,
     ) -> ContactId {
-        if let Some(c) = self
-            .contacts
-            .iter()
-            .find(|c| c.email.eq_ignore_ascii_case(email))
-        {
+        if let Some(c) = self.contacts.iter().find(|c| {
+            c.email.eq_ignore_ascii_case(email) && !(email.is_empty() && c.kind == ContactKind::Me)
+        }) {
             return c.id;
         }
         let id = ContactId(self.contacts.len() as u32);

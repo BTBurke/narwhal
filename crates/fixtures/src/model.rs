@@ -212,6 +212,13 @@ impl MailStore {
         self.contact(self.me)
     }
 
+    /// Set the account owner's address. `None` clears it, so the UI shows no
+    /// address instead of a placeholder.
+    pub fn set_me_address(&mut self, address: Option<&str>) {
+        let email = address.map(str::trim).unwrap_or("");
+        self.contacts[self.me.index()].email = email.to_owned();
+    }
+
     /// All folders, parents before their children, in display order.
     pub fn mailboxes(&self) -> &[Mailbox] {
         &self.mailboxes

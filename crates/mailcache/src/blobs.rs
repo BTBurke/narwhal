@@ -44,6 +44,61 @@ pub(crate) fn read_body(conn: &Connection, cid: &str) -> Result<Option<Vec<u8>>>
     Ok(Some(bytes))
 }
 
+/// The first 64 KiB of a body: enough for its headers without loading a
+/// large message to find the owner address heuristic's To/Cc fields.
+const HEAD_BYTES: u64 = 64 * 1024;
+
+pub(crate) fn read_head(conn: &Connection, cid: &str) -> Result<Option<Vec<u8>>> {
+    let row: Option<i64> = conn
+        .query_row("SELECT rowid FROM blobs WHERE cid = ?1", [cid], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    let Some(rowid) = row else {
+        return Ok(None);
+    };
+    let mut blob = conn.blob_open("main", "blobs", "bytes", rowid, true)?;
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while bytes.len() < HEAD_BYTES as usize {
+        let want = (HEAD_BYTES as usize - bytes.len()).min(chunk.len());
+        let read = blob.read(&mut chunk[..want])?;
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        if let Some(end) = header_end(&bytes) {
+            bytes.truncate(end);
+            break;
+        }
+    }
+    Ok(Some(bytes))
+}
+
+/// Where the header block ends, including the blank line that separates it
+/// from the body. Matches the line endings `split_head` accepts.
+fn header_end(bytes: &[u8]) -> Option<usize> {
+    if bytes.starts_with(b"\r\n") {
+        return Some(2);
+    }
+    if bytes.starts_with(b"\n") {
+        return Some(1);
+    }
+    for (i, &byte) in bytes.iter().enumerate() {
+        if byte != b'\n' {
+            continue;
+        }
+        let rest = &bytes[i + 1..];
+        if rest.starts_with(b"\r\n") {
+            return Some(i + 3);
+        }
+        if rest.starts_with(b"\n") {
+            return Some(i + 2);
+        }
+    }
+    None
+}
+
 fn write_body_in(tx: &Connection, cid: &str, bytes: &[u8]) -> Result<()> {
     tx.execute(
         "INSERT OR REPLACE INTO blobs (cid, size, bytes, fetched_at)

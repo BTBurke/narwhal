@@ -95,6 +95,8 @@ pub struct UserCommand {
 
 #[derive(Clone, Debug, Default)]
 pub struct Keymap {
+    /// The account owner's address from `address = "..."`, if set.
+    pub address: Option<String>,
     pub bindings: Vec<Binding>,
     pub commands: Vec<UserCommand>,
     /// Problems found while loading, each naming the file and the setting.
@@ -144,14 +146,27 @@ impl Keymap {
         }
         let mut keys = None;
         let mut user_commands = None;
+        let mut address = None;
         for (name, value) in &table {
             match (name.as_str(), value) {
                 ("version", _) => {}
+                ("address", toml::Value::String(s)) => {
+                    let s = s.trim();
+                    if s.is_empty() {
+                        err("`address` should be an email address".into());
+                    } else {
+                        address = Some(s.to_owned());
+                    }
+                }
+                ("address", _) => err("`address` should be text".into()),
                 ("keys", toml::Value::Table(t)) => keys = Some(t),
                 ("commands", toml::Value::Table(t)) => user_commands = Some(t),
                 ("keys" | "commands", _) => err(format!("`{name}` should be a table")),
                 _ => err(format!("unknown setting `{name}`")),
             }
+        }
+        if let Some(address) = address {
+            self.address = Some(address);
         }
         // Commands first, so a binding below can't be checked against a
         // half-read file; checking happens in `check` anyway.
@@ -697,5 +712,16 @@ mod tests {
         assert!(map.errors.is_empty(), "{:?}", map.errors);
         assert!(map.shortcut("command-palette").is_some());
         assert!(map.shortcut("toggle-sidebar").is_some());
+    }
+
+    #[test]
+    fn reads_the_account_address() {
+        let map = load(&[("address = \"me@example.com\"\n", false)]);
+        assert!(map.errors.is_empty(), "{:?}", map.errors);
+        assert_eq!(map.address.as_deref(), Some("me@example.com"));
+
+        let map = load(&[("address = 3\n", false)]);
+        assert_eq!(map.errors.len(), 1);
+        assert!(map.address.is_none());
     }
 }

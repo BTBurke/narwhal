@@ -294,8 +294,9 @@ impl Shell {
         let Some(account) = &mut self.account else {
             return;
         };
+        let address = self.keymap.address.clone();
         let store = Rc::make_mut(&mut self.store);
-        if let Err(error) = account.project(store) {
+        if let Err(error) = account.project(store, address.as_deref()) {
             self.notify_user(format!("the local mail could not be read: {error}"), cx);
             return;
         }
@@ -309,8 +310,9 @@ impl Shell {
         let Some(account) = &mut self.account else {
             return;
         };
+        let address = self.keymap.address.clone();
         let store = Rc::make_mut(&mut self.store);
-        match account.project(store) {
+        match account.project(store, address.as_deref()) {
             Ok(()) => self.store_changed(),
             Err(error) => error!(error = %error, "the local mail could not be read"),
         }
@@ -636,9 +638,25 @@ impl Shell {
         let ui = t.typography.ui.clone();
         let radius = t.shape.radius_md;
         let me = self.store.me();
+        let source = self
+            .account
+            .as_ref()
+            .map(|account| account.owner_source())
+            .unwrap_or(mailcache::AddressSource::Unknown);
         let handle: SharedString = match &me.atproto {
             Some(at) => format!("@{}", at.handle).into(),
-            None => me.email.clone().into(),
+            None if self.comail.is_none() => me.email.clone().into(),
+            None => match source {
+                mailcache::AddressSource::Config | mailcache::AddressSource::Sender
+                    if !me.email.is_empty() =>
+                {
+                    me.email.clone().into()
+                }
+                mailcache::AddressSource::Heuristic if !me.email.is_empty() => {
+                    format!("{} (guessed)", me.email).into()
+                }
+                _ => "address unknown".into(),
+            },
         };
         let initials: SharedString = me
             .name
