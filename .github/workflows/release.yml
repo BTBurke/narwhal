@@ -91,9 +91,6 @@ jobs:
   windows:
     needs: version
     runs-on: windows-latest
-    # Never built on Windows before the alpha: a failure here doesn't hold up
-    # the Linux and macOS release.
-    continue-on-error: true
     env:
       NARWHAL_VERSION: ${{ needs.version.outputs.version }}
       # No VC++ runtime to install on the tester's machine.
@@ -117,11 +114,10 @@ jobs:
           path: dist/*
 
   release:
+    # Every platform must have built. When GitHub has no macOS runner to spare
+    # (a queued job fails without starting), re-run the failed jobs.
     needs: [version, linux, macos, windows]
-    # Linux and macOS must have built; Windows may have failed.
-    if: >-
-      always() && startsWith(github.ref, 'refs/tags/v')
-      && needs.linux.result == 'success' && needs.macos.result == 'success'
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write

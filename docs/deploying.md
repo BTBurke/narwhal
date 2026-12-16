@@ -82,8 +82,10 @@ both remotes (`github` uses a deploy key for that one repo, SSH alias `github-na
   hidden `refs/bugs/*` (they are public on tangled anyway).
 - `just publish 0.1.0-alpha.1` mirrors, tags `main` as `v0.1.0-alpha.1` on both remotes, and the tag
   runs `.github/workflows/release.yml`: Linux, macOS and Windows build in parallel and a GitHub
-  prerelease gets the packages and `SHA256SUMS`. Linux and macOS must build; Windows may fail
-  without holding the release up. Running the workflow by hand builds the packages as workflow
+  prerelease gets the packages and `SHA256SUMS`. All three must build: most alpha testers are on
+  macOS. GitHub's Apple Silicon runners are sometimes out of capacity, and the macOS job then fails
+  without starting ("not acquired by Runner"): re-run the failed jobs until it gets one;
+  `just sync-release vX` waits up to an hour, and can be run again after that. Running the workflow by hand builds the packages as workflow
   artifacts only.
 - `just publish` then runs `scripts/sync-release.sh vX`: it waits for the release's `SHA256SUMS`,
   fetches every file it names, checks them, and rsyncs them to the VPS as
