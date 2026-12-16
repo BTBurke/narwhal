@@ -493,7 +493,7 @@ The table:
 | the message is gone / the change is moot or satisfied | conflict: silent, as before |
 | repo snapshot doesn't verify (MAC/LtHash) after a full recovery | bug, `snapshot-unverified` |
 | delegation token: 4xx with an error, answer not JSON, no token | bug, `delegation-refused` |
-| authorizeSpaceSync `SpaceNotFound`, `SpaceDeleted`, `RepoDeactivated`, `RepoTakendown`, `AccountNotAuthorized`, `AppNotAuthorized`, `NotAuthorized` | unavailable (`space-not-found`, `space-deleted`, `account-deactivated`, `account-taken-down`, `not-authorized`) |
+| authorizeSpaceSync `SpaceNotFound`, `SpaceDeleted`, `RepoDeactivated`, `RepoTakendown`, `AccountNotAuthorized`, `AppNotAuthorized`, `NotAuthorized`, `RegistrationNotConfirmed` | unavailable (`space-not-found`, `space-deleted`, `account-deactivated`, `account-taken-down`, `not-authorized`, `registration-not-confirmed`) |
 | authorizeSpaceSync 4xx with another XRPC error, other than auth | bug, `authorize-refused` |
 | SignInError::WrongServer / Config | bug, `config` |
 | store errors (except SQLite busy/locked) | bug, `store` |

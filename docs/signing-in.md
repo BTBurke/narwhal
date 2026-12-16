@@ -191,7 +191,8 @@ comail (JMAP, IMAP later), so a sign-in with no comail mailbox is a normal state
 2. **Look**: the app asks our server for a delegation token and calls `authorizeSpaceSync` once for
    `at:space/<did>/email.atmos.mailbox/primary` (`mailsync::probe_mailbox`), opening no store. Found
    means the space is there and this app may read it; `SpaceNotFound`, `SpaceDeleted`,
-   `RepoDeactivated`, `RepoTakendown` and the not-authorized errors mean no usable mailbox. This is
+   `RepoDeactivated`, `RepoTakendown`, `RegistrationNotConfirmed` and the not-authorized errors
+   mean no usable mailbox. This is
    also where the app will read its own settings record, once there is one.
 3. **Ask**: a mailbox not yet added is offered ("Add your comail mailbox?") with an optional email
    address; left empty, the address is guessed from the mail as before. With no mailbox the dialog

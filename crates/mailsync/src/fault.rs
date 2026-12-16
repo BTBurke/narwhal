@@ -114,6 +114,9 @@ pub mod unavailable {
     /// `AccountNotAuthorized`, `AppNotAuthorized`, `NotAuthorized`: the
     /// space's policy doesn't let this account or app read it.
     pub const NOT_AUTHORIZED: &str = "not-authorized";
+    /// `RegistrationNotConfirmed`: the PDS hasn't confirmed this app's
+    /// access to the space.
+    pub const REGISTRATION_NOT_CONFIRMED: &str = "registration-not-confirmed";
 
     /// The kind for an `authorizeSpaceSync` XRPC error name, if the name
     /// describes the mailbox or account rather than a bug.
@@ -124,6 +127,7 @@ pub mod unavailable {
             "RepoDeactivated" => ACCOUNT_DEACTIVATED,
             "RepoTakendown" => ACCOUNT_TAKEN_DOWN,
             "AccountNotAuthorized" | "AppNotAuthorized" | "NotAuthorized" => NOT_AUTHORIZED,
+            "RegistrationNotConfirmed" => REGISTRATION_NOT_CONFIRMED,
             _ => return None,
         })
     }
@@ -136,6 +140,9 @@ pub mod unavailable {
             ACCOUNT_DEACTIVATED => "Your account is deactivated on its PDS.",
             ACCOUNT_TAKEN_DOWN => "Your account was taken down by its PDS.",
             NOT_AUTHORIZED => "The mailbox's settings don't allow this app to read it.",
+            REGISTRATION_NOT_CONFIRMED => {
+                "Your PDS hasn't confirmed this app's access to the mailbox yet."
+            }
             _ => "The mailbox can't be reached.",
         }
     }
@@ -390,6 +397,10 @@ mod tests {
         assert_eq!(
             authorize_refusal(Some(400), Some("RepoDeactivated")),
             Verdict::Unavailable(unavailable::ACCOUNT_DEACTIVATED)
+        );
+        assert_eq!(
+            authorize_refusal(Some(400), Some("RegistrationNotConfirmed")),
+            Verdict::Unavailable(unavailable::REGISTRATION_NOT_CONFIRMED)
         );
 
         // A space read: the credential is renewed, the rest retried, and
