@@ -7,8 +7,17 @@
 //! like any other change. The window closes when its message leaves the
 //! folder it was opened from or is deleted, by a command here, one in the
 //! main window, or sync, and by the platform's own close (its button or
-//! shortcut). Esc never closes it: it closes the folder picker, if open.
+//! shortcut). Esc never closes it: it closes the open picker, if any.
 //! One window per message: opening it again raises it.
+//!
+//! The command palette, the folder picker and the theme list open here,
+//! over this window. Other app-wide commands run in the main window. When
+//! one leaves something there for the user (a dialog, the search box), the
+//! main window is asked to come to the front and this window's bar says
+//! "Continued in the main window": a compositor may refuse the raise
+//! (Wayland does without an activation token), and then the notice is all
+//! that shows. Folder, list and pane commands belong to the main window and
+//! do nothing here.
 
 use std::cell::Cell;
 
@@ -28,6 +37,8 @@ use crate::theme::{ActiveTokens as _, TextRole as _};
 
 /// Scroll step for the line-scroll commands, as in the reading pane.
 const LINE: f32 = 40.;
+/// How long a notice stays in the bar.
+const NOTICE_TIME: std::time::Duration = std::time::Duration::from_secs(4);
 
 pub(crate) struct MessageWindow {
     shell: WeakEntity<Shell>,
@@ -44,9 +55,11 @@ pub(crate) struct MessageWindow {
     closing: Cell<bool>,
     /// The message this window last marked read on showing it.
     auto_read: Option<MessageId>,
-    /// The folder picker of `move-to-folder` with no folder, open over this
-    /// window: its state and the rest of the pipeline to run after the pick.
-    picker: Option<(Entity<CommandState>, Vec<Step>)>,
+    /// A picker open over this window: its state, what it lists, and the
+    /// rest of the pipeline to run after the pick.
+    picker: Option<(Entity<CommandState>, Picker, Vec<Step>)>,
+    /// A few seconds of text in the bar, and the timer that clears it.
+    notice: Option<(SharedString, Task<()>)>,
     _observe: Subscription,
 }
 
@@ -128,6 +141,7 @@ impl MessageWindow {
                     closing: Cell::new(false),
                     auto_read: None,
                     picker: None,
+                    notice: None,
                     _observe: observe,
                 }
             })
@@ -180,11 +194,19 @@ impl MessageWindow {
         for (i, step) in steps.iter().enumerate() {
             use Cmd::*;
             match step.cmd {
-                // Pick the folder here, in this window: handing the picker to
-                // the main window needs it raised, which a compositor may
-                // refuse (nothing would seem to happen).
+                // Pick here, in this window: handing a picker to the main
+                // window needs it raised, which a compositor may refuse
+                // (nothing would seem to happen).
                 MoveToFolder if step.arg.is_none() => {
-                    self.open_picker(steps[i + 1..].to_vec(), window, cx);
+                    self.open_picker(Picker::Folders, steps[i + 1..].to_vec(), window, cx);
+                    return;
+                }
+                SetTheme if step.arg.is_none() => {
+                    self.open_picker(Picker::Themes, steps[i + 1..].to_vec(), window, cx);
+                    return;
+                }
+                CommandPalette => {
+                    self.open_picker(Picker::Commands, Vec::new(), window, cx);
                     return;
                 }
                 ScrollDown => self.reader.scroll_by(|_| LINE),
@@ -197,28 +219,15 @@ impl MessageWindow {
                 PreviousMessage => self.step(-1, window, cx),
                 // Handled above: never closes the window.
                 Dismiss => {}
+                // The rest of the pipeline runs in the main window, on this
+                // message: a chain like [report-spam, permanent-delete]
+                // stays one pipeline.
                 cmd if is_message_command(cmd) => {
-                    // The rest of the pipeline runs in the main window, on
-                    // this message: a chain like [report-spam,
-                    // permanent-delete] stays one pipeline.
-                    let rest: Vec<Step> = steps[i..].to_vec();
-                    let id = self.id;
-                    self.main
-                        .update(cx, |_, window, cx| {
-                            shell.update(cx, |shell, cx| shell.run_for(id, rest, window, cx))
-                        })
-                        .ok();
+                    self.hand_over(&shell, Some(self.id), steps[i..].to_vec(), window, cx);
                     return;
                 }
-                CommandPalette | Quit | ReloadConfig | SendReport | SignIn | SignOut => {
-                    // App-wide: hand over to the main window.
-                    let rest: Vec<Step> = steps[i..].to_vec();
-                    self.main
-                        .update(cx, |_, window, cx| {
-                            window.activate_window();
-                            shell.update(cx, |shell, cx| shell.run_steps(rest, window, cx))
-                        })
-                        .ok();
+                cmd if is_app_command(cmd) => {
+                    self.hand_over(&shell, None, steps[i..].to_vec(), window, cx);
                     return;
                 }
                 // Folder, list and pane commands belong to the main window.
@@ -227,6 +236,57 @@ impl MessageWindow {
         }
         cx.notify();
     }
+}
+
+/// What a picker over the window lists.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Picker {
+    /// `move-to-folder`'s folders.
+    Folders,
+    /// `set-theme`'s themes.
+    Themes,
+    /// The command palette: the commands that do something here.
+    Commands,
+}
+
+/// App-wide commands, run in the main window but not about its folder,
+/// list or panes.
+fn is_app_command(cmd: Cmd) -> bool {
+    use Cmd::*;
+    matches!(
+        cmd,
+        FocusSearch
+            | TextLarger
+            | TextSmaller
+            | TextReset
+            | CycleTheme
+            | SetTheme
+            | ViewSettings
+            | ConnectionDetails
+            | SignIn
+            | SignOut
+            | SendReport
+            | ReloadConfig
+            | Quit
+    )
+}
+
+/// Whether the palette here lists `cmd`: it does something in this window.
+fn works_here(cmd: Cmd) -> bool {
+    use Cmd::*;
+    is_message_command(cmd)
+        || is_app_command(cmd)
+        || matches!(
+            cmd,
+            NextMessage
+                | PreviousMessage
+                | ScrollDown
+                | ScrollUp
+                | PageDown
+                | PageUp
+                | ScrollToTop
+                | ScrollToBottom
+        )
 }
 
 /// Commands that act on the selected messages.
@@ -324,8 +384,13 @@ impl Render for MessageWindow {
                         .flex_1()
                         .min_w_0()
                         .px_4()
+                        .gap_3()
                         .text_role(&ui.body)
-                        .child(div().truncate().child(title)),
+                        .child(div().truncate().child(title))
+                        .child(div().flex_1())
+                        .children(self.notice.as_ref().map(|(text, _)| {
+                            div().flex_none().text_role(&ui.caption).child(text.clone())
+                        })),
                 ),
             )
             .child(
@@ -345,10 +410,62 @@ impl Render for MessageWindow {
 }
 
 impl MessageWindow {
-    fn open_picker(&mut self, rest: Vec<Step>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Run `steps` in the main window (on this message, for message
+    /// commands). If they leave something there for the user, ask for the
+    /// main window to come forward and say so here, as the raise may be
+    /// refused.
+    fn hand_over(
+        &mut self,
+        shell: &Entity<Shell>,
+        target: Option<MessageId>,
+        steps: Vec<Step>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let waiting = self
+            .main
+            .update(cx, |_, window, cx| {
+                shell.update(cx, |shell, cx| {
+                    match target {
+                        Some(id) => shell.run_for(id, steps, window, cx),
+                        None => shell.run_steps(steps, window, cx),
+                    }
+                    let waiting = shell.wants_user(window, cx);
+                    if waiting {
+                        window.activate_window();
+                    }
+                    waiting
+                })
+            })
+            .unwrap_or(false);
+        if waiting {
+            self.show_notice("Continued in the main window", window, cx);
+        }
+    }
+
+    fn show_notice(&mut self, text: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let clear = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(NOTICE_TIME).await;
+            this.update(cx, |this, cx| {
+                this.notice = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.notice = Some((text.into(), clear));
+        cx.notify();
+    }
+
+    fn open_picker(
+        &mut self,
+        kind: Picker,
+        rest: Vec<Step>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let state = cx.new(|cx| CommandState::new(window, cx));
         state.update(cx, |state, cx| state.focus(window, cx));
-        self.picker = Some((state, rest));
+        self.picker = Some((state, kind, rest));
         cx.notify();
     }
 
@@ -359,28 +476,80 @@ impl MessageWindow {
         }
     }
 
-    /// The folder picker over the window: every folder but the message's
-    /// own, as the palette lists them. A row runs `move-to-folder PATH` and
-    /// the rest of the pipeline, back through [`Self::run_action`].
+    /// The picker over the window, as the main palette lists the same
+    /// things: folders but the message's own, the themes, or the commands
+    /// that work here. A row runs its pipeline (and the rest of the one that
+    /// opened it) back through [`Self::run_action`].
     fn render_picker(
         &self,
         store: &MailStore,
         keymap: &Keymap,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let (state, rest) = self.picker.as_ref()?;
-        let items = crate::shell::folder_choices(store)
-            .into_iter()
-            .filter(|folder| folder.id != self.folder)
-            .map(|folder| {
-                let mut steps = vec![Step::with_arg(Cmd::MoveToFolder, folder.path.clone())];
-                steps.extend(rest.iter().cloned());
-                crate::palette::folder_row(keymap, &folder, &commands::join(&steps), false)
-            });
+        let (state, kind, rest) = self.picker.as_ref()?;
+        let then = |step: Step| {
+            let mut steps = vec![step];
+            steps.extend(rest.iter().cloned());
+            commands::join(&steps)
+        };
+        let (groups, placeholder): (Vec<CommandGroup>, &str) = match kind {
+            Picker::Folders => {
+                let items = crate::shell::folder_choices(store)
+                    .into_iter()
+                    .filter(|folder| folder.id != self.folder)
+                    .map(|folder| {
+                        let pipeline = then(Step::with_arg(Cmd::MoveToFolder, folder.path.clone()));
+                        crate::palette::folder_row(keymap, &folder, &pipeline, false)
+                    });
+                (vec![CommandGroup::new().items(items)], "Move to folder…")
+            }
+            Picker::Themes => {
+                let setting = cx.global::<crate::theme::AppTheme>().setting();
+                let items = crate::palette::THEMES.iter().map(|(title, arg, value)| {
+                    let pipeline = then(Step::with_arg(Cmd::SetTheme, *arg));
+                    crate::palette::row(keymap, (*title).into(), None, &pipeline, setting == *value)
+                });
+                (vec![CommandGroup::new().items(items)], "Switch theme…")
+            }
+            Picker::Commands => {
+                let mut groups: Vec<CommandGroup> = Vec::new();
+                let mut heading = "";
+                for spec in commands::COMMANDS.iter().filter(|s| works_here(s.cmd)) {
+                    if spec.group != heading {
+                        heading = spec.group;
+                        groups.push(CommandGroup::new().label(heading));
+                    }
+                    let item = crate::palette::row(
+                        keymap,
+                        spec.title.into(),
+                        Some(spec.name.into()),
+                        spec.name,
+                        false,
+                    );
+                    let last = groups.pop().expect("a group was pushed");
+                    groups.push(last.item(item));
+                }
+                if !keymap.commands.is_empty() {
+                    groups.push(CommandGroup::new().label("Your commands").items(
+                        keymap.commands.iter().map(|c| {
+                            crate::palette::row(
+                                keymap,
+                                c.title.clone().into(),
+                                Some(format!("{} · {}", c.name, c.pipeline).into()),
+                                &c.name,
+                                false,
+                            )
+                        }),
+                    ));
+                }
+                (groups, "Type a command…")
+            }
+        };
         let this = cx.entity().downgrade();
-        let palette = Command::new(state)
-            .group(CommandGroup::new().items(items))
-            .placeholder("Move to folder…")
+        let palette = groups
+            .into_iter()
+            .fold(Command::new(state), Command::group)
+            .placeholder(placeholder)
             .bordered(false)
             .large()
             .max_h(px(420.))
@@ -403,5 +572,57 @@ impl MessageWindow {
 impl Focusable for MessageWindow {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_app_command, is_message_command, works_here};
+    use crate::commands::{COMMANDS, Cmd};
+
+    /// Every command is handled in a message window in exactly one way:
+    /// on its message (in the main window), app-wide, here, or not at all
+    /// (folder, list and pane commands). The palette lists all but the last.
+    #[test]
+    fn every_command_has_one_place_in_a_message_window() {
+        let local = |cmd: Cmd| {
+            use Cmd::*;
+            matches!(
+                cmd,
+                NextMessage
+                    | PreviousMessage
+                    | ScrollDown
+                    | ScrollUp
+                    | PageDown
+                    | PageUp
+                    | ScrollToTop
+                    | ScrollToBottom
+                    | CommandPalette
+                    | Dismiss
+            )
+        };
+        let main_only = ["Selection", "Folders", "Focus", "View", "Reading"];
+        for spec in COMMANDS {
+            let cmd = spec.cmd;
+            let places = [is_message_command(cmd), is_app_command(cmd), local(cmd)]
+                .iter()
+                .filter(|&&p| p)
+                .count();
+            assert!(places <= 1, "{} is handled two ways", spec.name);
+            if places == 0 {
+                assert!(
+                    main_only.contains(&spec.group),
+                    "{} ({}) does nothing in a message window",
+                    spec.name,
+                    spec.group
+                );
+            }
+            assert_eq!(
+                works_here(cmd),
+                places == 1 && !matches!(cmd, Cmd::CommandPalette | Cmd::Dismiss),
+                "{}",
+                spec.name
+            );
+        }
     }
 }

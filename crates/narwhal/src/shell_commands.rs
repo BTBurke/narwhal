@@ -60,8 +60,7 @@ impl Shell {
     }
 
     /// Run a message window's pipeline here, on its message (`id`) rather
-    /// than the selection. A picker it opens (move to folder…) opens in
-    /// this window, which comes to the front for it.
+    /// than the selection.
     pub(crate) fn run_for(
         &mut self,
         id: MessageId,
@@ -71,9 +70,21 @@ impl Shell {
     ) {
         self.target_override = Some(id);
         self.run_steps(steps, window, cx);
-        if self.palette_mode.is_some() {
-            window.activate_window();
-        }
+    }
+
+    /// Whether this window now shows something for the user to answer or
+    /// type into: what a command handed over from a message window opened
+    /// here, so this window should come to the front for it (and the message
+    /// window says so).
+    pub(crate) fn wants_user(&self, window: &Window, cx: &App) -> bool {
+        self.palette_mode.is_some()
+            || self.problems.is_open()
+            || self.empty_trash.is_some()
+            || self.onboarding.is_some()
+            || self.welcome_wanted()
+            || self.settings_open
+            || self.connection_open
+            || self.search.focused(window, cx)
     }
 
     /// Open the message under the cursor in a window of its own.

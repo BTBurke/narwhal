@@ -36,6 +36,13 @@ pub enum PaletteMode {
 }
 
 /// Commands that make no sense picked from the palette itself.
+/// `set-theme`'s choices: the row title, the argument, the setting.
+pub(crate) const THEMES: [(&str, &str, AppearanceSetting); 3] = [
+    ("Match system", "system", AppearanceSetting::System),
+    ("Light", "light", AppearanceSetting::Light),
+    ("Dark", "dark", AppearanceSetting::Dark),
+];
+
 fn listed(cmd: Cmd) -> bool {
     !matches!(cmd, Cmd::CommandPalette | Cmd::Dismiss)
 }
@@ -145,13 +152,7 @@ impl Shell {
             }
             PaletteMode::Themes { rest } => {
                 let setting = cx.global::<AppTheme>().setting();
-                let items = [
-                    ("Match system", "system", AppearanceSetting::System),
-                    ("Light", "light", AppearanceSetting::Light),
-                    ("Dark", "dark", AppearanceSetting::Dark),
-                ]
-                .into_iter()
-                .map(|(title, arg, value)| {
+                let items = THEMES.iter().map(|&(title, arg, value)| {
                     let mut steps = vec![Step::with_arg(Cmd::SetTheme, arg)];
                     steps.extend(rest.iter().cloned());
                     self.command_row(
