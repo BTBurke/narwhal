@@ -129,35 +129,51 @@ pub(crate) async fn notify_space_update(
             "the token is for another space",
         );
     }
-    if body
-        .get("update")
+    let update = body.get("update");
+    let kind = update
         .and_then(|update| update.get("$type"))
-        .and_then(|value| value.as_str())
-        == Some("com.atproto.space.notifySpaceUpdate#registrationExpired")
+        .and_then(|value| value.as_str());
+    if kind == Some(REGISTRATION_EXPIRED)
         && let Some(registrar) = &state.registrar
     {
         registrar.wake(&did, &space);
     }
-    let Some(rev) = body
-        .get("update")
+    let rev = update
         .and_then(|update| update.get("spaceRev"))
-        .and_then(|value| value.as_str())
-    else {
-        return xrpc_error(
-            StatusCode::BAD_REQUEST,
-            "InvalidRequest",
-            "the update has no space revision",
-        );
+        .and_then(|value| value.as_str());
+    let notice = match (kind, rev) {
+        // No revision: the lexicon says to confirm with authorizeSpaceSync
+        // before dropping anything, which is what a device's next sync does.
+        (Some(SPACE_DELETED), _) => Notice {
+            kind: "spaceDeleted",
+            space: &space,
+            rev: None,
+        },
+        (_, Some(rev)) => Notice {
+            kind: "space",
+            space: &space,
+            rev: Some(rev),
+        },
+        (Some(REPO_WRITE | REPO_REMOVED | REGISTRATION_EXPIRED), None) => {
+            return xrpc_error(
+                StatusCode::BAD_REQUEST,
+                "InvalidRequest",
+                "the update has no space revision",
+            );
+        }
+        // The union is open: a kind this build doesn't know is accepted and
+        // ignored, so the host doesn't count it as a failed delivery.
+        _ => return StatusCode::OK.into_response(),
     };
-    let notice = serde_json::to_string(&Notice {
-        kind: "space",
-        space: &space,
-        rev,
-    })
-    .expect("a notice of strings serializes");
+    let notice = serde_json::to_string(&notice).expect("a notice of strings serializes");
     state.notices.send(&did, &notice);
     StatusCode::OK.into_response()
 }
+
+const REPO_WRITE: &str = "com.atproto.space.defs#repoWrite";
+const REPO_REMOVED: &str = "com.atproto.space.defs#repoRemoved";
+const SPACE_DELETED: &str = "com.atproto.space.notifySpaceUpdate#spaceDeleted";
+const REGISTRATION_EXPIRED: &str = "com.atproto.space.notifySpaceUpdate#registrationExpired";
 
 /// `POST /xrpc/com.atproto.space.confirmRegistration`. The space host calls
 /// this once on the endpoint we gave `authorizeSpaceSync`, before storing a
@@ -211,7 +227,8 @@ struct Notice<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     space: &'a str,
-    rev: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rev: Option<&'a str>,
 }
 
 /// `GET /notices`: an app instance keeps this open while it runs.

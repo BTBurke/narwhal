@@ -334,3 +334,58 @@ async fn a_closed_connection_leaves_the_registry() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn a_deleted_space_is_answered_and_passed_on_without_a_revision() {
+    let state = state();
+    let token = state.store.add_notify_token(DID, SPACE).unwrap();
+    let (addr, server) = listen(state.clone()).await;
+    let (key, access) = signed_in(&state, DID).await;
+    let mut socket = connect(&state, addr, &key, &access).await;
+    wait_connections(&state, DID, 1).await;
+
+    let (status, body) = notify(
+        addr,
+        &serde_json::json!({
+            "space": SPACE,
+            "token": token,
+            "update": {"$type": "com.atproto.space.notifySpaceUpdate#spaceDeleted"},
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let notice: serde_json::Value = serde_json::from_str(&next_text(&mut socket).await).unwrap();
+    assert_eq!(
+        notice,
+        serde_json::json!({"type": "spaceDeleted", "space": SPACE})
+    );
+
+    socket.close(None).await.unwrap();
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_write_without_a_revision_is_refused_and_an_unknown_kind_ignored() {
+    let state = state();
+    let token = state.store.add_notify_token(DID, SPACE).unwrap();
+    let (addr, server) = listen(state.clone()).await;
+
+    let mut write = update(SPACE, &token, "rev-1");
+    write["update"].as_object_mut().unwrap().remove("spaceRev");
+    let (status, body) = notify(addr, &write).await;
+    assert_eq!(status, 400);
+    assert_eq!(body["error"], "InvalidRequest");
+
+    let (status, body) = notify(
+        addr,
+        &serde_json::json!({
+            "space": SPACE,
+            "token": token,
+            "update": {"$type": "com.atproto.space.notifySpaceUpdate#somethingNew"},
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    server.abort();
+}

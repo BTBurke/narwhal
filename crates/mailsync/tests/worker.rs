@@ -383,6 +383,9 @@ struct RepoState {
     /// Serve a snapshot whose commit MAC is valid but whose fold is not the
     /// records': it does not verify.
     bad_snapshot: bool,
+    /// Answer `authorizeSpaceSync` with `SpaceDeleted`; reads with a
+    /// credential already issued keep working.
+    space_deleted: bool,
 }
 
 impl Mock {
@@ -410,6 +413,7 @@ impl Mock {
             fail_status: None,
             bad_head: false,
             bad_snapshot: false,
+            space_deleted: false,
         })))
     }
 
@@ -540,7 +544,14 @@ async fn start_mock(mock: Mock) -> Url {
     Url::parse(&format!("http://{addr}")).expect("base url")
 }
 
-async fn authorize(State(_mock): State<Mock>, Json(body): Json<Value>) -> Response {
+async fn authorize(State(mock): State<Mock>, Json(body): Json<Value>) -> Response {
+    if mock.state().space_deleted {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "SpaceDeleted", "message": "the space was deleted" })),
+        )
+            .into_response();
+    }
     let space = body["space"].as_str().expect("space");
     let space = SpaceUri::parse(space).expect("a space URI");
     let kid = body["credentialKey"]
@@ -1187,6 +1198,73 @@ async fn run_emits_connected_sync_started_and_transport_failure() {
             }
         }
         task.abort();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_space_deleted_notice_is_confirmed_with_authorize_and_stops_the_worker() {
+    with_timeout(async {
+        use std::time::Instant;
+        let harness = start_server().await;
+        let fixture = fixture();
+        let mock = Mock::new(&fixture);
+        let (pds_url, _pds) = start_pds(mock.clone()).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
+        let base = start_mock(mock.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (worker, mut events, _requests) =
+            worker(Arc::clone(&sign_in), &mock, base, dir.path(), 1);
+        let notices = sign_in.notices().expect("notices");
+        let task = tokio::spawn(worker.run(notices));
+
+        let space = comail::mailbox_space(DID);
+        let token = harness.state.store.add_notify_token(DID, &space).unwrap();
+        let mut synced = false;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the events arrived in time");
+            let event = tokio::time::timeout(left, events.recv())
+                .await
+                .expect("the events arrived in time")
+                .expect("the event channel stayed open");
+            match event {
+                // Polls keep reading with the credential already issued:
+                // only the notice makes the worker ask authorizeSpaceSync.
+                Event::Synced { .. } if !synced => {
+                    synced = true;
+                    mock.set(|state| state.space_deleted = true);
+                    let status = reqwest::Client::new()
+                        .post(format!(
+                            "{}/xrpc/com.atproto.space.notifySpaceUpdate",
+                            harness.issuer
+                        ))
+                        .json(&json!({
+                            "space": space,
+                            "token": token,
+                            "update": {
+                                "$type": "com.atproto.space.notifySpaceUpdate#spaceDeleted"
+                            },
+                        }))
+                        .send()
+                        .await
+                        .unwrap()
+                        .status();
+                    assert_eq!(status, StatusCode::OK);
+                }
+                Event::MailboxUnavailable { kind } => {
+                    assert!(synced, "the mailbox was there at first");
+                    assert_eq!(kind, "space-deleted");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the worker stops")
+            .unwrap();
     })
     .await;
 }

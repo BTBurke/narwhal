@@ -249,6 +249,10 @@ How the registration works (lexicons via `atproto-space` 0.15; checked live agai
   minutes by default, 60 at most. The server renews it before then with the same endpoint and token
   (a fresh delegation token each time), one registration per user and space, not per device.
 - When one lapses the host sends `notifySpaceUpdate#registrationExpired`; we renew at once.
+- `notifySpaceUpdate#spaceDeleted` has no revision. We answer 200 and send connected devices a
+  `spaceDeleted` notice; the app drops its space credential and syncs, so a fresh
+  `authorizeSpaceSync` confirms it (as the lexicon asks) before the app says the mailbox is gone.
+  An update kind we don't know is answered 200 and ignored.
 - There is no unregister call: the server stops renewing when the user's upstream session ends,
   and forgets the token, so late deliveries get 401.
 - No client attestation is needed for the user's own mailbox space.

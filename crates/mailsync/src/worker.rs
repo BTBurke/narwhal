@@ -866,6 +866,21 @@ impl Worker {
                         break;
                     }
                 }
+                Trigger::Notice(Some(Ok(Notice::SpaceDeleted { space }))) => {
+                    info!(space = %space, "the space host says the space was deleted");
+                    // Confirm it: a fresh authorizeSpaceSync answers
+                    // SpaceDeleted (an unavailable mailbox) or, if the host
+                    // was wrong, syncs as usual.
+                    if space == self.space {
+                        self.credential = None;
+                        if self
+                            .scheduled_sync("notice", &mut retry_at, &mut backoff)
+                            .await
+                        {
+                            break;
+                        }
+                    }
+                }
                 Trigger::Poll => {
                     debug!("poll trigger");
                     if self

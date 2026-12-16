@@ -95,6 +95,12 @@ pub enum Notice {
         /// Its revision.
         rev: String,
     },
+    /// The space host says the space was deleted. Confirm it with
+    /// `authorizeSpaceSync` (a sync does) before dropping anything.
+    SpaceDeleted {
+        /// The space.
+        space: String,
+    },
 }
 
 /// A running live-update connection.
@@ -390,8 +396,14 @@ async fn read_socket(
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
                         if let Some(notice) = parse_notice(&text) {
-                            if let Notice::Space { space, rev } = &notice {
-                                debug!(space = %space, rev = %rev, "notice received");
+                            match &notice {
+                                Notice::Space { space, rev } => {
+                                    debug!(space = %space, rev = %rev, "notice received");
+                                }
+                                Notice::SpaceDeleted { space } => {
+                                    debug!(space = %space, "space deleted notice received");
+                                }
+                                _ => {}
                             }
                             if events.send(Ok(notice)).is_err() {
                                 return ConnectionEnd::CallerGone;
@@ -429,13 +441,14 @@ fn parse_notice(text: &str) -> Option<Notice> {
     }
 
     let wire: Wire = serde_json::from_str(text).ok()?;
-    if wire.kind != "space" {
-        return None;
+    match wire.kind.as_str() {
+        "space" => Some(Notice::Space {
+            space: wire.space?,
+            rev: wire.rev?,
+        }),
+        "spaceDeleted" => Some(Notice::SpaceDeleted { space: wire.space? }),
+        _ => None,
     }
-    Some(Notice::Space {
-        space: wire.space?,
-        rev: wire.rev?,
-    })
 }
 
 async fn close(socket: &mut Socket) {
@@ -583,7 +596,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_space_notices_are_yielded() {
+    fn only_known_notices_are_yielded() {
         assert_eq!(
             parse_notice(r#"{"type":"space","space":"at:space/x/y/z","rev":"r"}"#),
             Some(Notice::Space {
@@ -596,6 +609,11 @@ mod tests {
             None
         );
         assert_eq!(parse_notice(r#"{"type":"space","space":"a"}"#), None);
+        assert_eq!(
+            parse_notice(r#"{"type":"spaceDeleted","space":"a"}"#),
+            Some(Notice::SpaceDeleted { space: "a".into() })
+        );
+        assert_eq!(parse_notice(r#"{"type":"spaceDeleted"}"#), None);
         assert_eq!(parse_notice("not json"), None);
     }
 
