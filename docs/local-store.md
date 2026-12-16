@@ -394,7 +394,12 @@ the view to confirmed state and sends `WriteRejected` with a short safe reason; 
 
 `crates/mailcache` keeps a full-text index of every live message in `state.sqlite` and exposes a
 small query language for the search bar. No gpui in it: the UI parses the input, calls
-`Cache::search`, and asks `Cache::suggest_addresses` for `from:`/`to:` completion.
+`Cache::search`, and asks `Cache::suggest_addresses` for `from:`/`to:` completion. The index ranks
+candidate addresses by every live message they're on; the app then counts each one the way the
+inserted query would find it (sender for `from:`, To and Cc for `to:`, in the search's folders, so
+not Spam or Trash by default) on the messages the list shows, and offers the top few. A search
+result the app's view no longer shows, or shows outside the searched folders, is left out of the
+results and their total.
 
 **What is indexed.** One `message_text` row per live message holds the sender (from name and
 address), recipients (To and Cc names and addresses), subject and body text. Body text is the

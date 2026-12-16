@@ -14,7 +14,7 @@ use std::time::Duration;
 use fixtures::{ContactKind, MailStore, MailboxRole, Message, MessageId};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
-use mailcache::{MATCH_END, MATCH_START, Query, TextField, TextTerm};
+use mailcache::{Filters, MATCH_END, MATCH_START, Query, TextField, TextTerm};
 
 use crate::shell::Shell;
 
@@ -126,7 +126,9 @@ impl Shell {
         let cursor = self.search.input.read(cx).cursor();
         self.search.dropdown_hidden = false;
         self.search.suggest = address_token(&text, cursor).map(|(token, operator, prefix)| {
-            let items = self.suggest_addresses(&prefix);
+            // Counted in the folders the query searches, without the token.
+            let rest = format!("{}{}", &text[..token.start], &text[token.end..]);
+            let items = self.suggest_addresses(&prefix, &operator, &prepare(&rest).0.filters);
             Suggest {
                 token,
                 operator,
@@ -331,15 +333,24 @@ impl Shell {
         match &self.account {
             Some(account) => match account.search(&query, LIMIT) {
                 Ok((found, ids)) => {
-                    results.total = found.total;
+                    // The index has the confirmed mail; the projection has
+                    // the local changes still waiting for the PDS on top. A
+                    // match deleted or moved out of the search's folders
+                    // since is left out, and not counted.
+                    let mut dropped = 0;
                     results.header_only = found.header_only_matches;
                     for (id, snippet) in ids.into_iter().zip(found.snippets) {
-                        let Some(id) = id else { continue };
+                        let Some(id) = id.filter(|&id| in_scope(&self.store, id, &query.filters))
+                        else {
+                            dropped += 1;
+                            continue;
+                        };
                         if let Some(snippet) = snippet {
                             results.snippets.insert(id, unmark(&snippet));
                         }
                         results.ids.push(id);
                     }
+                    results.total = found.total.saturating_sub(dropped);
                 }
                 // The error can quote the query, which is never logged.
                 Err(_) => {
@@ -363,20 +374,42 @@ impl Shell {
         results
     }
 
-    fn suggest_addresses(&self, prefix: &str) -> Vec<Suggestion> {
-        match &self.account {
+    /// The addresses to offer after `operator`: those starting with
+    /// `prefix`, each with the number of messages the inserted
+    /// `operator:address` would find in `scope` (sender for `from:`, To and
+    /// Cc for `to:`), counted on what the list shows, local changes included.
+    fn suggest_addresses(&self, prefix: &str, operator: &str, scope: &Filters) -> Vec<Suggestion> {
+        // The index ranks addresses by every message they're on; take more
+        // than needed, as some count less (or nothing) here.
+        let candidates: Vec<(String, Option<String>)> = match &self.account {
             Some(account) => account
-                .suggest_addresses(prefix, SUGGESTIONS)
+                .suggest_addresses(prefix, SUGGESTIONS * 4)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|s| Suggestion {
-                    address: s.address,
-                    name: s.name,
-                    count: s.count,
-                })
+                .map(|s| (s.address, s.name))
                 .collect(),
-            None => store_suggestions(&self.store, prefix, SUGGESTIONS),
-        }
+            None => {
+                let prefix = prefix.to_lowercase();
+                self.store
+                    .contacts()
+                    .iter()
+                    .filter(|c| c.kind != ContactKind::Me)
+                    .filter(|c| {
+                        c.email.to_lowercase().starts_with(&prefix) || has_word(&c.name, &prefix)
+                    })
+                    .map(|c| (c.email.clone(), Some(c.name.clone())))
+                    .collect()
+            }
+        };
+        let role = if operator
+            .trim_start_matches('-')
+            .eq_ignore_ascii_case("from:")
+        {
+            Role::Sender
+        } else {
+            Role::Recipient
+        };
+        count_suggestions(&self.store, candidates, role, scope, SUGGESTIONS)
     }
 }
 
@@ -478,19 +511,6 @@ pub(crate) fn search_store(
     limit: usize,
 ) -> (Vec<MessageId>, usize) {
     let filters = &query.filters;
-    let folder_matches = |m: &Message, wanted: &str| {
-        let mailbox = store.mailbox(m.mailbox);
-        let wanted = wanted.trim_matches('/').to_lowercase();
-        let role = mailbox.role.map(|r| match r {
-            MailboxRole::Inbox => "inbox",
-            MailboxRole::Drafts => "drafts",
-            MailboxRole::Sent => "sent",
-            MailboxRole::Archive => "archive",
-            MailboxRole::Spam => "junk",
-            MailboxRole::Trash => "trash",
-        });
-        mailbox.name.to_lowercase() == wanted || role == Some(wanted.as_str())
-    };
     let day = |m: &Message| m.received_at.strftime("%Y-%m-%d").to_string();
     let term_matches = |m: &Message, term: &TextTerm| {
         let from = store.contact(m.from);
@@ -517,9 +537,7 @@ pub(crate) fn search_store(
     let mut found: Vec<&Message> = store
         .messages()
         .iter()
-        .filter(|m| store.exists(m.id))
-        .filter(|m| filters.folders.iter().all(|f| folder_matches(m, f)))
-        .filter(|m| !filters.exclude_folders.iter().any(|f| folder_matches(m, f)))
+        .filter(|m| in_scope(store, m.id, filters))
         .filter(|m| !filters.has_attachment || !m.attachments.is_empty())
         .filter(|m| !filters.is_unread || !m.flags.seen)
         .filter(|m| !filters.is_read || m.flags.seen)
@@ -533,31 +551,93 @@ pub(crate) fn search_store(
     (found.into_iter().take(limit).map(|m| m.id).collect(), total)
 }
 
-/// Synthetic mail: contacts whose address or name starts with `prefix`,
-/// most mailed first.
-fn store_suggestions(store: &MailStore, prefix: &str, limit: usize) -> Vec<Suggestion> {
-    let prefix = prefix.to_lowercase();
-    let mut counts: HashMap<fixtures::ContactId, usize> = HashMap::new();
+/// Which addresses of a message an address operator matches.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Role {
+    /// `from:`
+    Sender,
+    /// `to:`: To and Cc.
+    Recipient,
+}
+
+/// `candidates` with how many messages in `scope` have them in `role`,
+/// most first, those with none left out, at most `limit`.
+fn count_suggestions(
+    store: &MailStore,
+    candidates: Vec<(String, Option<String>)>,
+    role: Role,
+    scope: &Filters,
+    limit: usize,
+) -> Vec<Suggestion> {
+    let mut counts: HashMap<String, usize> = candidates
+        .iter()
+        .map(|(address, _)| (address.to_lowercase(), 0))
+        .collect();
+    let mut seen: Vec<String> = Vec::new();
     for m in store.messages() {
-        for &c in std::iter::once(&m.from).chain(&m.to).chain(&m.cc) {
-            *counts.entry(c).or_default() += 1;
+        if !in_scope(store, m.id, scope) {
+            continue;
+        }
+        seen.clear();
+        let contacts: Vec<fixtures::ContactId> = match role {
+            Role::Sender => vec![m.from],
+            Role::Recipient => m.to.iter().chain(&m.cc).copied().collect(),
+        };
+        for c in contacts {
+            let address = store.contact(c).email.to_lowercase();
+            // Once per message, even when To and Cc both have it.
+            if seen.contains(&address) {
+                continue;
+            }
+            if let Some(n) = counts.get_mut(&address) {
+                *n += 1;
+            }
+            seen.push(address);
         }
     }
-    let mut out: Vec<Suggestion> = store
-        .contacts()
-        .iter()
-        .filter(|c| c.kind != ContactKind::Me)
-        .filter(|c| c.email.to_lowercase().starts_with(&prefix) || has_word(&c.name, &prefix))
-        .map(|c| Suggestion {
-            address: c.email.clone(),
-            name: Some(c.name.clone()),
-            count: counts.get(&c.id).copied().unwrap_or(0),
+    let mut out: Vec<Suggestion> = candidates
+        .into_iter()
+        .map(|(address, name)| Suggestion {
+            count: counts.get(&address.to_lowercase()).copied().unwrap_or(0),
+            address,
+            name,
         })
         .filter(|s| s.count > 0)
         .collect();
     out.sort_by(|a, b| b.count.cmp(&a.count).then(a.address.cmp(&b.address)));
+    out.dedup_by(|a, b| a.address.eq_ignore_ascii_case(&b.address));
     out.truncate(limit);
     out
+}
+
+/// Whether message `id` is shown (not deleted, locally included) and in the
+/// folders a search with `filters` looks in.
+fn in_scope(store: &MailStore, id: MessageId, filters: &Filters) -> bool {
+    if !store.exists(id) {
+        return false;
+    }
+    let m = store.message(id);
+    filters.folders.iter().all(|f| folder_matches(store, m, f))
+        && !filters
+            .exclude_folders
+            .iter()
+            .any(|f| folder_matches(store, m, f))
+}
+
+/// Whether `m` is in the folder `wanted` names, by name or role (comail
+/// calls Spam "junk").
+fn folder_matches(store: &MailStore, m: &Message, wanted: &str) -> bool {
+    let mailbox = store.mailbox(m.mailbox);
+    let wanted = wanted.trim_matches('/').to_lowercase();
+    let role = mailbox.role.map(|r| match r {
+        MailboxRole::Inbox => "inbox",
+        MailboxRole::Drafts => "drafts",
+        MailboxRole::Sent => "sent",
+        MailboxRole::Archive => "archive",
+        MailboxRole::Spam => "junk",
+        MailboxRole::Trash => "trash",
+    });
+    mailbox.name.to_lowercase() == wanted || role == Some(wanted.as_str())
 }
 
 /// The `from:` or `to:` being typed at `cursor`: where it is, the operator
@@ -983,7 +1063,10 @@ fn without_folders(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{address_token, insert_address, mark_words, prepare, search_store, unmark};
+    use super::{
+        Role, address_token, count_suggestions, insert_address, mark_words, prepare, search_store,
+        unmark,
+    };
 
     #[test]
     fn snippets_turn_markers_into_ranges() {
@@ -1057,5 +1140,74 @@ mod tests {
         let (limited, total) = search_store(&store, &prepare("").0, 3);
         assert_eq!(limited.len(), 3);
         assert!(total > 3);
+    }
+
+    /// The dropdown counts what inserting the address would find: only the
+    /// role the operator matches, in the search's folders, after local moves
+    /// and deletes (QA: Trash and deleted mail were counted).
+    #[test]
+    fn suggestion_counts_follow_role_scope_and_local_changes() {
+        let mut store = fixtures::generate(&fixtures::GenerateOptions::default());
+        let scope = prepare("").0.filters;
+        let count = |store: &fixtures::MailStore, address: &str, role: Role| {
+            count_suggestions(store, vec![(address.to_owned(), None)], role, &scope, 6)
+                .first()
+                .map_or(0, |s| s.count)
+        };
+        let search_total =
+            |store: &fixtures::MailStore, query: &str| search_store(store, &prepare(query).0, 0).1;
+
+        // Someone who has sent some of the mail the default search sees.
+        let (_, total) = search_store(&store, &prepare("").0, usize::MAX);
+        assert!(total > 0);
+        let sender = store
+            .messages()
+            .iter()
+            .find(|m| store.exists(m.id) && store.mailbox(m.mailbox).role.is_none())
+            .map(|m| store.contact(m.from).email.clone())
+            .unwrap();
+        let from = count(&store, &sender, Role::Sender);
+        assert!(from > 0);
+        assert_eq!(from, search_total(&store, &format!("from:{sender}")));
+
+        // Moving one of their messages to Trash, or deleting one, counts it out.
+        let ids: Vec<_> = store
+            .messages()
+            .iter()
+            .filter(|m| store.exists(m.id) && store.contact(m.from).email == sender)
+            .map(|m| m.id)
+            .collect();
+        let trash = store.mailbox_by_role(fixtures::MailboxRole::Trash).id;
+        let moved = ids
+            .iter()
+            .copied()
+            .find(|&id| store.message(id).mailbox != trash)
+            .unwrap();
+        assert!(store.move_to(moved, trash));
+        assert_eq!(count(&store, &sender, Role::Sender), from - 1);
+        let gone = ids
+            .iter()
+            .copied()
+            .find(|&id| id != moved && store.message(id).mailbox != trash);
+        if let Some(gone) = gone {
+            assert!(store.destroy(gone));
+            assert_eq!(count(&store, &sender, Role::Sender), from - 2);
+        }
+
+        // As a recipient they count To and Cc, once per message.
+        let me = store
+            .contacts()
+            .iter()
+            .find(|c| c.kind == fixtures::ContactKind::Me)
+            .unwrap()
+            .email
+            .clone();
+        let to_me = count(&store, &me, Role::Recipient);
+        assert!(to_me > 0);
+        assert_eq!(to_me, search_total(&store, &format!("to:{me}")));
+        assert_eq!(
+            count(&store, &me, Role::Sender),
+            search_total(&store, &format!("from:{me}"))
+        );
     }
 }
