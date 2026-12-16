@@ -131,7 +131,8 @@ pub fn router(state: AppState) -> Router {
 async fn health(State(state): State<AppState>) -> impl IntoResponse {
     axum::Json(serde_json::json!({
         "ok": true,
-        "version": env!("CARGO_PKG_VERSION"),
+        // A deployed build names itself (scripts/deploy-alpha.sh).
+        "version": option_env!("NARWHAL_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
         "oauth": state.upstream.is_some(),
     }))
 }

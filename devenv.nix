@@ -33,6 +33,9 @@ in
     enable = true;
     channel = "stable";
     components = [ "rustc" "cargo" "clippy" "rustfmt" "rust-analyzer" "rust-src" ];
+    # The deployed server is a static musl binary (scripts/deploy-alpha.sh):
+    # it runs on any Linux host, not only one with Nix's glibc.
+    targets = [ "x86_64-unknown-linux-musl" ];
   };
 
   packages = with pkgs; [
@@ -42,6 +45,11 @@ in
     zstd
     # `just tunnel`: the sign-in server's stable public hostname for OAuth.
     cloudflared
+  ] ++ lib.optionals stdenv.isLinux [
+    # `just deploy-alpha`: zig is the C compiler and linker for the musl
+    # build (ring and the bundled SQLite have C parts).
+    cargo-zigbuild
+    zig
   ] ++ lib.optionals stdenv.isLinux (linuxRuntimeLibs ++ [
     alsa-lib
     clang

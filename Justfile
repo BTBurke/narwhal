@@ -26,6 +26,11 @@ server *ARGS:
 tunnel NAME:
     {{in_shell}} sh -c 'command -v cloudflared >/dev/null || { echo "cloudflared is not installed: run this inside the devenv shell"; exit 1; }; exec cloudflared tunnel run --url "http://127.0.0.1:$MAIL_SERVER_PORT" "{{NAME}}"'
 
+# Build the sign-in server (static, musl) and install it on the alpha host;
+# the first run sets the host up (scripts/deploy-alpha.sh, docs/deploying.md)
+deploy-alpha *ARGS:
+    {{in_shell}} scripts/deploy-alpha.sh {{ARGS}}
+
 # Build and run an optimised build (MAIL_LIST_TIMING=1 logs scroll timing)
 release *ARGS:
     {{in_shell}} cargo run --release -p narwhal -- {{ARGS}}
