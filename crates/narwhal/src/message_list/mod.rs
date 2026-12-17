@@ -283,11 +283,12 @@ impl Shell {
         // the container: AT-SPI reads "n of m" from there, AccessKit #875).
         // Only rows on screen are built; the cursor row scrolls into view
         // as it moves, so the active descendant is always there.
-        let name: SharedString = match (&self.search.results, self.folder) {
+        let base: SharedString = match (&self.search.results, self.folder) {
             (Some(_), _) => "Search results".into(),
             (None, Some(folder)) => self.store.mailbox(folder).name.clone().into(),
             (None, None) => "Messages".into(),
         };
+        let name = list_name(&base, self.message_count);
         let list = div()
             .id("message-list")
             .role(Role::ListBox)
@@ -387,11 +388,34 @@ impl Shell {
     }
 }
 
+/// The message list's accessible name, with the folder's size: "Inbox,
+/// 365 messages". Orca counts a list's items from the rows built, only
+/// those on screen, so it would say "list with 11 items"; the name carries
+/// the real count instead.
+fn list_name(base: &str, count: usize) -> SharedString {
+    match count {
+        0 => format!("{base}, empty"),
+        1 => format!("{base}, 1 message"),
+        n => format!("{base}, {n} messages"),
+    }
+    .into()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Entry, EntryIndex, entries, index_entries};
+    use super::{Entry, EntryIndex, entries, index_entries, list_name};
     use fixtures::MessageId;
     use jiff::tz::TimeZone;
+
+    #[test]
+    fn the_list_name_carries_the_message_count() {
+        assert_eq!(list_name("Inbox", 365).as_ref(), "Inbox, 365 messages");
+        assert_eq!(list_name("Drafts", 1).as_ref(), "Drafts, 1 message");
+        assert_eq!(
+            list_name("Search results", 0).as_ref(),
+            "Search results, empty"
+        );
+    }
 
     #[test]
     fn the_index_counts_messages_only_and_names_days_other_than_today() {

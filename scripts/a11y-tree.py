@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import subprocess
 import tempfile
@@ -233,6 +234,9 @@ def check_list(root: Node, r: Report):
     lists = by_role(root, Atspi.Role.LIST, Atspi.Role.LIST_BOX, Atspi.Role.TABLE)
     r.add("messages", bool(lists), "message list exposed as list/listbox/table")
     r.add("messages", bool(lists) and all(x.name for x in lists), "message list named after its folder")
+    # Orca counts only the rows built (those on screen), so the name carries the total.
+    r.add("messages", bool(lists) and all(re.search(r", (\d+ messages?|empty)$", x.name or "") for x in lists),
+          'message list name carries its size ("Inbox, 365 messages")')
     rows = by_role(root, Atspi.Role.LIST_ITEM, Atspi.Role.TABLE_ROW)
     r.add("messages", len(rows) > 1 and all(x.name or x.text for x in rows),
           f"message rows are named items ({len(rows)})")
