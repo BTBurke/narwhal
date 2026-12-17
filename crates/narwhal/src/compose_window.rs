@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use comail::validate::MAX_MESSAGE_BYTES;
+use fixtures::{BodyFormat, ContactId, MailStore, MessageId};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandState};
@@ -25,6 +26,7 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mailbody::compose::{Address, Attachment, Outgoing, parse_addresses};
+use mailbody::respond::{self, Original, Response};
 use mailcache::{AddressSource, AddressSuggestion, OutgoingMessage};
 
 use crate::announcer::Announcer;
@@ -40,14 +42,42 @@ const SUGGESTIONS: usize = 6;
 /// The width of the fields' names, so the fields line up.
 const LABEL: f32 = 72.;
 
+/// What a message is being written as.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Kind {
+    #[default]
+    New,
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+impl Kind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::New => "New message",
+            Self::Reply => "Reply",
+            Self::ReplyAll => "Reply to all",
+            Self::Forward => "Forward",
+        }
+    }
+
+    fn is_reply(self) -> bool {
+        matches!(self, Self::Reply | Self::ReplyAll)
+    }
+}
+
 /// What a compose window opens with.
 #[derive(Default)]
 pub(crate) struct Draft {
+    pub kind: Kind,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
     pub subject: String,
     pub body: String,
+    /// See [`Outgoing::references`].
+    pub references: Vec<String>,
     pub attachments: Vec<Attachment>,
     /// The failed message this one is another try at, by its operation id:
     /// forgotten once this one is sent or discarded.
@@ -55,6 +85,33 @@ pub(crate) struct Draft {
 }
 
 impl Draft {
+    /// An answer to `original`, or `original` passed on, from `me`.
+    pub(crate) fn respond(kind: Kind, original: Original, me: &str) -> Self {
+        let Response {
+            to,
+            cc,
+            subject,
+            body,
+            references,
+            attachments,
+        } = match kind {
+            Kind::New => Response::default(),
+            Kind::Reply => respond::reply(original, me, false),
+            Kind::ReplyAll => respond::reply(original, me, true),
+            Kind::Forward => respond::forward(original),
+        };
+        Self {
+            kind,
+            to,
+            cc,
+            subject,
+            body,
+            references,
+            attachments,
+            ..Self::default()
+        }
+    }
+
     /// A message that could not be sent, to change and send again. When some
     /// recipients did get it, only the others are addressed.
     pub(crate) fn again(message: &OutgoingMessage, raw: &[u8]) -> Self {
@@ -77,15 +134,48 @@ impl Draft {
             .map(|w| Address::new(None, w.as_str()))
             .collect();
         Self {
+            kind: Kind::New,
             to,
             cc,
             bcc,
             subject: sent.subject,
             body: sent.body,
+            references: sent.references,
             attachments: sent.attachments,
             replaces: Some(message.operation_id.clone()),
         }
     }
+}
+
+/// A message to answer or pass on. `None` while a comail message's body is
+/// still to be downloaded.
+pub(crate) fn original(store: &MailStore, id: MessageId) -> Option<Original> {
+    let message = store.message(id);
+    let date = message
+        .received_at
+        .to_zoned_datetime(jiff::tz::TimeZone::system());
+    if message.format == BodyFormat::Rfc822 {
+        let raw = store.raw(id).filter(|raw| !raw.is_empty())?;
+        return Some(Original::parse(&raw, date));
+    }
+    // Made-up mail: its attachments are only names.
+    let people = |ids: &[ContactId]| -> Vec<Address> {
+        ids.iter()
+            .map(|id| store.contact(*id))
+            .map(|contact| Address::new(Some(contact.name.clone()), contact.email.clone()))
+            .collect()
+    };
+    Some(Original {
+        from: people(&[message.from]).pop(),
+        reply_to: Vec::new(),
+        to: people(&message.to),
+        cc: people(&message.cc),
+        subject: message.subject.clone(),
+        date,
+        text: store.body(id).trim_end().to_owned(),
+        thread: Vec::new(),
+        attachments: Vec::new(),
+    })
 }
 
 /// The three lists of recipients, in the window's order.
@@ -146,7 +236,22 @@ impl Suggest {
     }
 }
 
+/// What can be lost by closing a window: compared with what it opened with.
+#[derive(Debug, PartialEq, Eq)]
+struct Contents {
+    /// The recipients, and what is typed but not one yet.
+    lists: [(Vec<Address>, String); 3],
+    subject: String,
+    body: String,
+    /// Names and sizes.
+    files: Vec<(String, usize)>,
+}
+
 pub(crate) struct ComposeWindow {
+    kind: Kind,
+    references: Vec<String>,
+    /// What was filled in for the user.
+    opened: Contents,
     shell: WeakEntity<Shell>,
     main: AnyWindowHandle,
     lists: [Recipients; 3],
@@ -182,7 +287,7 @@ impl ComposeWindow {
             app_id: Some("at.narwhal.Narwhal".into()),
             window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
             titlebar: Some(TitlebarOptions {
-                title: Some("New message".into()),
+                title: Some(draft.kind.title().into()),
                 traffic_light_position: Some(point(px(16.), px(23.))),
                 ..gpui_kit::component::TitleBar::title_bar_options()
             }),
@@ -263,10 +368,19 @@ impl ComposeWindow {
             // The address and the keys can change while this is open.
             subscriptions.push(cx.observe(&shell, |_, _, cx| cx.notify()));
         }
-        lists[0]
-            .input
-            .update(cx, |input, cx| input.focus(window, cx));
+        if draft.kind.is_reply() {
+            // Above the quote.
+            body.update(cx, |body, cx| body.focus(window, cx));
+        } else {
+            lists[0]
+                .input
+                .update(cx, |input, cx| input.focus(window, cx));
+        }
+        let opened = contents(&lists, &subject, &body, &draft.attachments, cx);
         Self {
+            kind: draft.kind,
+            references: draft.references,
+            opened,
             shell,
             main,
             lists,
@@ -540,9 +654,12 @@ impl ComposeWindow {
             Ok(ready) => ready,
             Err(reason) => return self.fail(reason, cx),
         };
+        // A reply with nothing but the quote says nothing.
+        let body = self.body.read(cx).value().to_string();
+        let empty = self.kind.is_reply() && body.trim() == self.opened.body.trim();
         let question = send_anyway(
             &self.subject.read(cx).value(),
-            &self.body.read(cx).value(),
+            if empty { "" } else { &body },
             !self.attachments.is_empty(),
         );
         match question {
@@ -587,6 +704,7 @@ impl ComposeWindow {
             cc: cc.chips.clone(),
             subject: self.subject.read(cx).value().to_string(),
             body: self.body.read(cx).value().to_string(),
+            references: self.references.clone(),
             attachments: self.attachments.clone(),
         };
         let raw = outgoing.build(&jiff::ZonedDateTime::now(), &unique());
@@ -637,13 +755,13 @@ impl ComposeWindow {
     pub(crate) fn unsent(&self, cx: &App) -> bool {
         !self.done.get()
             && (self.replaces.is_some()
-                || !self.attachments.is_empty()
-                || !self.subject.read(cx).value().is_empty()
-                || !self.body.read(cx).value().trim().is_empty()
-                || self
-                    .lists
-                    .iter()
-                    .any(|list| !list.chips.is_empty() || !list.input.read(cx).value().is_empty()))
+                || contents(
+                    &self.lists,
+                    &self.subject,
+                    &self.body,
+                    &self.attachments,
+                    cx,
+                ) != self.opened)
     }
 
     /// The platform's and the band's close: at once when there is nothing to
@@ -1170,6 +1288,27 @@ impl ComposeWindow {
     }
 }
 
+fn contents(
+    lists: &[Recipients; 3],
+    subject: &Entity<InputState>,
+    body: &Entity<TextareaState>,
+    files: &[Attachment],
+    cx: &App,
+) -> Contents {
+    Contents {
+        lists: [0, 1, 2].map(|ix| {
+            let list: &Recipients = &lists[ix];
+            (list.chips.clone(), list.input.read(cx).value().to_string())
+        }),
+        subject: subject.read(cx).value().to_string(),
+        body: body.read(cx).value().trim().to_owned(),
+        files: files
+            .iter()
+            .map(|file| (file.name.clone(), file.bytes.len()))
+            .collect(),
+    }
+}
+
 /// A message that can be sent.
 struct Ready {
     raw: Vec<u8>,
@@ -1292,7 +1431,7 @@ impl Render for ComposeWindow {
                         h_flex()
                             .px_4()
                             .text_role(&ui.body)
-                            .child(div().child("New message")),
+                            .child(div().child(self.kind.title())),
                     ),
             )
             .child(
@@ -1507,7 +1646,9 @@ mod tests {
     use mailbody::compose::{Address, Outgoing};
     use mailcache::{OutgoingMessage, OutgoingState};
 
-    use super::{Draft, failure_text, people, read_file, send_anyway, separated, unique};
+    use super::{
+        Draft, Kind, failure_text, original, people, read_file, send_anyway, separated, unique,
+    };
 
     #[test]
     fn a_long_list_of_people_is_cut_short() {
@@ -1547,6 +1688,7 @@ mod tests {
             cc: vec![Address::new(None, "bob@example.com")],
             subject: "Lunch".into(),
             body: "At *noon*?".into(),
+            references: vec!["<1@example.com>".into()],
             attachments: vec![],
         };
         let raw = outgoing.build(&jiff::ZonedDateTime::now(), &unique());
@@ -1584,7 +1726,37 @@ mod tests {
         assert_eq!(emails(&draft.bcc), ["carol@example.com"]);
         assert_eq!(draft.subject, "Lunch");
         assert_eq!(draft.body, "At *noon*?");
+        assert_eq!(draft.references, ["<1@example.com>"]);
         assert_eq!(draft.replaces.as_deref(), Some("op"));
+    }
+
+    #[test]
+    fn real_and_made_up_mail_can_be_answered_once_it_is_here() {
+        let mut store = fixtures::generate(&fixtures::GenerateOptions {
+            seed: 9,
+            message_count: 50,
+            ..Default::default()
+        });
+        let made_up = store.messages()[0].id;
+        let draft = Draft::respond(Kind::Reply, original(&store, made_up).unwrap(), "me@x.org");
+        assert!(draft.kind.is_reply() && draft.subject.starts_with("Re: "));
+
+        let raw =
+            b"From: a@example.com\r\nSubject: Hi\r\nMessage-ID: <1@example.com>\r\n\r\nyo\r\n";
+        let message = crate::eml::imported(raw.to_vec(), Default::default());
+        let pending = fixtures::ImportedMessage {
+            raw: Vec::new().into(),
+            ..message.clone()
+        };
+        let folder = store.import("Real", vec![message]);
+        let real = store.messages_in(folder)[0];
+        let draft = Draft::respond(Kind::Reply, original(&store, real).unwrap(), "me@x.org");
+        assert_eq!(emails(&draft.to), ["a@example.com"]);
+        assert_eq!(draft.references, ["<1@example.com>"]);
+        assert!(draft.body.ends_with("wrote:\n> yo"));
+
+        store.replace_message(real, folder, pending);
+        assert!(original(&store, real).is_none());
     }
 
     #[test]

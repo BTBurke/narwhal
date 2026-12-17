@@ -454,8 +454,23 @@ when it fails and at every start. "Edit and send again" opens it in a compose wi
 to those who didn't get it. If the Sent copy was written before the submission was refused, it stays
 in Sent.
 
-There are no drafts: a compose window with something in it asks before it closes, and so does
+There are no drafts: a compose window with something written in it asks before it closes, and so does
 quitting.
+
+**Replies and forwards** (`mailbody::respond`) need the original's body, so on a message still being
+downloaded the command moves it to the front of the queue and says to try again.
+
+- **Who:** a reply goes to `Reply-To`, else `From`; reply all adds To and keeps Cc. Our own address is
+  left out (only the one address the app knows: aliases wait for def130f). Replying to a message of
+  our own goes to its recipients.
+- **Text:** the plain text part, or text made from the HTML when there is none or it is a stub of
+  under 20 words. A reply quotes it with `> ` under "On …, … wrote:"; a forward has it under the
+  original's From, Date, Subject, To and Cc.
+- **Files:** a forward carries every attachment, and the pictures shown inside the text, which the
+  forwarded text can't show. They count towards the 10 MB.
+- **Threading:** a reply sets `In-Reply-To` and `References` (at most 50: the first and the latest).
+  The `message` record's optional `inReplyTo` and `references` stay unset: no record seen from
+  comail has them.
 
 ## Search
 

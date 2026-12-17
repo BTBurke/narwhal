@@ -362,7 +362,7 @@ fn escape_line_starts(md: &str) -> String {
 }
 
 /// A link destination Markdown accepts without angle brackets.
-fn url(href: &str) -> String {
+pub(crate) fn url(href: &str) -> String {
     let mut out = String::with_capacity(href.len());
     for c in href.chars() {
         match c {

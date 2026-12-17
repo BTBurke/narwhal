@@ -18,6 +18,7 @@ use gpui_kit::*;
 
 use crate::account::Session;
 use crate::commands::{self, ArgKind, Cmd, Run, Step};
+use crate::compose_window::{Draft, Kind, original};
 use crate::keymap::Keymap;
 use crate::message_list::selection::ClickKind;
 use crate::palette::PaletteMode;
@@ -213,6 +214,9 @@ impl Shell {
         }
         use Cmd::*;
         match step.cmd {
+            Reply => self.respond(Kind::Reply, window, cx),
+            ReplyAll => self.respond(Kind::ReplyAll, window, cx),
+            Forward => self.respond(Kind::Forward, window, cx),
             MarkRead => self.edit_targets(Edit::Seen(true)),
             MarkUnread => self.edit_targets(Edit::Seen(false)),
             ToggleRead => {
@@ -371,9 +375,7 @@ impl Shell {
                 Ok(Flow::Continue)
             }
             Compose => {
-                if self.comail.is_some() && self.account.is_none() {
-                    return Err("sign in to write mail".into());
-                }
+                self.may_write()?;
                 self.open_compose(Default::default(), window, cx);
                 Ok(Flow::Continue)
             }
@@ -491,6 +493,29 @@ impl Shell {
             }
             Err(reason) => self.notify_user(format!("empty-trash: {reason}"), cx),
         }
+    }
+
+    fn may_write(&self) -> Result<(), String> {
+        if self.comail.is_some() && self.account.is_none() {
+            return Err("sign in to write mail".into());
+        }
+        Ok(())
+    }
+
+    /// A compose window that answers the target, or passes it on.
+    fn respond(&mut self, kind: Kind, window: &Window, cx: &mut Context<Self>) -> StepResult {
+        self.may_write()?;
+        let [id] = self.targets()?[..] else {
+            return Err("select one message only".into());
+        };
+        let Some(original) = original(&self.store, id) else {
+            // Moves it to the front of the downloads.
+            self.request_body(id);
+            return Err("the message is still downloading; try again in a moment".into());
+        };
+        let draft = Draft::respond(kind, original, &self.store.me().email);
+        self.open_compose(draft, window, cx);
+        Ok(Flow::Continue)
     }
 
     fn targets(&self) -> Result<Vec<MessageId>, String> {

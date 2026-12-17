@@ -8,6 +8,7 @@ pub mod compose;
 pub mod html;
 pub mod markdown;
 pub mod mime;
+pub mod respond;
 
 use base64::Engine as _;
 

@@ -75,6 +75,9 @@ macro_rules! define_commands {
 
 define_commands! {
     "Messages" {
+        Reply "reply" "Reply";
+        ReplyAll "reply-all" "Reply all";
+        Forward "forward" "Forward";
         MarkRead "mark-read" "Mark as read";
         MarkUnread "mark-unread" "Mark as unread";
         ToggleRead "toggle-read" "Toggle read";

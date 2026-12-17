@@ -65,7 +65,7 @@ version = 1
 #   run = ["mark-read", "move-to-archive"]
 #
 #   [keys.mail]
-#   "a" = "archive-read"
+#   "E" = "archive-read"
 #
 # The palette lists every command with its name and keys; the ids for
 # key bindings and command lists are in docs/commands.md.
@@ -99,6 +99,9 @@ tab = "focus-next-pane"
 "g t" = "go-to-trash"
 "g f" = "go-to-folder"
 c = "compose"
+r = "reply"
+a = "reply-all"
+f = "forward"
 e = "move-to-archive"
 s = "toggle-star"
 u = "toggle-read"

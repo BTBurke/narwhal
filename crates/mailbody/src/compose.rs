@@ -16,7 +16,8 @@ use jiff::ZonedDateTime;
 use markdown::mdast::{AlignKind, Node};
 use markdown::{Constructs, ParseOptions};
 
-use crate::mime::{Body, Message, decode_words, split_addresses};
+use crate::mime::{Body, Message, Part, split_addresses};
+use crate::respond::{address_list, message_ids};
 
 /// The longest line we write, without its CRLF (RFC 5322 2.1.1).
 const LINE: usize = 76;
@@ -105,6 +106,32 @@ pub struct Attachment {
     pub bytes: Vec<u8>,
 }
 
+impl Attachment {
+    /// A part of a received message as a file. One that came without a name
+    /// gets one that says what it is.
+    pub(crate) fn of_part(part: &Part) -> Self {
+        let mime_type = part.content_type.value.clone();
+        let name = part
+            .filename()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| match mime_type.split_once('/') {
+                Some(("message", "rfc822")) => "message.eml".to_owned(),
+                Some(("image", kind)) if kind.bytes().all(|b| b.is_ascii_alphanumeric()) => {
+                    format!("image.{kind}")
+                }
+                _ => "Untitled".to_owned(),
+            });
+        Self {
+            name,
+            mime_type,
+            bytes: match &part.body {
+                Body::Leaf(bytes) => bytes.clone(),
+                Body::Multi(_) => Vec::new(),
+            },
+        }
+    }
+}
+
 impl std::fmt::Debug for Attachment {
     // Contents and names are the user's; only the size is safe to log.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -123,6 +150,9 @@ pub struct Outgoing {
     pub subject: String,
     /// Plain text or Markdown, as typed.
     pub body: String,
+    /// The thread this answers, as `<…>` message ids: the first message, down
+    /// to the one being replied to. Empty when it starts a thread.
+    pub references: Vec<String>,
     pub attachments: Vec<Attachment>,
 }
 
@@ -142,6 +172,10 @@ impl Outgoing {
         header(&mut out, "Subject", &header_text(&self.subject, 9));
         let domain = self.from.email.rsplit('@').next().unwrap_or("localhost");
         header(&mut out, "Message-ID", &format!("<{unique}@{domain}>"));
+        if let Some(answered) = self.references.last() {
+            header(&mut out, "In-Reply-To", answered);
+            header(&mut out, "References", &self.references.join("\r\n "));
+        }
         header(&mut out, "MIME-Version", "1.0");
 
         let alternative = format!("alt-{unique}");
@@ -189,31 +223,17 @@ impl Outgoing {
     pub fn parse(raw: &[u8]) -> Self {
         let message = Message::parse(raw);
         let (name, email) = message.from();
-        // Split before decoding: an encoded name may hold a comma.
-        let list = |name: &str| -> Vec<Address> {
-            split_addresses(message.headers().get(name).unwrap_or_default())
-                .iter()
-                .filter_map(|piece| Address::parse(&decode_words(piece)))
-                .collect()
-        };
         let attachments = message
             .root
             .leaves()
             .into_iter()
             .filter(|part| part.is_attachment())
-            .map(|part| Attachment {
-                name: part.filename().unwrap_or_else(|| "Untitled".to_owned()),
-                mime_type: part.content_type.value.clone(),
-                bytes: match &part.body {
-                    Body::Leaf(bytes) => bytes.clone(),
-                    Body::Multi(_) => Vec::new(),
-                },
-            })
+            .map(Attachment::of_part)
             .collect();
         Self {
             from: Address::new(name, email),
-            to: list("to"),
-            cc: list("cc"),
+            to: address_list(&message, "to"),
+            cc: address_list(&message, "cc"),
             subject: message.subject(),
             body: message
                 .plain()
@@ -221,6 +241,7 @@ impl Outgoing {
                 .replace("\r\n", "\n")
                 .trim_end_matches('\n')
                 .to_owned(),
+            references: message_ids(message.headers().get("references").unwrap_or_default()),
             attachments,
         }
     }
@@ -587,6 +608,7 @@ mod tests {
             cc: vec![],
             subject: subject.into(),
             body: body.into(),
+            references: vec![],
             attachments: vec![],
         }
     }
@@ -662,6 +684,23 @@ mod tests {
         let parsed = Message::parse(&raw);
         assert_eq!(parsed.root.content_type.value, "multipart/mixed");
         assert_eq!(parsed.attachments().len(), 2);
+    }
+
+    #[test]
+    fn a_reply_names_the_message_it_answers_and_the_thread() {
+        let mut message = outgoing("Re: Lunch?", "Yes");
+        message.references = vec!["<1@example.org>".into(), "<2@example.org>".into()];
+        let raw = message.build(&date(), UNIQUE);
+        assert_wire_safe(&raw);
+        let headers = Message::parse(&raw).root.headers;
+        assert_eq!(headers.get("in-reply-to"), Some("<2@example.org>"));
+        assert_eq!(
+            headers.get("references"),
+            Some("<1@example.org> <2@example.org>")
+        );
+        assert_eq!(Outgoing::parse(&raw), message);
+        let first = outgoing("Lunch?", "Noon").build(&date(), UNIQUE);
+        assert_eq!(Message::parse(&first).headers().get("references"), None);
     }
 
     #[test]

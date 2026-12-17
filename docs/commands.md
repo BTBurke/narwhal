@@ -12,6 +12,9 @@ Without one, the palette asks for it.
 
 | Id | Name | Argument |
 |---|---|---|
+| `reply` | Reply |  |
+| `reply-all` | Reply all |  |
+| `forward` | Forward |  |
 | `mark-read` | Mark as read |  |
 | `mark-unread` | Mark as unread |  |
 | `toggle-read` | Toggle read |  |
@@ -26,6 +29,8 @@ Without one, the palette asks for it.
 | `move-to-folder` | Move to folder… | a folder path |
 | `permanent-delete` | Delete permanently |  |
 | `empty-trash` | Empty Trash… |  |
+
+`reply`, `reply-all` and `forward` (`r`, `a` and `f`) take one selected message and open a compose window.
 
 ## Compose
 

@@ -210,7 +210,7 @@ pub(crate) fn render_message(
 }
 
 /// The toolbar: Archive, Move (a menu of folders) and Delete on the left,
-/// the reply actions (not built yet) on the right. Its row lines up with the
+/// then Reply, Reply all and Forward, and the rest in a menu. Its row lines up with the
 /// reading column below it.
 fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &App) -> AnyElement {
     let t = cx.tokens();
@@ -295,18 +295,6 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
             )
         });
 
-    // Named briefly; the tooltip, which says they aren't built yet, is
-    // the description.
-    let placeholder = |id: &'static str, icon: IconName, label: &'static str| {
-        Button::new(id)
-            .ghost()
-            .small()
-            .icon(icon)
-            .accessibility_label(label)
-            .tooltip(format!("{label} (not built yet)"))
-            .disabled(true)
-    };
-
     // More: what doesn't earn a button of its own. Read state goes here, so
     // a message opened (and so marked read) can be marked unread again.
     let seen = store.message(id).flags.seen;
@@ -363,9 +351,14 @@ fn render_toolbar(store: &MailStore, id: MessageId, ctx: &ToolbarContext, cx: &A
                         .disabled(role == Some(MailboxRole::Trash)),
                 )
                 .child(divider())
-                .child(placeholder("reply", IconName::Reply, "Reply"))
-                .child(placeholder("reply-all", IconName::ReplyAll, "Reply all"))
-                .child(placeholder("forward", IconName::Forward, "Forward"))
+                .child(command("reply", IconName::Reply, "Reply", "reply"))
+                .child(command(
+                    "reply-all",
+                    IconName::ReplyAll,
+                    "Reply all",
+                    "reply-all",
+                ))
+                .child(command("forward", IconName::Forward, "Forward", "forward"))
                 .child(divider())
                 .child(more_button),
         )
