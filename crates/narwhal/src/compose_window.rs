@@ -27,6 +27,7 @@ use gpui_kit::*;
 use mailbody::compose::{Address, Attachment, Outgoing, parse_addresses};
 use mailcache::{AddressSource, AddressSuggestion, OutgoingMessage};
 
+use crate::announcer::Announcer;
 use crate::band::Band;
 use crate::commands::{self, Cmd, Run};
 use crate::confirm::Confirm;
@@ -97,6 +98,32 @@ const LISTS: [(&str, &str); 3] = [
 struct Recipients {
     chips: Vec<Address>,
     input: Entity<InputState>,
+    /// What screen readers call the field. Kept while the user is in it: a
+    /// name that changes under the keyboard is read out, on top of what the
+    /// announcer says.
+    label: String,
+}
+
+impl Recipients {
+    /// What the field is called: its name and who is in it already, since
+    /// the chips beside it don't take focus.
+    fn label(&self, name: &str) -> String {
+        match self.chips.len() {
+            0 => name.to_owned(),
+            _ => format!("{name}, {}", people(self.chips.iter().map(Address::label))),
+        }
+    }
+}
+
+/// Names to say: the first few, then how many more.
+fn people<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
+    const SAID: usize = 5;
+    let more = names.len().saturating_sub(SAID);
+    let mut said = names.take(SAID).collect::<Vec<_>>().join(", ");
+    if more > 0 {
+        said.push_str(&format!(" and {more} more"));
+    }
+    said
 }
 
 /// People to pick from, under the field being typed in.
@@ -104,6 +131,19 @@ struct Suggest {
     list: usize,
     items: Vec<AddressSuggestion>,
     at: usize,
+}
+
+impl Suggest {
+    /// The one Enter takes. The keyboard stays in the field, so the window
+    /// says it.
+    fn spoken(&self) -> String {
+        let person = &self.items[self.at];
+        let who = match person.name.as_deref() {
+            Some(name) if !name.is_empty() => format!("{name}, {}", person.address),
+            _ => person.address.clone(),
+        };
+        format!("{who}, suggestion {} of {}", self.at + 1, self.items.len())
+    }
 }
 
 pub(crate) struct ComposeWindow {
@@ -118,6 +158,8 @@ pub(crate) struct ComposeWindow {
     /// Why the message can't be sent or a file not attached. Stays until the
     /// next change.
     error: Option<SharedString>,
+    /// Says what changed without moving focus: recipients, suggestions, files.
+    announcer: Announcer,
     confirm: Option<Confirm>,
     palette: Option<Entity<CommandState>>,
     /// What had the keyboard before the dialog or the palette.
@@ -182,6 +224,7 @@ impl ComposeWindow {
         let mut subscriptions = Vec::new();
         let lists = [draft.to, draft.cc, draft.bcc].map(|chips| Recipients {
             chips,
+            label: String::new(),
             input: cx.new(|cx| InputState::new(window, cx)),
         });
         for (ix, list) in lists.iter().enumerate() {
@@ -233,6 +276,7 @@ impl ComposeWindow {
             replaces: draft.replaces,
             suggest: None,
             error: None,
+            announcer: Announcer::default(),
             confirm: None,
             palette: None,
             return_focus: None,
@@ -271,7 +315,14 @@ impl ComposeWindow {
             .into_iter()
             .filter(|s| !self.lists[list].chips.iter().any(|c| c.email == s.address))
             .collect();
+        let before = self.suggest.take().map(|s| s.spoken());
         self.suggest = (!items.is_empty()).then_some(Suggest { list, items, at: 0 });
+        // Not again for every letter that leaves the same ones.
+        if let Some(now) = self.suggest.as_ref().map(Suggest::spoken)
+            && before.as_ref() != Some(&now)
+        {
+            self.announcer.polite(now);
+        }
         cx.notify();
     }
 
@@ -297,18 +348,38 @@ impl ComposeWindow {
     /// Add the addresses in `text`, each once; returns what isn't one.
     fn add(&mut self, list: usize, text: &str) -> Vec<String> {
         let (found, rest) = parse_addresses(text);
+        let mut added = Vec::new();
         for address in found {
             let chips = &mut self.lists[list].chips;
             if !chips.iter().any(|c| c.email == address.email) {
+                added.push(address.label().to_owned());
                 chips.push(address);
             }
+        }
+        if !added.is_empty() {
+            self.said_added(list, &added);
         }
         rest
     }
 
+    fn said_added(&mut self, list: usize, added: &[String]) {
+        let added = people(added.iter().map(String::as_str));
+        self.announcer
+            .polite(format!("Added {added} to {}", LISTS[list].0));
+    }
+
+    fn said_removed(&mut self, list: usize, address: &Address) {
+        self.announcer.polite(format!(
+            "Removed {} from {}",
+            address.label(),
+            LISTS[list].0
+        ));
+    }
+
     fn remove(&mut self, list: usize, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix < self.lists[list].chips.len() {
-            self.lists[list].chips.remove(ix);
+            let removed = self.lists[list].chips.remove(ix);
+            self.said_removed(list, &removed);
         }
         self.error = None;
         // The button that was pressed is gone: type on in the field.
@@ -320,7 +391,10 @@ impl ComposeWindow {
 
     /// Backspace with nothing typed takes the last recipient away.
     fn backspace(&mut self, list: usize, cx: &mut Context<Self>) {
-        if self.text(list, cx).is_empty() && self.lists[list].chips.pop().is_some() {
+        if self.text(list, cx).is_empty()
+            && let Some(removed) = self.lists[list].chips.pop()
+        {
+            self.said_removed(list, &removed);
             self.error = None;
             cx.stop_propagation();
             cx.notify();
@@ -331,6 +405,7 @@ impl ComposeWindow {
         if let Some(suggest) = self.suggest.as_mut().filter(|s| s.list == list) {
             let count = suggest.items.len() as isize;
             suggest.at = (suggest.at as isize + by).rem_euclid(count) as usize;
+            self.announcer.polite(suggest.spoken());
             cx.stop_propagation();
             cx.notify();
         }
@@ -347,8 +422,9 @@ impl ComposeWindow {
             return false;
         };
         let picked = &suggest.items[suggest.at];
-        let chips = &mut self.lists[list].chips;
-        chips.push(Address::new(picked.name.clone(), picked.address.clone()));
+        let picked = Address::new(picked.name.clone(), picked.address.clone());
+        self.said_added(list, &[picked.label().to_owned()]);
+        self.lists[list].chips.push(picked);
         self.lists[list].input.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.focus(window, cx);
@@ -397,11 +473,19 @@ impl ComposeWindow {
             let files = read.await;
             this.update(cx, |this, cx| {
                 this.error = None;
+                let mut attached = Vec::new();
                 for file in files {
                     match file {
-                        Ok(file) => this.attachments.push(file),
+                        Ok(file) => {
+                            attached.push(file.name.clone());
+                            this.attachments.push(file);
+                        }
                         Err(reason) => this.error = Some(reason.into()),
                     }
+                }
+                if !attached.is_empty() {
+                    let names = people(attached.iter().map(String::as_str));
+                    this.announcer.polite(format!("Attached {names}"));
                 }
                 cx.notify();
             })
@@ -450,16 +534,35 @@ impl ComposeWindow {
                 return;
             }
         }
-        match self.queue(cx) {
-            Ok(()) => {
-                self.done.set(true);
-                window.remove_window();
-            }
-            Err(reason) => self.fail(reason, cx),
+        // What is wrong comes first: a question about a message that can't be
+        // sent anyway is one too many.
+        let ready = match self.ready(cx) {
+            Ok(ready) => ready,
+            Err(reason) => return self.fail(reason, cx),
+        };
+        let question = send_anyway(
+            &self.subject.read(cx).value(),
+            &self.body.read(cx).value(),
+            !self.attachments.is_empty(),
+        );
+        match question {
+            Some(title) => self.ask(
+                title,
+                Vec::new(),
+                &[("Keep writing", false), ("Send", false)],
+                |this, window, cx| match this.ready(cx) {
+                    Ok(ready) => this.queue(ready, window, cx),
+                    Err(reason) => this.fail(reason, cx),
+                },
+                window,
+                cx,
+            ),
+            None => self.queue(ready, window, cx),
         }
     }
 
-    fn queue(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+    /// The message as it would be sent, or why it can't be.
+    fn ready(&self, cx: &App) -> Result<Ready, String> {
         let shell = self.shell.upgrade().ok_or("Narwhal is closing")?;
         if shell.read(cx).account.is_none() {
             return Err(if shell.read(cx).comail.is_some() {
@@ -494,10 +597,22 @@ impl ComposeWindow {
                 crate::reader::human_size(MAX_MESSAGE_BYTES),
             ));
         }
-        let replaces = self.replaces.take();
-        shell.update(cx, |shell, cx| {
+        Ok(Ready {
+            raw,
+            sender: outgoing.from.email,
+            recipients,
+        })
+    }
+
+    /// Hand the message to the account and close the window.
+    fn queue(&mut self, ready: Ready, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
+        let replaces = self.replaces.clone();
+        let queued = shell.update(cx, |shell, cx| {
             let account = shell.account.as_mut().ok_or("nobody is signed in")?;
-            account.queue_message(&raw, &outgoing.from.email, &recipients, SEND_DELAY)?;
+            account.queue_message(&ready.raw, &ready.sender, &ready.recipients, SEND_DELAY)?;
             account.push();
             let pending = account.pending_count();
             shell.status.set_pending(pending);
@@ -505,8 +620,15 @@ impl ComposeWindow {
                 shell.forget_failed_send(&failed);
             }
             shell.notify_user("Sending…", cx);
-            Ok(())
-        })
+            Ok::<(), String>(())
+        });
+        match queued {
+            Ok(()) => {
+                self.done.set(true);
+                window.remove_window();
+            }
+            Err(reason) => self.fail(reason, cx),
+        }
     }
 
     // --- closing ----------------------------------------------------------
@@ -537,6 +659,27 @@ impl ComposeWindow {
     /// "Discard this message?", in front of the user.
     pub(crate) fn ask_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.activate_window();
+        self.ask(
+            "Discard this message?",
+            vec!["It hasn't been sent, and Narwhal can't keep drafts yet.".into()],
+            &[("Keep writing", false), ("Discard", true)],
+            Self::discard,
+            window,
+            cx,
+        );
+    }
+
+    /// Ask a question in this window. The second button does `yes`; anything
+    /// else goes back to writing.
+    fn ask(
+        &mut self,
+        title: &'static str,
+        text: Vec<SharedString>,
+        buttons: &[(&'static str, bool); 2],
+        yes: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.confirm.is_some() {
             return;
         }
@@ -544,16 +687,15 @@ impl ComposeWindow {
         self.return_focus = window.focused(cx);
         let this = cx.entity().downgrade();
         self.confirm = Some(Confirm::new(
-            "Discard this message?",
-            vec!["It hasn't been sent, and Narwhal can't keep drafts yet.".into()],
-            &[("Keep writing", false), ("Discard", true)],
+            title,
+            text,
+            buttons,
             move |answer, window, cx| {
                 this.update(cx, |this, cx| {
                     this.confirm = None;
+                    this.restore_focus(window, cx);
                     if answer == Some(1) {
-                        this.discard(window, cx);
-                    } else {
-                        this.restore_focus(window, cx);
+                        yes(this, window, cx);
                     }
                     cx.notify();
                 })
@@ -716,10 +858,21 @@ impl ComposeWindow {
                 .min_w_0()
                 .py(px(9.))
                 .when(!text.is_empty(), |col| {
-                    col.child(div().truncate().text_role(&ui.body).child(text))
+                    col.child(
+                        div()
+                            .id("from")
+                            .role(Role::Label)
+                            .aria_value(format!("From {text}"))
+                            .truncate()
+                            .text_role(&ui.body)
+                            .child(text),
+                    )
                 })
                 .children(note.map(|note| {
                     div()
+                        .id("from-note")
+                        .role(Role::Label)
+                        .aria_value(note)
                         .text_role(&ui.caption)
                         .text_color(c.text.secondary)
                         .child(note)
@@ -777,7 +930,7 @@ impl ComposeWindow {
         let input = Input::new(&self.lists[list].input)
             .appearance(false)
             .px_0()
-            .aria_label(name)
+            .aria_label(self.lists[list].label.clone())
             // A pasted column of addresses: the field would lose its breaks.
             .on_paste(move |item, window, cx| {
                 let Some(text) = item.text().filter(|text| separated(text)) else {
@@ -853,6 +1006,14 @@ impl ComposeWindow {
         let rows = suggest.items.iter().enumerate().map(|(ix, person)| {
             h_flex()
                 .id(("suggestion", ix))
+                .role(Role::ListBoxOption)
+                .aria_label(match person.name.as_deref() {
+                    Some(name) if !name.is_empty() => format!("{name}, {}", person.address),
+                    _ => person.address.clone(),
+                })
+                // From zero. Not `aria_selected`: Orca would read the row as
+                // well as what the announcer says.
+                .aria_position_in_set(ix)
                 .w_full()
                 .px_3()
                 .py_1()
@@ -880,6 +1041,10 @@ impl ComposeWindow {
                 )
         });
         let panel = v_flex()
+            .id("suggestions")
+            .role(Role::ListBox)
+            .aria_label("Suggestions")
+            .aria_size_of_set(suggest.items.len())
             .w(px(420.))
             .p_1p5()
             .bg(menu.background)
@@ -934,7 +1099,8 @@ impl ComposeWindow {
                         .accessibility_label(format!("Remove {}", file.name))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if ix < this.attachments.len() {
-                                this.attachments.remove(ix);
+                                let removed = this.attachments.remove(ix);
+                                this.announcer.polite(format!("Removed {}", removed.name));
                             }
                             this.error = None;
                             cx.notify();
@@ -1001,6 +1167,25 @@ impl ComposeWindow {
                     .text_color(t.colors.status.critical)
                     .child(LiveRegion::new("compose-error", error).assertive())
             }))
+    }
+}
+
+/// A message that can be sent.
+struct Ready {
+    raw: Vec<u8>,
+    sender: String,
+    recipients: Vec<String>,
+}
+
+/// What to ask before sending a message with something missing, which may be
+/// a slip of Mod+Enter. Files alone say enough to need no text.
+fn send_anyway(subject: &str, body: &str, files: bool) -> Option<&'static str> {
+    let no_text = body.trim().is_empty() && !files;
+    match (subject.trim().is_empty(), no_text) {
+        (true, true) => Some("Send without a subject or any text?"),
+        (true, false) => Some("Send without a subject?"),
+        (false, true) => Some("Send without any text?"),
+        (false, false) => None,
     }
 }
 
@@ -1072,6 +1257,13 @@ impl Render for ComposeWindow {
         if let Some(confirm) = &self.confirm {
             confirm.hold_focus(window, cx);
         }
+        for (list, (name, _)) in self.lists.iter_mut().zip(LISTS) {
+            let typing =
+                window.is_window_active() && list.input.focus_handle(cx).is_focused(window);
+            if list.label.is_empty() || !typing {
+                list.label = list.label(name);
+            }
+        }
         let t = cx.tokens();
         let (bg, fg) = (t.colors.surface.app, t.colors.text.primary);
         let (accent, surface) = (t.colors.border.focus, t.components.reader.background);
@@ -1138,7 +1330,12 @@ impl Render for ComposeWindow {
                             .min_h_0()
                             .px_2()
                             .py_2()
-                            // Tab types one here, so Shift+Tab is the way out.
+                            // Tab moves on, as in every other field: typing one
+                            // would leave the keyboard no way forward to Send.
+                            .capture_action(cx.listener(|_, _: &IndentInline, window, cx| {
+                                window.focus_next(cx);
+                                cx.stop_propagation();
+                            }))
                             .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
                                 this.subject.update(cx, |input, cx| input.focus(window, cx));
                                 cx.stop_propagation();
@@ -1153,6 +1350,7 @@ impl Render for ComposeWindow {
                     .children(self.render_attachments(cx))
                     .child(self.render_actions(&shell, cx)),
             )
+            .child(self.announcer.render())
             .children(self.render_palette(&shell, cx))
             .children(self.confirm.as_ref().map(|c| c.render(window, cx)))
             .into_any_element()
@@ -1309,7 +1507,38 @@ mod tests {
     use mailbody::compose::{Address, Outgoing};
     use mailcache::{OutgoingMessage, OutgoingState};
 
-    use super::{Draft, failure_text, read_file, separated, unique};
+    use super::{Draft, failure_text, people, read_file, send_anyway, separated, unique};
+
+    #[test]
+    fn a_long_list_of_people_is_cut_short() {
+        assert_eq!(
+            people(["Amy", "bob@example.com"].into_iter()),
+            "Amy, bob@example.com"
+        );
+        assert_eq!(
+            people(["a", "b", "c", "d", "e", "f", "g"].into_iter()),
+            "a, b, c, d, e and 2 more"
+        );
+    }
+
+    #[test]
+    fn asks_before_sending_with_something_missing() {
+        assert_eq!(send_anyway("Lunch", "At noon?", false), None);
+        assert_eq!(send_anyway("Files", " \n", true), None);
+        assert_eq!(
+            send_anyway(" ", "At noon?", false),
+            Some("Send without a subject?")
+        );
+        assert_eq!(
+            send_anyway("Lunch", "", false),
+            Some("Send without any text?")
+        );
+        assert_eq!(
+            send_anyway("", "", false),
+            Some("Send without a subject or any text?")
+        );
+        assert_eq!(send_anyway("", "", true), Some("Send without a subject?"));
+    }
 
     fn failed(undelivered: &[&str]) -> (OutgoingMessage, Vec<u8>) {
         let outgoing = Outgoing {

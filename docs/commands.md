@@ -29,7 +29,9 @@ Without one, the palette asks for it.
 
 ## Compose
 
-`send-message` and `attach-file` work in a compose window only.
+`send-message` and `attach-file` work in a compose window only. Tab moves from the
+message text to the buttons rather than typing a tab. `send-message` asks first when the subject is
+missing, or the text with no file attached.
 
 | Id | Name | Argument |
 |---|---|---|

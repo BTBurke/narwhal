@@ -165,6 +165,13 @@ impl Confirm {
                             .id("confirm")
                             .role(Role::Dialog)
                             .aria_label(self.title.clone())
+                            .aria_description(
+                                self.text
+                                    .iter()
+                                    .map(|text| text.as_ref())
+                                    .collect::<Vec<&str>>()
+                                    .join(" "),
+                            )
                             .occlude()
                             .w(px(WIDTH))
                             .max_w_full()
