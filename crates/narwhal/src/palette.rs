@@ -382,6 +382,10 @@ pub(crate) fn overlay(
                     div()
                         .id("palette")
                         .occlude()
+                        // The palette closes itself on Esc and lets the key
+                        // go on; here it stops, or the window's own Esc would
+                        // also close what is under the palette.
+                        .on_action(|_: &gpui_kit::component::dialog::Cancel, _, _| {})
                         .w(px(WIDTH))
                         .max_w_full()
                         .mx_4()
