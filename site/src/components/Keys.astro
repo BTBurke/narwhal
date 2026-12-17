@@ -1,0 +1,30 @@
+---
+// A key binding as key caps, in config.toml's spelling: <Keys k="mod+k" />.
+// Both platforms' names are in the page; CSS shows the reader's.
+import { caps } from '../lib/app';
+
+interface Props {
+  k: string;
+}
+const { k } = Astro.props;
+const other = caps(k, 'other');
+const mac = caps(k, 'mac');
+const same = JSON.stringify(other) === JSON.stringify(mac);
+const variants = same ? [{ name: '', strokes: other }] : [
+  { name: 'other', strokes: other },
+  { name: 'mac', strokes: mac },
+];
+---
+
+{
+  variants.map(({ name, strokes }) => (
+    <span class:list={['keys', 'not-content', name && `keys-${name}`]}>
+      {strokes.map((stroke, i) => (
+        <>
+          {i > 0 && <span class="keys-then"> then </span>}
+          {stroke.map((cap) => <kbd>{cap}</kbd>)}
+        </>
+      ))}
+    </span>
+  ))
+}

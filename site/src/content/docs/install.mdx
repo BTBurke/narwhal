@@ -1,0 +1,94 @@
+---
+title: Install
+description: Install Narwhal on macOS, Linux or Windows, sign in, and keep it up to date.
+---
+
+import { Tabs, TabItem, Steps } from '@astrojs/starlight/components';
+
+You need an Atmosphere account with a [comail](https://comail.at) mailbox. Narwhal can't read other
+kinds of mailbox yet.
+
+<Tabs syncKey="os">
+  <TabItem label="macOS">
+    For Macs with Apple silicon. In Terminal:
+
+    ```sh
+    curl -fsSL https://narwhal.at/install.sh | bash
+    ```
+
+    This puts Narwhal in Applications. The first time you sign in, macOS may ask whether Narwhal can use
+    your keychain: choose **Always Allow**.
+
+    You can also download the `.dmg` from [narwhal.at/download](https://narwhal.at/download/latest/).
+    Apple hasn't notarized the alpha, so macOS blocks its first launch: open **System Settings**, go to
+    **Privacy & Security**, and choose **Open Anyway**. The command above avoids this.
+
+  </TabItem>
+  <TabItem label="Linux">
+    For x86_64. In a terminal:
+
+    ```sh
+    curl -fsSL https://narwhal.at/install.sh | bash
+    ```
+
+    This puts `narwhal` in `~/.local/bin` and adds it to your app menu. It needs:
+
+    - glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later)
+    - a Vulkan driver (Mesa is fine), and Wayland or X11
+    - a keyring, such as GNOME Keyring or KWallet, to keep your sign-in
+
+    Without a keyring, start Narwhal with `MAIL_SIGNIN_STORE=file` to keep the sign-in in a private file
+    instead.
+
+  </TabItem>
+  <TabItem label="Windows">
+    Download the `.zip` from [narwhal.at/download](https://narwhal.at/download/latest/) and put
+    `narwhal.exe` anywhere you like. The alpha isn't signed, so when Windows says it protected your PC,
+    choose **More info**, then **Run anyway**.
+
+    Windows is the least tested platform. Please [report](https://tangled.org/rtw.run/narwhal/issues)
+    what goes wrong.
+
+  </TabItem>
+</Tabs>
+
+The install script checks our signature on the release, and the download against it, before it
+installs anything. You can [read it](https://narwhal.at/install.sh) first.
+
+## Sign in
+
+<Steps>
+
+1. Open Narwhal and type your Atmosphere handle, such as `alice.bsky.social`.
+
+2. Your browser opens at your account's own sign-in page. Approve Narwhal there. We never see your
+   password.
+
+3. Back in Narwhal, choose **Add mailbox**. You can enter your email address here; if you leave it
+   empty, Narwhal works it out from your mail.
+
+</Steps>
+
+Your folders and messages appear first, and the message text follows in the background, Inbox first.
+You stay signed in until you sign out, or don't open Narwhal for about six months.
+
+## Update
+
+Narwhal checks for a new version when it starts and every 6 hours, and asks before it installs one. To
+check now, run **Check for updates…** from the [command palette](/docs/commands/).
+
+The first alpha, 0.1.0-alpha.1, can't update itself. Run the install command again to replace it, or on
+Windows download the new `.zip`.
+
+## Uninstall
+
+On macOS and Linux:
+
+```sh
+curl -fsSL https://narwhal.at/install.sh | bash -s -- --uninstall
+```
+
+On Windows, delete `narwhal.exe`.
+
+This leaves your downloaded mail and your sign-in on the computer. To remove those too, run
+**Sign out** in Narwhal before you uninstall.

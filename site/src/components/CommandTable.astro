@@ -1,0 +1,40 @@
+---
+// The built-in commands of one palette group.
+import { bindings, commands } from '../lib/app';
+import Keys from './Keys.astro';
+
+interface Props {
+  group: string;
+}
+const { group } = Astro.props;
+const rows = commands
+  .filter((c) => c.group === group)
+  .map((c) => ({
+    ...c,
+    // The same key may run a command in several places: show it once.
+    keys: [...new Set(bindings.filter((b) => b.run === c.id).map((b) => b.keys))],
+  }));
+if (rows.length === 0) throw new Error(`commands.rs has no group ${group}`);
+---
+
+<table class="app-table">
+  <thead><tr><th>Name</th><th>Id</th><th>Default keys</th></tr></thead>
+  <tbody>
+    {
+      rows.map(({ id, title, arg, keys }) => (
+        <tr>
+          <td>{title}</td>
+          <td><code>{id}</code>{arg && <code class="arg">{arg}</code>}</td>
+          <td>
+            {keys.map((k, i) => (
+              <>
+                {i > 0 && <span class="keys-then"> or </span>}
+                <Keys k={k} />
+              </>
+            ))}
+          </td>
+        </tr>
+      ))
+    }
+  </tbody>
+</table>

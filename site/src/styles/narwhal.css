@@ -1,0 +1,105 @@
+/* The app's colours and type (DESIGN.md) on Starlight's tokens. */
+:root {
+  --sl-font: 'Inter Variable';
+  --sl-content-width: 46rem;
+
+  /* Dark: the night theme. */
+  --sl-color-accent-low: #1a3459;
+  --sl-color-accent: #2b5ea6;
+  --sl-color-accent-high: #8cbaf0;
+  --sl-color-white: #f3f7fd;
+  --sl-color-gray-1: #e4ecf7;
+  --sl-color-gray-2: #c3d2e6;
+  --sl-color-gray-3: #9db4d3;
+  --sl-color-gray-4: #55708f;
+  --sl-color-gray-5: #22344f;
+  --sl-color-gray-6: #16283f;
+  --sl-color-black: #0c1628;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #dcebfb;
+  --sl-color-accent: #1f5fc4;
+  --sl-color-accent-high: #0a3a8a;
+  --sl-color-white: #0e2148;
+  --sl-color-gray-1: #0e2a5c;
+  --sl-color-gray-2: #24406f;
+  --sl-color-gray-3: #4a6a9a;
+  --sl-color-gray-4: #7f97bb;
+  --sl-color-gray-5: #c6d4e8;
+  --sl-color-gray-6: #e8f1fc;
+  --sl-color-gray-7: #f3f8fe;
+  --sl-color-black: #fcfdff;
+}
+
+.site-title img {
+  height: 2.25rem;
+}
+
+/* Key caps */
+.keys {
+  white-space: nowrap;
+}
+.keys kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 0.1em 0.4em;
+  border: 1px solid var(--sl-color-gray-5);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--sl-color-gray-6);
+  color: var(--sl-color-white);
+  font-family: var(--__sl-font);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  text-align: center;
+}
+.keys kbd + kbd {
+  margin-inline-start: 0.2em;
+}
+.keys-then {
+  color: var(--sl-color-gray-3);
+  font-size: 0.8125rem;
+}
+:root:not([data-keys='mac']) .keys-mac,
+:root[data-keys='mac'] .keys-other {
+  display: none;
+}
+
+/* Command and key tables: the same three columns on every one of a page's. */
+.sl-markdown-content table.app-table {
+  display: table;
+  width: 100%;
+  table-layout: fixed;
+}
+.app-table th:nth-child(2) {
+  width: 38%;
+}
+.app-table td {
+  overflow-wrap: anywhere;
+}
+.app-table code.arg {
+  margin-inline-start: 0.35em;
+  background: none;
+  color: var(--sl-color-gray-3);
+  font-style: italic;
+}
+
+.platform-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin-top: 1rem;
+  padding: 0;
+  border: 0;
+  font-size: var(--sl-text-sm);
+}
+.platform-keys legend {
+  float: left;
+  padding: 0;
+  color: var(--sl-color-gray-3);
+}
+/* Without the script there is nothing to switch. */
+:root:not([data-keys]) .platform-keys {
+  display: none;
+}

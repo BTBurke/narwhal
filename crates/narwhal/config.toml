@@ -68,7 +68,7 @@ version = 1
 #   "E" = "archive-read"
 #
 # The palette lists every command with its name and keys; the ids for
-# key bindings and command lists are in docs/commands.md.
+# key bindings and command lists are at https://narwhal.at/docs/commands/.
 
 [keys.global]
 "mod+k" = "command-palette"

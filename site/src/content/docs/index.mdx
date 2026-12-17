@@ -1,0 +1,31 @@
+---
+title: Narwhal
+description: Narwhal is a native, keyboard-driven email client for the Atmosphere.
+template: splash
+hero:
+  tagline: A native, keyboard-driven email client for the Atmosphere.
+  image:
+    file: ../../../../brand/narwhal-mascot.svg
+    alt: ''
+  actions:
+    - text: Install
+      link: /docs/install/
+      icon: right-arrow
+    - text: Keyboard shortcuts
+      link: /docs/keyboard/
+      variant: minimal
+---
+
+import { LinkCard, CardGrid } from '@astrojs/starlight/components';
+
+Narwhal shows the mail in your [comail](https://comail.at) mailbox in a fast desktop app for macOS,
+Linux and Windows. You sign in with your Atmosphere handle, the one you use on Bluesky, and your mail
+downloads to your computer. It's an alpha: expect rough edges, and please
+[tell us about them](https://tangled.org/rtw.run/narwhal/issues).
+
+<CardGrid>
+  <LinkCard title="Commands" href="/docs/commands/" description="Everything Narwhal can do, and how to combine commands into your own." />
+  <LinkCard title="Configuration" href="/docs/configuration/" description="Change the keys and add commands in config.toml." />
+  <LinkCard title="Where your mail lives" href="/docs/where-mail-lives/" description="What is on your computer, what is on your PDS, and what our server sees." />
+  <LinkCard title="Narwhal and the Atmosphere" href="/docs/atmosphere/" description="How your handle, your PDS and comail fit together." />
+</CardGrid>

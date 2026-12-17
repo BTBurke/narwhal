@@ -1,0 +1,39 @@
+---
+// The default keys of one place: a [keys.<place>] table of config.toml.
+import { bindings, commandOf } from '../lib/app';
+import Keys from './Keys.astro';
+
+interface Props {
+  place: string;
+}
+const { place } = Astro.props;
+const rows = new Map<string, { title: string; keys: string[] }>();
+for (const binding of bindings.filter((b) => b.place === place)) {
+  const row = rows.get(binding.run) ?? { title: commandOf(binding).title, keys: [] };
+  row.keys.push(binding.keys);
+  rows.set(binding.run, row);
+}
+if (rows.size === 0) throw new Error(`config.toml binds no keys in ${place}`);
+---
+
+<table class="app-table">
+  <thead><tr><th>Keys</th><th>What it does</th><th>Command</th></tr></thead>
+  <tbody>
+    {
+      [...rows].map(([run, { title, keys }]) => (
+        <tr>
+          <td>
+            {keys.map((k, i) => (
+              <>
+                {i > 0 && <span class="keys-then"> or </span>}
+                <Keys k={k} />
+              </>
+            ))}
+          </td>
+          <td>{title}</td>
+          <td><code>{run}</code></td>
+        </tr>
+      ))
+    }
+  </tbody>
+</table>

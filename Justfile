@@ -30,6 +30,18 @@ tunnel NAME:
 deploy-alpha *ARGS:
     {{in_shell}} scripts/deploy-alpha.sh {{ARGS}}
 
+# Build the docs site (site/) into site/dist; narwhal.at/docs
+docs:
+    {{in_shell}} sh -c 'cd site && pnpm install --frozen-lockfile && ASTRO_TELEMETRY_DISABLED=1 pnpm build'
+
+# Serve the docs site locally, reloading on edits
+docs-dev *ARGS:
+    {{in_shell}} sh -c 'cd site && pnpm install --frozen-lockfile && ASTRO_TELEMETRY_DISABLED=1 pnpm dev "$@"' -- {{ARGS}}
+
+# Build the docs site and put it on the alpha VPS as narwhal.at/docs
+deploy-docs: docs
+    scripts/deploy-docs.sh
+
 # Push main to the GitHub mirror (BTBurke/narwhal), where releases are built
 mirror:
     {{in_shell}} sh -c 'jj bookmark track main --remote github >/dev/null 2>&1; jj git push --remote github --bookmark main'

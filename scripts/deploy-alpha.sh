@@ -79,7 +79,7 @@ ufw allow 80/tcp >/dev/null
 ufw allow 443/tcp >/dev/null
 ufw --force enable >/dev/null
 
-install -d -m 0755 /usr/local/lib/narwhal /usr/local/share/narwhal/www /usr/local/share/narwhal/www/download
+install -d -m 0755 /usr/local/lib/narwhal /usr/local/share/narwhal/www /usr/local/share/narwhal/www/download /usr/local/share/narwhal/www/docs
 # Well-behaved crawlers stay out of the builds.
 printf 'User-agent: *\nDisallow: /download/\n' > /usr/local/share/narwhal/www/robots.txt
 
@@ -140,6 +140,32 @@ $WWW {
 	header @immutable Cache-Control "public, max-age=31536000, immutable"
 	@fresh path /install.sh /robots.txt /og.png /download/LATEST /download/latest/* /download/
 	header @fresh Cache-Control "public, max-age=300"
+	# The docs site, put here by scripts/deploy-docs.sh. Files in _astro/ are
+	# named by their content; the rest change with a deploy.
+	@docs_hashed path /docs/_astro/*
+	header @docs_hashed Cache-Control "public, max-age=31536000, immutable"
+	@docs_fresh {
+		path /docs/*
+		not path /docs/_astro/*
+	}
+	header @docs_fresh Cache-Control "public, max-age=300"
+	redir /docs /docs/ 308
+	handle /docs/* {
+		root * /usr/local/share/narwhal/www
+		file_server
+	}
+	handle_errors {
+		@docs_missing {
+			path /docs/*
+			expression {err.status_code} == 404
+		}
+		handle @docs_missing {
+			header Cache-Control "no-store"
+			root * /usr/local/share/narwhal/www
+			rewrite * /docs/404.html
+			file_server
+		}
+	}
 	handle /robots.txt {
 		root * /usr/local/share/narwhal/www
 		file_server
@@ -163,7 +189,7 @@ $WWW {
 		root * /usr/local/share/narwhal/www
 		file_server browse
 	}
-	# No site yet: the canonical repository.
+	# No home page yet: the canonical repository.
 	handle {
 		redir https://tangled.org/rtw.run/narwhal 302
 	}

@@ -45,6 +45,9 @@ in
     zstd
     # `just tunnel`: the sign-in server's stable public hostname for OAuth.
     cloudflared
+    # `just docs`: the docs site (site/).
+    nodejs
+    pnpm
   ] ++ lib.optionals stdenv.isLinux [
     # `just deploy-alpha`: zig is the C compiler and linker for the musl
     # build (ring and the bundled SQLite have C parts).

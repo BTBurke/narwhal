@@ -23,6 +23,12 @@ in `target/deploy` (zig compiles the C parts), then as root over SSH:
   plain text, so a browser shows it), lists the release builds at `/download/`, and sends everything
   else to the canonical repository on tangled. `mail.narwhal.at` is only the server.
 
+`just deploy-docs` builds the docs site (`site/`, Astro and Starlight) and rsyncs it to
+`narwhal.at/docs/` (`scripts/deploy-docs.sh`). Its command and key tables are read from
+`crates/narwhal/src/commands.rs` and `crates/narwhal/config.toml` when it builds, so deploy it after a
+release that changes either, not before: the site describes the released app. Caddy's route for it
+comes from `just deploy-alpha`.
+
 `--skip-build` reinstalls the last build. `NARWHAL_DEPLOY_HOST` (an IP before DNS exists),
 `NARWHAL_DEPLOY_KEY` (default `~/.ssh/narwhal-alpha`), `NARWHAL_PUBLIC_URL` and `NARWHAL_WWW_HOST`
 (default `narwhal.at`) override the defaults. The host key is pinned on first contact in `~/.ssh/known_hosts.narwhal-alpha`.

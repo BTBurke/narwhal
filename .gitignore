@@ -23,3 +23,7 @@ testdata/
 
 # Python
 __pycache__/
+
+# The docs site's build output
+/site/dist/
+/site/.astro/

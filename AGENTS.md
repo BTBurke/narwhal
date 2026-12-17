@@ -16,6 +16,10 @@ design changes.
 | `crates/update` | the app's updater: signed release files, download, replacing the installed app |
 | `crates/fixtures` | synthetic mailboxes and `.eml` import |
 
+`site/` is the user docs, narwhal.at/docs (Astro + Starlight; `just docs`, `just docs-dev`). Its command
+and key tables come from `crates/narwhal/src/commands.rs` and `config.toml` at build time; the prose is
+by hand, so update it when what it describes changes.
+
 ## Building and testing
 
 Everything runs inside the devenv shell (`just` recipes enter it when needed).

@@ -73,6 +73,8 @@ macro_rules! define_commands {
     (@arg $arg:ident) => { ArgKind::$arg };
 }
 
+// The docs site reads this list for its command tables (site/src/lib/app.ts):
+// one command a line, in this form.
 define_commands! {
     "Messages" {
         Reply "reply" "Reply";
@@ -308,17 +310,6 @@ mod tests {
             );
             assert!(COMMANDS[i + 1..].iter().all(|b| b.name != a.name));
             assert_eq!(Cmd::by_name(a.name), Some(a.cmd));
-        }
-    }
-
-    /// The palette shows names, not ids, so docs/commands.md is where users
-    /// find the ids for their bindings: every command has a row there.
-    #[test]
-    fn every_command_is_documented() {
-        let doc = include_str!("../../../docs/commands.md");
-        for spec in COMMANDS {
-            let row = format!("| `{}` | {} |", spec.name, spec.title);
-            assert!(doc.contains(&row), "docs/commands.md lacks: {row}");
         }
     }
 

@@ -1,0 +1,22 @@
+---
+// Switches every key on the site between the Mac's names and the others'.
+---
+
+<fieldset class="platform-keys not-content">
+  <legend>Show keys for</legend>
+  <label><input type="radio" name="platform-keys" value="mac" /> Mac</label>
+  <label><input type="radio" name="platform-keys" value="other" /> Linux and Windows</label>
+</fieldset>
+
+<script>
+  const root = document.documentElement;
+  for (const input of document.querySelectorAll<HTMLInputElement>('.platform-keys input')) {
+    input.checked = input.value === root.dataset.keys;
+    input.addEventListener('change', () => {
+      root.dataset.keys = input.value;
+      try {
+        localStorage.setItem('narwhal-keys', input.value);
+      } catch {}
+    });
+  }
+</script>

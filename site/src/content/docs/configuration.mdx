@@ -1,0 +1,95 @@
+---
+title: Configuration
+description: Change Narwhal's keys and add your own commands in config.toml.
+---
+
+import Keys from '../../components/Keys.astro';
+
+Narwhal's keys and your own commands live in a text file called `config.toml`. It doesn't exist until
+you make it, and it only needs what you want to change.
+
+| | Where `config.toml` goes |
+|---|---|
+| macOS | `~/Library/Application Support/narwhal/config.toml` |
+| Linux | `~/.config/narwhal/config.toml` |
+| Windows | `%APPDATA%\narwhal\config.toml` |
+
+After you edit it, run **Reload settings** from the palette (<Keys k="mod+k" />). If something in the
+file is wrong, Narwhal says what, and still uses the rest.
+
+For row spacing and the light or dark theme you don't need the file: use the **View** menu at the
+bottom of the window. Text size has [its own keys](/docs/keyboard/#anywhere).
+
+## Keys
+
+Bind a key by naming a [command](/docs/commands/) in the table for the place it should work:
+
+```toml
+[keys.mail]
+"e" = "move-to-archive"
+"g p" = "go-to-folder Projects/Atmosphere"
+
+[keys.message-list]
+"ctrl+shift+s" = ["report-spam", "permanent-delete"]
+
+[keys.global]
+"mod+shift+l" = "none"
+```
+
+A list runs its commands in order on the same messages, even when a step moves them. So the third
+binding reports the selected messages as spam, then deletes them. `"none"` removes a key.
+
+### Places
+
+| Table | Where its keys work |
+|---|---|
+| `[keys.global]` | anywhere, even while you're typing, so use a modifier |
+| `[keys.mail]` | the folders, the message list and an open message, when you aren't typing |
+| `[keys.folder-list]` | the folder list |
+| `[keys.message-list]` | the message list |
+| `[keys.message-view]` | an open message, in the reading pane or its own window |
+| `[keys.search]` | the search box |
+| `[keys.compose]` | a compose window |
+
+You can also bind keys in one field of a compose window, with `[keys.compose.to]`, `cc`, `bcc`,
+`subject` or `body`.
+
+When two tables bind the same key, the more specific place wins: `message-list` over `mail`, and
+`mail` over `global`. A key you bind also replaces Narwhal's own binding for it in any place inside
+yours.
+
+### Writing keys
+
+- Modifiers are `ctrl`, `alt`, `shift`, `super` and `mod`, joined with `+`. `mod` is Cmd on a Mac and
+  Ctrl elsewhere.
+- A capital letter means Shift: `"G"` is the same as `"shift+g"`.
+- A space makes a sequence: `"g i"` is G, then I.
+- Other keys go by name: `enter`, `space`, `tab`, `escape`, `delete`, `backspace`, `up`, `down`,
+  `left`, `right`, `home`, `end`, `pageup`, `pagedown`.
+- Put quotes around the key. One with a backslash needs single quotes: `'mod+\'`.
+
+## Your own commands
+
+Give a list of commands a name, and it works like a built-in one: it's in the palette, you can bind it
+to a key, and other commands can use it.
+
+```toml
+[commands.archive-read]
+title = "Mark read and archive"
+run = ["mark-read", "move-to-archive"]
+
+[keys.mail]
+"E" = "archive-read"
+```
+
+The name uses letters, digits, `-` and `_`, and can't be a built-in command's id. `title` is what the
+palette shows; without it, Narwhal uses the name.
+
+## Your email address
+
+Narwhal works out your address from your mail. If it gets it wrong, for example because you use
+aliases, set it at the top of the file, above any `[table]`:
+
+```toml
+address = "you@example.com"
+```
