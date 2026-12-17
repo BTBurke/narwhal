@@ -142,3 +142,18 @@ impl LayoutState {
 pub fn px_f32(p: Pixels) -> f32 {
     f32::from(p)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LayoutState;
+
+    #[test]
+    fn a_file_with_only_the_window_keeps_the_other_defaults() {
+        // What `scripts/a11y-tree.py gate` writes, for a maximized window.
+        let text =
+            r#"{"window": {"x": 0, "y": 0, "width": 1600, "height": 1000, "maximized": true}}"#;
+        let state: LayoutState = serde_json::from_str(text).expect("parses");
+        assert!(state.window.is_some_and(|w| w.maximized));
+        assert_eq!(state.text_scale, LayoutState::default().text_scale);
+    }
+}

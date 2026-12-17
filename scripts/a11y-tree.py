@@ -21,6 +21,7 @@ Run from the devenv shell (it provides pygobject and the Atspi typelib);
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import tempfile
@@ -300,6 +301,13 @@ def gate(binary: str, timeout: float) -> int:
     env.pop("WAYLAND_DISPLAY", None)  # X11, so xdotool can target the window
     with tempfile.TemporaryDirectory(prefix="a11y-gate-") as cfg:
         env["XDG_CONFIG_HOME"] = cfg  # never touch the user's layout or settings
+        # Ask for a maximized window: a narrow one has no reading pane (the
+        # message opens in a window of its own), and a tiling compositor
+        # may hand a new window half the screen.
+        os.makedirs(os.path.join(cfg, "narwhal"))
+        with open(os.path.join(cfg, "narwhal", "layout.json"), "w") as f:
+            json.dump({"window": {"x": 0, "y": 0, "width": 1600, "height": 1000,
+                                  "maximized": True}}, f)
         proc = subprocess.Popen([binary], env=env)
         try:
             report = Report()
@@ -307,13 +315,26 @@ def gate(binary: str, timeout: float) -> int:
             time.sleep(1.5)
             win = subprocess.run(["xdotool", "search", "--sync", "--pid", str(proc.pid)],
                                  capture_output=True, text=True).stdout.split()
+            root = None
             if win:
-                # Open the first message, so the list has a selection and
-                # the reader a message.
+                # Open a message, so the list has a selection and the reader
+                # a message. A key sent right after activation can be lost,
+                # so send it again until a row is selected.
                 subprocess.run(["xdotool", "windowactivate", "--sync", win[-1]], check=False)
-                subprocess.run(["xdotool", "key", "--window", win[-1], "j"], check=False)
-                time.sleep(1.0)
-            run_checks(build(find_app(proc.pid, None, timeout)), DEFAULT_SURFACES, report)
+                for _ in range(5):
+                    subprocess.run(["xdotool", "key", "--window", win[-1], "j"], check=False)
+                    time.sleep(1.0)
+                    root = build(find_app(proc.pid, None, timeout))
+                    if any("selected" in n.states
+                           for n in by_role(root, Atspi.Role.LIST_ITEM)):
+                        break
+                else:
+                    report.add("setup", False, "pressing j never selected a message")
+            root = root or build(find_app(proc.pid, None, timeout))
+            if not by_role(root, Atspi.Role.DOCUMENT_FRAME):
+                report.add("setup", None, "no reading pane: is the window too narrow "
+                           "for three panes? (the reader checks below will fail)")
+            run_checks(root, DEFAULT_SURFACES, report)
 
             if win:
                 subprocess.run(["xdotool", "key", "--window", win[-1], "ctrl+k"], check=False)
