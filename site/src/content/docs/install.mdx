@@ -5,8 +5,8 @@ description: Install Narwhal on macOS, Linux or Windows, sign in, and keep it up
 
 import { Tabs, TabItem, Steps } from '@astrojs/starlight/components';
 
-You need an Atmosphere account with a [comail](https://comail.at) mailbox. Narwhal can't read other
-kinds of mailbox yet.
+**This is alpha software.**  You need an Atmosphere account with a [comail.at](https://comail.at) mailbox. Narwhal can't read other
+kinds of mailbox yet, but it's coming soon.
 
 <Tabs syncKey="os">
   <TabItem label="macOS">
@@ -50,8 +50,8 @@ kinds of mailbox yet.
   </TabItem>
 </Tabs>
 
-The install script checks our signature on the release, and the download against it, before it
-installs anything. You can [read it](https://narwhal.at/install.sh) first.
+The install script checks our signature on the release before it
+installs anything. You should [read it](https://narwhal.at/install.sh) first.
 
 ## Sign in
 
@@ -59,24 +59,20 @@ installs anything. You can [read it](https://narwhal.at/install.sh) first.
 
 1. Open Narwhal and type your Atmosphere handle, such as `alice.bsky.social`.
 
-2. Your browser opens at your account's own sign-in page. Approve Narwhal there. We never see your
+2. Your browser opens at your account host's own sign-in page. Approve Narwhal there. We never see your
    password.
 
-3. Back in Narwhal, choose **Add mailbox**. You can enter your email address here; if you leave it
+3. Back in Narwhal, we will look for your comail.at email account data. You can enter your email address here; if you leave it
    empty, Narwhal works it out from your mail.
 
 </Steps>
 
-Your folders and messages appear first, and the message text follows in the background, Inbox first.
-You stay signed in until you sign out, or don't open Narwhal for about six months.
+Your folders and messages are stored locally on your computer and any changes are synced with your Atmosphere account.
 
 ## Update
 
 Narwhal checks for a new version when it starts and every 6 hours, and asks before it installs one. To
 check now, run **Check for updates…** from the [command palette](/docs/commands/).
-
-The first alpha, 0.1.0-alpha.1, can't update itself. Run the install command again to replace it, or on
-Windows download the new `.zip`.
 
 ## If Narwhal doesn't start on Linux
 

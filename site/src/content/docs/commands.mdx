@@ -6,23 +6,22 @@ description: The command palette, and every command Narwhal has.
 import CommandTable from '../../components/CommandTable.astro';
 import Keys from '../../components/Keys.astro';
 
-Everything you can do from the keyboard in Narwhal is a command. You can run one from the palette,
-with a key, or as a step in a command of your own.
+Everything you can do in Narwhal is a command. You can run one from the command palette,
+assign it to a keyboard shortcut, or use it as a step in a command of your own.
 
 ## The command palette
 
-Press <Keys k="mod+k" /> anywhere, or <Keys k=":" /> when you aren't typing. Type part of a command's
+Press <Keys k="mod+k" /> or <Keys k="ctrl+shift+p" /> anywhere, or <Keys k=":" /> when you aren't typing an email. Type part of a command's
 name, then press <Keys k="enter" />. The palette shows each command's key beside it, so it's also
 where to learn the shortcuts.
 
 Message commands act on the selected messages. Select several with <Keys k="x" />, or
 with <Keys k="J" /> and <Keys k="K" />.
 
-## Ids and arguments
+## Commands and arguments
 
-Each command has an id, such as `move-to-archive`. You use it in
-[`config.toml`](/docs/configuration/) to bind a key or build your own command. The palette finds
-commands by id too.
+Each command has a name, such as `move-to-archive`. You can bind a key to these commands in
+[`config.toml`](/docs/configuration/) or build your own command by chaining a few commands together.
 
 Some commands take an argument, which goes after a space:
 

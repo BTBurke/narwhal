@@ -5,22 +5,28 @@ description: Change Narwhal's keys and add your own commands in config.toml.
 
 import Keys from '../../components/Keys.astro';
 
-Narwhal's keys and your own commands live in a text file called `config.toml`. It doesn't exist until
-you make it, and it only needs what you want to change.
+You can change Narwhal's keyboard shortcuts and add your own commands in `config.toml`. It doesn't exist until
+you make it, and it only needs entries for what you want to change.  Anything you don't set yourself will stay as the default.
 
-| | Where `config.toml` goes |
+These config settings are synced to your Atmosphere account. So if you log in to Narwhal from a different computer, everything remains the same.
+
+| | Where `config.toml` lives |
 |---|---|
 | macOS | `~/Library/Application Support/narwhal/config.toml` |
 | Linux | `~/.config/narwhal/config.toml` |
 | Windows | `%APPDATA%\narwhal\config.toml` |
 
 After you edit it, run **Reload settings** from the palette (<Keys k="mod+k" />). If something in the
-file is wrong, Narwhal says what, and still uses the rest.
+file is wrong, Narwhal will explain, but still uses the rest.
 
 For row spacing and the light or dark theme you don't need the file: use the **View** menu at the
 bottom of the window. Text size has [its own keys](/docs/keyboard/#anywhere).
 
 ## Keys
+
+Keyboard shortcuts can change depending on where you are in the app, such as in the folder pane, the message list, or the mail view (reading pane.)
+
+When you're moving around the app, the pane that's focused is highlighted with a yellow bar at the top.
 
 Bind a key by naming a [command](/docs/commands/) in the table for the place it should work:
 
@@ -70,7 +76,7 @@ yours.
 
 ## Your own commands
 
-Give a list of commands a name, and it works like a built-in one: it's in the palette, you can bind it
+Give a list of commands a name, and it works like a built-in one: it shows up in the command palette, you can bind it
 to a key, and other commands can use it.
 
 ```toml
@@ -83,7 +89,7 @@ run = ["mark-read", "move-to-archive"]
 ```
 
 The name uses letters, digits, `-` and `_`, and can't be a built-in command's id. `title` is what the
-palette shows; without it, Narwhal uses the name.
+palette will show; without it, Narwhal uses the name.
 
 ## Your email address
 

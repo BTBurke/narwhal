@@ -3,7 +3,9 @@ title: Roadmap
 description: What works in Narwhal today, and what we plan to add.
 ---
 
-Narwhal is an alpha. This is what works today and where it's going. The order isn't a schedule.
+Narwhal is alpha software, which means its young, not rigorously tested, and still in active development.  You shouldn't rely on it for anything mission critical.
+
+Here is what works today and where it's going.
 
 ✅ works · ⚠️ works, with the limits in the notes · empty: not yet
 
@@ -11,12 +13,12 @@ Narwhal is an alpha. This is what works today and where it's going. The order is
 
 | | Feature | Notes |
 |:-:|---|---|
-| ✅ | Read/write a comail.at inbox | Read, star, move, delete |
+| ✅ | Read/write a comail.at inbox | Basic email operations |
 | ⚠️ | Send from your comail.at address | Delivery can be slow |
 | | JMAP accounts, such as Fastmail | |
-| | IMAP accounts | |
+| | IMAP accounts, such as Gmail, Outlook | |
 | | Several mail accounts at once | |
-| | One inbox for all accounts | |
+| | One unified inbox for all accounts | |
 
 ## Reading and organizing
 
@@ -26,15 +28,15 @@ Narwhal is an alpha. This is what works today and where it's going. The order is
 | ✅ | Search | Sender, subject and text, with filters such as `from:` and `is:unread` |
 | ✅ | Open messages in their own windows | |
 | ✅ | Remote images only when you ask | |
-| ⚠️ | HTML mail | Shown as simplified text with images, not the sender's layout |
-| | Save attachments | You can see what is attached, but not download it |
-| | Conversations | Each message is listed by itself |
+| ⚠️ | HTML mail | Shown as simplified text with images in "reader view" style, not the sender's layout |
+| | Save attachments | |
+| | Threaded Conversations | Each message is listed by itself |
 
 ## Writing
 
 | | Feature | Notes |
 |:-:|---|---|
-| ✅ | New messages, replies and forwards | Plain text or Markdown |
+| ✅ | New messages, replies, and forwards | Plain text or Markdown |
 | ✅ | Attach files | 10 MB for the whole message |
 | | Drafts | |
 
@@ -42,11 +44,28 @@ Narwhal is an alpha. This is what works today and where it's going. The order is
 
 | | Feature | Notes |
 |:-:|---|---|
-| ✅ | Change any key | In [`config.toml`](/docs/configuration/) |
-| ✅ | Your own commands | |
+| ✅ | Keyboard shortcuts | In [`config.toml`](/docs/configuration/) |
+| ✅ | Define your own commands | |
 | ✅ | Light and dark themes | |
-| | Your own themes | |
-| | The same settings on every computer | Through your Atmosphere account |
+| ⚠️ | Your own themes | Built, but not ready for primetime |
+| | The same settings on every computer | Synced through your Atmosphere account |
+
+## Contacts
+
+| | Feature | Notes |
+|:-:|---|---|
+| | Create/edit contacts |  |
+| | Define group email lists | |
+| | Atmosphere groups | |
+
+## Calendar
+
+| | Feature | Notes |
+|:-:|---|---|
+| | Daily/Weekly/Monthly calendar view |  |
+| | Send/accept invites | |
+| | Read/write atproto event lexicons | |
+| | Reminders | |
 
 ## Platforms
 
@@ -54,8 +73,9 @@ Narwhal is an alpha. This is what works today and where it's going. The order is
 |:-:|---|---|
 | ⚠️ | macOS | Apple silicon only, not notarized by Apple |
 | ✅ | Linux | x86_64 |
-| ⚠️ | Windows | Hardly tested |
+| ⚠️ | Windows | Needs testers! |
 | ⚠️ | Updates from inside the app | Not tested on macOS and Windows yet |
 | | Nix flake | |
+| | iOS/Android | Maybe? |
 
-Is something missing? [Open an issue](https://tangled.org/rtw.run/narwhal/issues).
+Have ideas? [Open an issue](https://tangled.org/rtw.run/narwhal/issues).
