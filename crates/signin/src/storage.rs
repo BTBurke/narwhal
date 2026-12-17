@@ -175,13 +175,13 @@ impl Storage for KeyringStorage {
     }
 }
 
-/// A file per account, for machines without an OS keyring (headless
-/// development servers, CI): one `session.json`, created `0600`, in the
+/// A file per account, for machines without an OS keyring (a Linux desktop
+/// with no Secret Service, headless development servers, CI): one `session.json`, created `0600`, in the
 /// account's own directory under the root given to [`FileStorage::new`].
 ///
-/// This is the `--store file` option of the `mailsync` CLI, documented as a
-/// development facility only: the OS keyring is the default, and file storage
-/// leaves the DPoP key and both tokens in a plain file on disk.
+/// The OS keyring is the default: file storage leaves the DPoP key and both
+/// tokens in a plain file on disk. The app uses it only when Linux has no
+/// keyring, or when told to (`MAIL_SIGNIN_STORE=file`).
 pub struct FileStorage {
     root: PathBuf,
 }
@@ -195,6 +195,11 @@ impl FileStorage {
     /// The directory one account's session lives in.
     pub fn account_dir(&self, account: &str) -> PathBuf {
         self.root.join(file_name(account))
+    }
+
+    /// Whether the account has a file here, readable or not.
+    pub fn holds(&self, account: &str) -> bool {
+        self.path(account).exists()
     }
 
     fn path(&self, account: &str) -> PathBuf {

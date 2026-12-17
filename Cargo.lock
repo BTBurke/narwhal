@@ -5201,6 +5201,7 @@ dependencies = [
  "tracing",
  "update",
  "uuid",
+ "zbus 5.19.0",
 ]
 
 [[package]]

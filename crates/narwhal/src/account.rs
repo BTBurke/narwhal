@@ -14,7 +14,7 @@
 //! Nothing here logs a token, key, record value or body: only counts, CIDs
 //! and short reasons.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,6 +31,33 @@ use crate::projection::Projection;
 use crate::store_dialog::OpenFailure;
 
 const DEFAULT_ACCOUNT: &str = "default";
+
+/// Where the sign-in is kept when `MAIL_SIGNIN_STORE` doesn't say: the OS
+/// keyring, which macOS and Windows always have.
+#[cfg(not(target_os = "linux"))]
+fn default_storage(_: &Path) -> Arc<dyn Storage> {
+    Arc::new(KeyringStorage::new())
+}
+
+/// Where the sign-in is kept when `MAIL_SIGNIN_STORE` doesn't say: the
+/// keyring, or a private file on a desktop without one.
+#[cfg(target_os = "linux")]
+fn default_storage(accounts_dir: &Path) -> Arc<dyn Storage> {
+    let file = FileStorage::new(accounts_dir);
+    if keep_in_file(&file, crate::linux_desktop::has_keyring) {
+        info!("the sign-in is kept in a file, not a keyring");
+        Arc::new(file)
+    } else {
+        Arc::new(KeyringStorage::new())
+    }
+}
+
+/// A sign-in already in the file stays there, so a keyring installed later
+/// doesn't sign the user out; signing out and in again moves it.
+#[cfg(target_os = "linux")]
+fn keep_in_file(file: &FileStorage, has_keyring: impl FnOnce() -> bool) -> bool {
+    file.holds(DEFAULT_ACCOUNT) || !has_keyring()
+}
 
 /// What the worker thread tells the app.
 #[derive(Debug)]
@@ -75,7 +102,7 @@ impl Config {
                 warn!("MAIL_SIGNIN_STORE must be `keyring` or `file`");
                 return None;
             }
-            Err(_) => Arc::new(KeyringStorage::new()),
+            Err(_) => default_storage(&accounts_dir),
         };
         match SignIn::new(server, storage) {
             Ok(sign_in) => Some(Config {
@@ -1286,5 +1313,22 @@ mod tests {
         assert_eq!(store.me().email, "me@comail.at");
         let inbox = store.mailbox_by_role(MailboxRole::Inbox).id;
         assert_eq!(store.messages_in(inbox).len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_a_keyring_the_sign_in_goes_in_a_file_and_stays_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = FileStorage::new(dir.path());
+        assert!(!keep_in_file(&file, || true));
+        assert!(keep_in_file(&file, || false));
+
+        let session = file.account_dir(DEFAULT_ACCOUNT);
+        std::fs::create_dir_all(&session).unwrap();
+        std::fs::write(session.join("session.json"), "{}").unwrap();
+        assert!(keep_in_file(&file, || true));
+
+        file.delete(DEFAULT_ACCOUNT).unwrap();
+        assert!(!keep_in_file(&file, || true));
     }
 }

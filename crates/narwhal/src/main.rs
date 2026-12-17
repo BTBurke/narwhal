@@ -21,6 +21,8 @@ mod empty_trash_dialog;
 mod identity;
 mod keymap;
 mod layout_state;
+#[cfg(target_os = "linux")]
+mod linux_desktop;
 mod mail_body;
 mod message_list;
 mod message_window;
@@ -277,9 +279,26 @@ fn main() {
                     )
                 })
             })
-            .expect("failed to open window");
+            .unwrap_or_else(|error| no_window(&error));
             cx.activate(true);
         });
+}
+
+/// The main window couldn't be opened, so say why where the user may see it
+/// and quit. On Linux that is nearly always a missing or broken graphics
+/// driver, and a launch from the app menu shows no terminal.
+fn no_window(error: &anyhow::Error) -> ! {
+    tracing::error!(error = %format!("{error:#}"), "the window could not be opened");
+    let help = if cfg!(target_os = "linux") {
+        "It needs a working Vulkan graphics driver. \
+         What to install: https://narwhal.at/docs/install/#if-narwhal-doesnt-start-on-linux"
+    } else {
+        "Please report it: https://tangled.org/rtw.run/narwhal/issues"
+    };
+    eprintln!("narwhal: could not open a window: {error:#}\n{help}");
+    #[cfg(target_os = "linux")]
+    linux_desktop::notify("Narwhal couldn’t open its window", help);
+    std::process::exit(1)
 }
 
 fn debug_enabled() -> bool {

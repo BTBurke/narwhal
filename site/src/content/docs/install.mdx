@@ -31,14 +31,12 @@ kinds of mailbox yet.
     curl -fsSL https://narwhal.at/install.sh | bash
     ```
 
-    This puts `narwhal` in `~/.local/bin` and adds it to your app menu. It needs:
+    This puts `narwhal` in `~/.local/bin` and adds it to your app menu. It needs glibc 2.35 or newer
+    (Ubuntu 22.04, Debian 12, Fedora 36 or later), a Vulkan driver, and Wayland or X11. The installer
+    checks, and tells you [what to do](#if-narwhal-doesnt-start-on-linux) if something is missing.
 
-    - glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later)
-    - a Vulkan driver (Mesa is fine), and Wayland or X11
-    - a keyring, such as GNOME Keyring or KWallet, to keep your sign-in
-
-    Without a keyring, start Narwhal with `MAIL_SIGNIN_STORE=file` to keep the sign-in in a private file
-    instead.
+    Narwhal keeps your sign-in in your keyring, such as GNOME Keyring or KWallet. If you don't have one,
+    it uses a file that only your user can read.
 
   </TabItem>
   <TabItem label="Windows">
@@ -79,6 +77,25 @@ check now, run **Check for updates…** from the [command palette](/docs/command
 
 The first alpha, 0.1.0-alpha.1, can't update itself. Run the install command again to replace it, or on
 Windows download the new `.zip`.
+
+## If Narwhal doesn't start on Linux
+
+**No Vulkan driver.** Narwhal draws with Vulkan, and can't open its window without a driver for it. For
+AMD and Intel graphics, install Mesa's:
+
+| | |
+|---|---|
+| Debian, Ubuntu | `sudo apt install libvulkan1 mesa-vulkan-drivers` |
+| Fedora | `sudo dnf install vulkan-loader mesa-vulkan-drivers` |
+| Arch | `sudo pacman -S vulkan-icd-loader vulkan-radeon`, or `vulkan-intel` |
+
+For NVIDIA, install NVIDIA's own driver from your distribution. To check, run `vulkaninfo --summary`
+(from the `vulkan-tools` package): it should list your graphics card.
+
+**glibc is too old.** glibc is part of the system, so the fix is a newer release of your distribution.
+Distributions that don't use glibc, such as Alpine, can't run this build.
+
+For anything else, the log is in `~/.local/share/narwhal/logs`.
 
 ## Uninstall
 

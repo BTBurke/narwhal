@@ -85,7 +85,9 @@ way.
 
 Our server is an atproto-profile OAuth authorization server: pushed authorization requests, PKCE,
 DPoP-bound tokens, nonces. The app signs in to it as a public native client with a loopback
-redirect (`http://127.0.0.1:<port>/callback`). Its DPoP key lives in the OS keyring.
+redirect (`http://127.0.0.1:<port>/callback`). Its DPoP key lives in the OS keyring
+(on a Linux desktop without a Secret Service, in a `0600` file: `default_storage` in
+`crates/narwhal/src/account.rs`; `MAIL_SIGNIN_STORE` overrides).
 
 So the app talks to our server the way any atproto app talks to a PDS, with the same OAuth client
 code. The server answers the XRPC methods the app needs under their usual names

@@ -27,7 +27,8 @@ stays where it is.
 You sign in on your PDS's own page in your browser, so Narwhal never sees your password. Your PDS asks
 you to approve what Narwhal may do: read your mailbox, and make changes to it.
 
-Narwhal keeps your sign-in in your system's keychain or keyring. **Sign out** removes it, and your
+Narwhal keeps your sign-in in your system's keychain or keyring, or in a private file on Linux without a
+keyring. **Sign out** removes it, and your
 downloaded mail, from the computer. To end Narwhal's access altogether, for example because you lost the
 computer, remove Narwhal on your PDS's account page.
 
