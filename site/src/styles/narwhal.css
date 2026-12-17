@@ -36,6 +36,12 @@
   height: 2.25rem;
 }
 
+/* The wordmark's face, as on the sign-in screen. */
+.hero h1 {
+  font-family: 'Fredoka', var(--__sl-font);
+  font-weight: 700;
+}
+
 /* Key caps */
 .keys {
   white-space: nowrap;
@@ -102,4 +108,17 @@
 /* Without the script there is nothing to switch. */
 :root:not([data-keys]) .platform-keys {
   display: none;
+}
+
+/* Roadmap: the same columns in every table, the mark's as narrow as it is. */
+.sl-markdown-content table:has(th:first-child[style*='center']:empty) {
+  display: table;
+  width: 100%;
+  table-layout: fixed;
+}
+table:has(th:first-child[style*='center']:empty) th:first-child {
+  width: 2.5rem;
+}
+table:has(th:first-child[style*='center']:empty) th:nth-child(2) {
+  width: 42%;
 }
