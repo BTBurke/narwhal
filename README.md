@@ -4,12 +4,11 @@ A fast, native, and extensible email client for the [Atmosphere](https://narwhal
 
 ![Narwhal's main window: folders on the left, the message list in the middle, and an open newsletter on the right](docs/images/screenshot.png)
 
-Narwhal is a keyboard-driven desktop app for macOS, Linux and Windows, written in Rust. You sign in with
-your Atmosphere handle, the one you use on Bluesky, and your mail downloads to your computer.
+Narwhal is an email client for macOS, Linux and Windows, written in Rust and designed for speed and extensibility. You sign in with your Atmosphere handle.  It currently supports [comail.at](https://comail.at) accounts, an atproto-native email service.  Support for traditional email providers like Fastmail, Gmail, and Outlook is comming soon.
 
-It's an alpha: expect rough edges, and please
-[tell us about them](https://tangled.org/rtw.run/narwhal/issues). Currently, we support
-[comail.at](https://comail.at) email accounts. The [roadmap](https://narwhal.at/docs/roadmap/) has what
+This is **alpha software**: expect rough edges, and please [file issues](https://tangled.org/rtw.run/narwhal/issues).
+
+The [roadmap](https://narwhal.at/docs/roadmap/) gives an overview of what
 works today and what's coming.
 
 ## Install
@@ -101,7 +100,7 @@ With [devenv](https://devenv.sh) installed:
 devenv shell -- just dev
 ```
 
-This opens Narwhal with made-up mail, so you don't need an account. The first build takes a while.
+This opens Narwhal with synthetic mail, so you don't need an account. The first build takes a while.
 `devenv shell -- just` lists the other recipes, and the design docs are in [`docs/`](docs/).
 
 ## License
