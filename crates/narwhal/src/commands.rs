@@ -51,6 +51,8 @@ pub enum ArgKind {
     Theme,
     /// An Atmosphere handle, `alice.example.com`.
     Handle,
+    /// A mail account's address, `alice@example.com`. Case doesn't matter.
+    Account,
 }
 
 macro_rules! define_commands {
@@ -144,7 +146,7 @@ define_commands! {
     "Account" {
         SignIn "sign-in" "Sign in…" arg Handle;
         SignOut "sign-out" "Sign out";
-        SwitchAccount "switch-account" "Switch mail account";
+        SwitchAccount "switch-account" "Switch mail account…" arg Account;
         SendReport "send-report" "Send a report…";
     }
     "App" {

@@ -101,7 +101,7 @@ Without one, the palette asks for it.
 |---|---|---|
 | `sign-in` | Sign in… | a handle |
 | `sign-out` | Sign out |  |
-| `switch-account` | Switch mail account |  |
+| `switch-account` | Switch mail account… | a mail account's address |
 | `send-report` | Send a report… |  |
 
 ## App

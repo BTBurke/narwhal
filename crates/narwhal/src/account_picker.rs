@@ -9,8 +9,10 @@
 //!
 //! Like the view settings menu, the open menu sits over the window on a
 //! transparent layer that closes it on any click outside; Escape closes it
-//! too. The row or the `switch-account` command opens it, and it takes the
-//! keyboard (`popup_menu.rs`).
+//! too. It takes the keyboard while open (`popup_menu.rs`).
+//!
+//! From the keyboard, `switch-account` picks from the same accounts in the
+//! palette, as `go-to-folder` does folders, or takes an address.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -24,16 +26,19 @@ use crate::theme::{ActiveTokens as _, TextRole as _};
 const MENU_WIDTH: f32 = 280.;
 
 /// One mail account as the picker shows it.
-struct MailAccount {
-    address: SharedString,
+pub(crate) struct MailAccount {
+    /// What `switch-account` takes: the bare address.
+    pub(crate) address: String,
+    /// The address as shown, which may say it's a guess or unknown.
+    pub(crate) label: SharedString,
     /// What kind of account: "comail", or the demo.
-    kind: &'static str,
+    pub(crate) kind: &'static str,
     hue: f32,
 }
 
 impl Shell {
-    /// The picker's row and the `switch-account` command: open the menu
-    /// and take the keyboard, or close it.
+    /// A press on the picker's row: open the menu and take the keyboard, or
+    /// close it.
     pub(crate) fn toggle_account_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.account_menu_open {
             self.close_account_menu(window, cx);
@@ -74,19 +79,41 @@ impl Shell {
                 self.menu_cursor = popup_menu::step(self.menu_cursor, by, len);
                 cx.notify();
             }
-            // One account for now, and it's the current one: picking it,
-            // like Escape, just closes the menu.
-            MenuKey::Pick | MenuKey::Close => self.close_account_menu(window, cx),
+            MenuKey::Pick => self.pick_account(self.menu_cursor, window, cx),
+            MenuKey::Close => self.close_account_menu(window, cx),
         }
     }
 
-    /// The mail accounts, the one shown first. Empty while signed out.
-    /// Whether there's an account to pick: none while signed out.
-    pub(crate) fn has_mail_account(&self) -> bool {
-        !self.mail_accounts().is_empty()
+    /// Picking a row of the menu: close it and switch, as `switch-account`.
+    fn pick_account(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_account_menu(window, cx);
+        if let Some(account) = self.mail_accounts().into_iter().nth(ix)
+            && let Err(error) = self.switch_account(&account.address, cx)
+        {
+            self.notify_error(error, cx);
+        }
     }
 
-    fn mail_accounts(&self) -> Vec<MailAccount> {
+    /// Show the mail account with this address. There is one account until
+    /// multi-account, so the only match is the one already shown, and this
+    /// says so; switching the store goes here.
+    pub(crate) fn switch_account(
+        &mut self,
+        address: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let accounts = self.mail_accounts();
+        if accounts.is_empty() {
+            return Err("no mail account: sign in first".into());
+        }
+        find_account(accounts.iter().map(|a| a.address.as_str()), address)
+            .ok_or("no mail account with that address")?;
+        self.notify_user("Already showing this mail account", cx);
+        Ok(())
+    }
+
+    /// The mail accounts, the one shown first. Empty while signed out.
+    pub(crate) fn mail_accounts(&self) -> Vec<MailAccount> {
         let kind = if self.comail.is_none() {
             "Demo mailbox"
         } else if self.account.is_some() {
@@ -94,9 +121,20 @@ impl Shell {
         } else {
             return Vec::new();
         };
-        let address = self.mail_address_label();
-        let hue = account_hue(&self.store.me().email);
-        vec![MailAccount { address, kind, hue }]
+        let label = self.mail_address_label();
+        let email = &self.store.me().email;
+        let address = if email.is_empty() {
+            label.to_string()
+        } else {
+            email.clone()
+        };
+        let hue = account_hue(email);
+        vec![MailAccount {
+            address,
+            label,
+            kind,
+            hue,
+        }]
     }
 
     /// The row at the top of the folder list; `None` while signed out.
@@ -111,7 +149,7 @@ impl Shell {
             h_flex()
                 .id("account-picker")
                 .role(Role::Button)
-                .aria_label(format!("Mail account: {}", current.address))
+                .aria_label(format!("Mail account: {}", current.label))
                 .aria_expanded(self.account_menu_open)
                 .flex_none()
                 .mx_2()
@@ -133,7 +171,7 @@ impl Shell {
                         .truncate()
                         .text_role(&ui.body)
                         .font_weight(ui.body.strong())
-                        .child(current.address),
+                        .child(current.label),
                 )
                 .child(
                     Icon::new(IconName::ChevronDown)
@@ -172,7 +210,7 @@ impl Shell {
             h_flex()
                 .id(("mail-account", i))
                 .role(Role::MenuItemRadio)
-                .aria_label(format!("{}, {}", account.address, account.kind))
+                .aria_label(format!("{}, {}", account.label, account.kind))
                 .aria_toggled(if i == 0 {
                     Toggled::True
                 } else {
@@ -204,7 +242,7 @@ impl Shell {
                                 .truncate()
                                 .text_role(&ui.body)
                                 .text_color(menu.text)
-                                .child(account.address),
+                                .child(account.label),
                         )
                         .child(
                             div()
@@ -213,7 +251,7 @@ impl Shell {
                                 .child(account.kind),
                         ),
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.close_account_menu(window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick_account(i, window, cx)))
         });
 
         Some(
@@ -292,4 +330,24 @@ pub(crate) fn account_hue(address: &str) -> f32 {
         (h ^ u32::from(b)).wrapping_mul(16777619)
     });
     (hash % 360) as f32 / 360.
+}
+
+/// Which account has this address; case doesn't matter.
+fn find_account<'a>(mut addresses: impl Iterator<Item = &'a str>, want: &str) -> Option<usize> {
+    let want = want.trim().to_lowercase();
+    addresses.position(|a| a.to_lowercase() == want)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_account;
+
+    #[test]
+    fn accounts_are_found_by_whole_address_in_any_case() {
+        let find = |want| find_account(["me@home.example", "me@work.example"].into_iter(), want);
+        assert_eq!(find("me@work.example"), Some(1));
+        assert_eq!(find(" Me@Home.example "), Some(0));
+        assert_eq!(find("me"), None);
+        assert_eq!(find(""), None);
+    }
 }

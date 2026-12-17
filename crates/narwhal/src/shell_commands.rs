@@ -197,6 +197,14 @@ impl Shell {
                 ArgKind::Handle => PaletteMode::Handle {
                     rest: rest.to_vec(),
                 },
+                ArgKind::Account => {
+                    if self.mail_accounts().is_empty() {
+                        return Err("no mail account: sign in first".into());
+                    }
+                    PaletteMode::Accounts {
+                        rest: rest.to_vec(),
+                    }
+                }
                 ArgKind::None => unreachable!(),
             };
             self.open_palette(mode, window, cx);
@@ -341,10 +349,7 @@ impl Shell {
             SignIn => self.sign_in(arg.unwrap_or_default(), cx),
             SignOut => self.sign_out(cx),
             SwitchAccount => {
-                if !self.has_mail_account() {
-                    return Err("no mail account: sign in first".into());
-                }
-                self.toggle_account_menu(window, cx);
+                self.switch_account(arg.unwrap_or_default(), cx)?;
                 Ok(Flow::Continue)
             }
             SendReport => {

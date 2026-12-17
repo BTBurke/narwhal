@@ -1,5 +1,5 @@
 //! The command palette: every command with its name and keys, and the
-//! pickers that fill in a command's argument (a folder, a theme).
+//! pickers that fill in a command's argument (a folder, a theme, an account).
 //!
 //! It is gpui-component's `Command` over the window. Each entry carries a
 //! [`Run`] action, so picking one runs exactly what a key bound to it would.
@@ -27,6 +27,10 @@ pub enum PaletteMode {
     },
     /// Pick a theme, then run `rest`.
     Themes {
+        rest: Vec<Step>,
+    },
+    /// Pick a mail account, then run `rest`.
+    Accounts {
         rest: Vec<Step>,
     },
     /// Type the handle to sign in, then run `rest`.
@@ -62,6 +66,7 @@ impl Shell {
             self.palette_return = self.focused_pane(window, cx);
         }
         self.settings_open = false;
+        self.account_menu_open = false;
         self.palette_mode = Some(mode);
         self.palette.update(cx, |state, cx| {
             state.set_query("", window, cx);
@@ -163,6 +168,29 @@ impl Shell {
                     )
                 });
                 (vec![CommandGroup::new().items(items)], "Switch theme…")
+            }
+            PaletteMode::Accounts { rest } => {
+                let items = self
+                    .mail_accounts()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, account)| {
+                        let mut steps = vec![Step::with_arg(Cmd::SwitchAccount, account.address)];
+                        steps.extend(rest.iter().cloned());
+                        row_with_detail(
+                            &self.keymap,
+                            account.label,
+                            Some(account.kind.into()),
+                            None,
+                            &commands::join(&steps),
+                            // The one shown is listed first.
+                            i == 0,
+                        )
+                    });
+                (
+                    vec![CommandGroup::new().items(items)],
+                    "Switch mail account…",
+                )
             }
             PaletteMode::Handle { rest } => {
                 // The one row follows what is typed; filtering is off.
