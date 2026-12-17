@@ -25,8 +25,21 @@ let
     (python3.withPackages (ps: [ ps.pygobject3 ])) # scripts/a11y-tree.py
     orca # the screen reader itself, for the manual listening pass
     # Orca's own speech-dispatcher is the library only, with no daemon to
-    # spawn; `just orca` starts this one (with eSpeak) before Orca.
-    speechd
+    # spawn; `just orca` starts this one before Orca. Lean: eSpeak (without
+    # the MBROLA voices) through PulseAudio, which PipeWire provides. The
+    # stock package brings 1.4 GiB (PipeWire, GStreamer, ffmpeg, MBROLA) and
+    # had a laptop building for half an hour; this compiles espeak-ng and
+    # speech-dispatcher (a minute or two) and downloads the rest.
+    (speechd.override {
+      espeak = espeak-ng.override { mbrolaSupport = false; };
+      withFlite = false;
+      withPico = false;
+      withLibao = false;
+      withOss = false;
+      withAlsa = false;
+      withPipewire = false;
+      withSystemd = false;
+    })
     accerciser # GUI inspector for the AT-SPI tree
     xdotool # `just a11y-check` opens the palette under X11
   ];
