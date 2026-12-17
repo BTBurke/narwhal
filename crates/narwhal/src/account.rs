@@ -667,6 +667,31 @@ impl Session {
         Ok(())
     }
 
+    /// The comail message behind a projected one. Unlike the app's own id, it
+    /// means nothing in another account.
+    pub fn logical_id(&self, id: fixtures::MessageId) -> Option<&str> {
+        self.projection.logical_id(id)
+    }
+
+    /// Queue marking a message as replied to, unless it is already or is
+    /// gone: every write is two permanent records. Returns whether it was
+    /// queued; [`Session::push`] as after [`Session::submit`].
+    pub fn mark_answered(&mut self, logical_id: &str) -> Result<bool, String> {
+        const ANSWERED: &str = "$answered";
+        let failed = |error| format!("the original could not be marked as replied: {error}");
+        let wanted = self
+            .cache
+            .message(logical_id)
+            .map_err(failed)?
+            .is_some_and(|m| m.live && !m.keywords.iter().any(|k| k == ANSWERED));
+        if wanted {
+            let change = comail::intent::Change::keyword(ANSWERED, true);
+            let operation_id = self.cache.submit(logical_id, &change).map_err(failed)?;
+            info!(op = %operation_id, logical = %logical_id, change = "answered", "change queued");
+        }
+        Ok(wanted)
+    }
+
     /// Queue a finished message for sending (`docs/local-store.md`,
     /// "Sending"). Call [`Session::push`] after it.
     pub fn queue_message(
@@ -1135,6 +1160,30 @@ mod tests {
         let raw = raw_message(0, "Me <me@comail.at>");
         let (_, cid, raw) = add_inbound(&mut entries, &raw, 0);
         open_cache(&entries, &[(cid, raw)])
+    }
+
+    #[test]
+    fn a_message_is_marked_as_replied_once() {
+        let (_dir, cache) = received_fixture();
+        let mut session = Session::for_test(cache);
+        let mut store = fixtures::empty();
+        session.project(&mut store, None).unwrap();
+        let id = store.messages()[0].id;
+        assert!(!store.message(id).flags.answered);
+        let logical = session.logical_id(id).unwrap().to_owned();
+
+        assert_eq!(session.mark_answered(&logical), Ok(true));
+        session.project(&mut store, None).unwrap();
+        assert!(store.message(id).flags.answered);
+        assert_eq!(session.mark_answered(&logical), Ok(false));
+        assert_eq!(session.pending_count(), 1);
+        // Another account's, or one that is gone.
+        assert_eq!(session.mark_answered("message-unknown"), Ok(false));
+
+        session
+            .submit(id, &comail::intent::Change::delete())
+            .unwrap();
+        assert_eq!(session.mark_answered(&logical), Ok(false));
     }
 
     #[test]

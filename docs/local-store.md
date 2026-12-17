@@ -471,6 +471,8 @@ downloaded the command moves it to the front of the queue and says to try again.
 - **Threading:** a reply sets `In-Reply-To` and `References` (at most 50: the first and the latest).
   The `message` record's optional `inReplyTo` and `references` stay unset: no record seen from
   comail has them.
+- **Replied:** queueing a reply also queues `$answered` on the original, unless it has it. It stays if
+  the send later fails. A forward changes nothing.
 
 ## Search
 

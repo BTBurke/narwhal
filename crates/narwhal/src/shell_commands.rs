@@ -513,7 +513,11 @@ impl Shell {
             self.request_body(id);
             return Err("the message is still downloading; try again in a moment".into());
         };
-        let draft = Draft::respond(kind, original, &self.store.me().email);
+        let mut draft = Draft::respond(kind, original, &self.store.me().email);
+        if kind.is_reply() {
+            let account = self.account.as_ref();
+            draft.answers = account.and_then(|a| a.logical_id(id)).map(str::to_owned);
+        }
         self.open_compose(draft, window, cx);
         Ok(Flow::Continue)
     }

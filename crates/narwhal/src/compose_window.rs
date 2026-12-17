@@ -62,7 +62,7 @@ impl Kind {
         }
     }
 
-    fn is_reply(self) -> bool {
+    pub(crate) fn is_reply(self) -> bool {
         matches!(self, Self::Reply | Self::ReplyAll)
     }
 }
@@ -79,6 +79,9 @@ pub(crate) struct Draft {
     /// See [`Outgoing::references`].
     pub references: Vec<String>,
     pub attachments: Vec<Attachment>,
+    /// The comail message this one answers, by its logical id: marked as
+    /// replied once this one is queued.
+    pub answers: Option<String>,
     /// The failed message this one is another try at, by its operation id:
     /// forgotten once this one is sent or discarded.
     pub replaces: Option<String>,
@@ -142,6 +145,8 @@ impl Draft {
             body: sent.body,
             references: sent.references,
             attachments: sent.attachments,
+            // Marked when the first try was queued.
+            answers: None,
             replaces: Some(message.operation_id.clone()),
         }
     }
@@ -250,6 +255,8 @@ struct Contents {
 pub(crate) struct ComposeWindow {
     kind: Kind,
     references: Vec<String>,
+    /// See [`Draft::answers`].
+    answers: Option<String>,
     /// What was filled in for the user.
     opened: Contents,
     shell: WeakEntity<Shell>,
@@ -380,6 +387,7 @@ impl ComposeWindow {
         Self {
             kind: draft.kind,
             references: draft.references,
+            answers: draft.answers,
             opened,
             shell,
             main,
@@ -727,13 +735,23 @@ impl ComposeWindow {
         let Some(shell) = self.shell.upgrade() else {
             return;
         };
-        let replaces = self.replaces.clone();
+        let (replaces, answers) = (self.replaces.clone(), self.answers.clone());
         let queued = shell.update(cx, |shell, cx| {
             let account = shell.account.as_mut().ok_or("nobody is signed in")?;
             account.queue_message(&ready.raw, &ready.sender, &ready.recipients, SEND_DELAY)?;
+            // The message is on its way whether or not this works.
+            let marked = answers.is_some_and(|original| {
+                account.mark_answered(&original).unwrap_or_else(|error| {
+                    tracing::warn!(error = %error, "mark as replied");
+                    false
+                })
+            });
             account.push();
             let pending = account.pending_count();
             shell.status.set_pending(pending);
+            if marked {
+                shell.reproject_now();
+            }
             if let Some(failed) = replaces {
                 shell.forget_failed_send(&failed);
             }
