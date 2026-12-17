@@ -247,8 +247,12 @@ def check_reader(root: Node, r: Report):
     buttons = [b for d in docs for b in d.walk() if b.role == Atspi.Role.PUSH_BUTTON]
     r.add("reader", bool(buttons) and all(b.name for b in buttons),
           f"reader action buttons are named ({len(buttons)})")
-    long_text = [n for n in root.walk() if len(n.text or n.name) > 200]
-    r.add("reader", bool(long_text), "message body text is readable (a node with >200 chars)")
+    # A plain body is paragraph nodes; markdown and real mail, TextView's own
+    # document with its text. The open message's length doesn't matter.
+    body = [n for d in docs for n in list(d.walk())[1:]
+            if (n.role == Atspi.Role.PARAGRAPH and n.name)
+            or (n.role in (Atspi.Role.DOCUMENT_FRAME, Atspi.Role.DOCUMENT_TEXT) and n.text)]
+    r.add("reader", bool(body), "the open message's body text is readable")
 
 
 def check_toolbar(root: Node, r: Report):
@@ -301,12 +305,17 @@ def gate(binary: str, timeout: float) -> int:
             report = Report()
             app = find_app(proc.pid, None, timeout)
             time.sleep(1.5)
-            run_checks(build(app), DEFAULT_SURFACES, report)
-
             win = subprocess.run(["xdotool", "search", "--sync", "--pid", str(proc.pid)],
                                  capture_output=True, text=True).stdout.split()
             if win:
+                # Open the first message, so the list has a selection and
+                # the reader a message.
                 subprocess.run(["xdotool", "windowactivate", "--sync", win[-1]], check=False)
+                subprocess.run(["xdotool", "key", "--window", win[-1], "j"], check=False)
+                time.sleep(1.0)
+            run_checks(build(find_app(proc.pid, None, timeout)), DEFAULT_SURFACES, report)
+
+            if win:
                 subprocess.run(["xdotool", "key", "--window", win[-1], "ctrl+k"], check=False)
                 time.sleep(1.0)
                 run_checks(build(find_app(proc.pid, None, timeout)), ["palette"], report)

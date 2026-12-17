@@ -63,6 +63,10 @@ impl RenderOnce for Band {
 
         h_flex()
             .id("band")
+            // The band's controls group under one name; the drag area itself
+            // has no role.
+            .role(Role::Toolbar)
+            .aria_label("Mail")
             .flex_none()
             .w_full()
             .h(height)
@@ -127,44 +131,57 @@ fn controls(window: &Window, icon: Hsla, close_hover: Hsla) -> impl IntoElement 
     let hover = alpha(icon, 0.14);
     // One hover per element: gpui asserts (in debug builds) if it is set
     // twice, so the glyph colour on hover is passed in, not added later.
-    let button = |id: &'static str, name: IconName, hover: Hsla, hover_text: Hsla| {
-        div()
-            .id(id)
-            .h_full()
-            .w(px(44.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(icon)
-            .hover(move |s| s.bg(hover).text_color(hover_text))
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .child(Icon::new(name).small())
-    };
+    // The press is held back from the band (so it doesn't start a window
+    // move); assistive technology's click action calls `on_click` directly.
+    let button =
+        |id: &'static str, label: &'static str, name: IconName, hover: Hsla, hover_text: Hsla| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .h_full()
+                .w(px(44.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(icon)
+                .hover(move |s| s.bg(hover).text_color(hover_text))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .child(Icon::new(name).small())
+        };
     h_flex()
         .h_full()
         .flex_none()
         .when(supported.minimize, |this| {
             this.child(
-                button("minimize", IconName::WindowMinimize, hover, icon)
-                    .on_click(|_, window, _| window.minimize_window()),
+                button(
+                    "minimize",
+                    "Minimize",
+                    IconName::WindowMinimize,
+                    hover,
+                    icon,
+                )
+                .on_click(|_, window, _| window.minimize_window()),
             )
         })
         .when(supported.maximize, |this| {
-            let name = if window.is_maximized() {
-                IconName::WindowRestore
+            let (label, name) = if window.is_maximized() {
+                ("Restore", IconName::WindowRestore)
             } else {
-                IconName::WindowMaximize
+                ("Maximize", IconName::WindowMaximize)
             };
             this.child(
-                button("maximize", name, hover, icon).on_click(|_, window, _| window.zoom_window()),
+                button("maximize", label, name, hover, icon)
+                    .on_click(|_, window, _| window.zoom_window()),
             )
         })
         .child(
             button(
                 "close",
+                "Close",
                 IconName::WindowClose,
                 close_hover,
                 gpui_kit::white(),

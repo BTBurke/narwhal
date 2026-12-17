@@ -71,6 +71,9 @@ impl Shell {
         Some(
             h_flex()
                 .id("account-picker")
+                .role(Role::Button)
+                .aria_label(format!("Mail account: {}", current.address))
+                .aria_expanded(self.account_menu_open)
                 .flex_none()
                 .mx_2()
                 .mt_2()
@@ -123,6 +126,13 @@ impl Shell {
         let rows = accounts.into_iter().enumerate().map(|(i, account)| {
             h_flex()
                 .id(("mail-account", i))
+                .role(Role::MenuItemRadio)
+                .aria_label(format!("{}, {}", account.address, account.kind))
+                .aria_toggled(if i == 0 {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
                 .min_h(px(40.))
                 .px_2()
                 .py_1()
@@ -166,6 +176,14 @@ impl Shell {
                 .child(
                     div()
                         .id("account-menu-dismiss")
+                        .role(Role::Button)
+                        .aria_label("Close mail accounts")
+                        .on_a11y_action(AccessibleAction::Click, {
+                            let this = cx.entity().downgrade();
+                            move |_, _, cx| {
+                                this.update(cx, |this, cx| this.close_account_menu(cx)).ok();
+                            }
+                        })
                         .absolute()
                         .inset_0()
                         .occlude()
@@ -177,6 +195,8 @@ impl Shell {
                 .child(
                     v_flex()
                         .id("account-menu")
+                        .role(Role::Menu)
+                        .aria_label("Mail accounts")
                         .occlude()
                         .absolute()
                         .left(px(8.))

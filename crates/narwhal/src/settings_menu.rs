@@ -132,6 +132,9 @@ impl Shell {
         let body = v_flex().children(groups.into_iter().enumerate().map(
             |(gi, (heading, choices))| {
                 v_flex()
+                    .id(("settings-group", gi))
+                    .role(Role::Group)
+                    .aria_label(heading)
                     .when(gi > 0, |g| {
                         g.mt_1().pt_1().border_t_1().border_color(menu.border)
                     })
@@ -149,6 +152,16 @@ impl Shell {
                         let pick = choice.on_pick;
                         h_flex()
                             .id(choice.id)
+                            .role(Role::MenuItemRadio)
+                            .aria_label(choice.label)
+                            .aria_toggled(if choice.selected {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            })
+                            .when_some(choice.shortcut.clone(), |row, keys| {
+                                row.aria_keyshortcuts(keys)
+                            })
                             .h(px(30.))
                             .px_2()
                             .gap_2()
@@ -196,6 +209,14 @@ impl Shell {
                     // reopening it.
                     div()
                         .id("settings-dismiss")
+                        .role(Role::Button)
+                        .aria_label("Close settings")
+                        .on_a11y_action(AccessibleAction::Click, {
+                            let this = cx.entity().downgrade();
+                            move |_, _, cx| {
+                                this.update(cx, |this, cx| this.close_settings(cx)).ok();
+                            }
+                        })
                         .absolute()
                         .inset_0()
                         .occlude()
@@ -207,6 +228,8 @@ impl Shell {
                 .child(
                     v_flex()
                         .id("settings-menu")
+                        .role(Role::Menu)
+                        .aria_label("View settings")
                         .occlude()
                         .absolute()
                         .right(px(8.))

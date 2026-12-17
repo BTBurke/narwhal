@@ -866,6 +866,8 @@ impl Shell {
                     h_flex().flex_none().h_full().items_center().pr_3().child(
                         h_flex()
                             .id("title-sign-in")
+                            .role(Role::Button)
+                            .aria_label("Sign in")
                             .h(px(32.))
                             .px_3()
                             .gap_2()
@@ -994,6 +996,9 @@ impl Shell {
                     .when_some(connection, |row, (label, color)| {
                         row.child(
                             control("connection")
+                                .role(Role::Button)
+                                .aria_label(format!("Connection: {label}"))
+                                .aria_expanded(self.connection_open)
                                 .when(self.connection_open, |c| c.bg(hover))
                                 .child(div().flex_none().size(px(7.)).rounded_full().bg(color))
                                 .child(div().text_color(color).child(label))
@@ -1019,6 +1024,12 @@ impl Shell {
                     })
                     .child(
                         control("settings")
+                            .role(Role::Button)
+                            .aria_label("View settings")
+                            .aria_expanded(self.settings_open)
+                            .when_some(self.keymap.shortcut("view-settings"), |c, keys| {
+                                c.aria_keyshortcuts(keys)
+                            })
                             .when(self.settings_open, |c| c.bg(hover))
                             .child(Icon::new(assets::IconName::Settings2).size(px(14.)))
                             .child("View")
@@ -1076,6 +1087,9 @@ impl Shell {
                         }
                         row.child(
                             control("identity")
+                                .role(Role::Button)
+                                .aria_label(tooltip.clone())
+                                .aria_expanded(self.connection_open)
                                 .child(avatar)
                                 .child(handle)
                                 .when(self.connection_open, |c| c.bg(hover))
