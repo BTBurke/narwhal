@@ -34,6 +34,7 @@ use crate::commands::{self, Cmd, Run, Step};
 use crate::keymap::Keymap;
 use crate::reader::{ReaderState, ToolbarContext, render_message};
 use crate::shell::Shell;
+use crate::spoken::{ReadingCaret, reading_document};
 use crate::theme::{ActiveTokens as _, TextRole as _};
 
 /// Scroll step for the line-scroll commands, as in the reading pane.
@@ -52,6 +53,8 @@ pub(crate) struct MessageWindow {
     /// The shell's body version for `id` the open body was parsed from.
     body_version: u64,
     focus: FocusHandle,
+    /// This message's caret, for screen readers.
+    reading_caret: ReadingCaret,
     /// Set once the window asked to close, so it asks only once.
     closing: Cell<bool>,
     /// The message this window last marked read on showing it.
@@ -139,6 +142,7 @@ impl MessageWindow {
                     reader: ReaderState::default(),
                     body_version: 0,
                     focus,
+                    reading_caret: ReadingCaret::default(),
                     closing: Cell::new(false),
                     auto_read: None,
                     picker: None,
@@ -409,14 +413,19 @@ impl Render for MessageWindow {
                     // as well as the mail and window ones above it.
                     // An id and a role, so focus lands on the message for
                     // screen readers, as in the main window's reader.
-                    div()
-                        .id("message")
-                        .role(Role::Document)
-                        .aria_label(subject)
-                        .size_full()
-                        .key_context("MessageView")
-                        .track_focus(&self.focus)
-                        .child(message),
+                    reading_document(
+                        "message",
+                        Some(self.id),
+                        subject,
+                        &self.focus,
+                        &self.reading_caret,
+                        window,
+                        cx,
+                    )
+                    .size_full()
+                    .key_context("MessageView")
+                    .track_focus(&self.focus)
+                    .child(message),
                 ),
             )
             .children(picker)

@@ -396,8 +396,7 @@ fn render_content(
     let rd = t.components.reader.clone();
     let ty = t.typography.reader.clone();
 
-    // `TextView` exposes its text as a document; plain text carries its
-    // paragraphs as nodes of their own (see `spoken`).
+    // `TextView` exposes its own text; plain text needs help (see `spoken`).
     let body = match m.format {
         BodyFormat::Rfc822 => unreachable!("handled above"),
         BodyFormat::Markdown => div()
@@ -412,11 +411,8 @@ fn render_content(
                 .text_role(&ty.body)
                 .text_color(rd.body)
                 .child(
-                    with_paragraphs(
-                        div().id("body").role(Role::Group),
-                        Rc::new(plain_paragraphs(&own)),
-                    )
-                    .child(own),
+                    with_paragraphs(div().id("body").role(Role::Group), plain_paragraphs(&own))
+                        .child(own),
                 )
                 .when_some(quote, |col, (attribution, quoted)| {
                     col.child(
@@ -429,18 +425,18 @@ fn render_content(
                             .border_t_1()
                             .border_color(rd.rule)
                             .child(
-                                div()
-                                    .id("attribution")
-                                    .role(Role::Label)
-                                    .aria_value(attribution.clone())
-                                    .text_role(&ty.meta)
-                                    .text_color(rd.meta)
-                                    .child(attribution),
+                                with_paragraphs(
+                                    div().id("attribution").role(Role::Label),
+                                    vec![attribution.clone().into()],
+                                )
+                                .text_role(&ty.meta)
+                                .text_color(rd.meta)
+                                .child(attribution),
                             )
                             .child(
                                 with_paragraphs(
                                     div().id("quoted").role(Role::Group),
-                                    Rc::new(plain_paragraphs(&quoted)),
+                                    plain_paragraphs(&quoted),
                                 )
                                 .pl_4()
                                 .border_l_2()

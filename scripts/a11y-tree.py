@@ -252,11 +252,9 @@ def check_reader(root: Node, r: Report):
     buttons = [b for d in docs for b in d.walk() if b.role == Atspi.Role.PUSH_BUTTON]
     r.add("reader", bool(buttons) and all(b.name for b in buttons),
           f"reader action buttons are named ({len(buttons)})")
-    # A plain body is paragraph nodes; markdown and real mail, TextView's own
-    # document with its text. The open message's length doesn't matter.
-    body = [n for d in docs for n in list(d.walk())[1:]
-            if (n.role == Atspi.Role.PARAGRAPH and n.name)
-            or (n.role in (Atspi.Role.DOCUMENT_FRAME, Atspi.Role.DOCUMENT_TEXT) and n.text)]
+    # Orca's say-all reads the Text interface of the document with focus, so a
+    # named child alone isn't enough.
+    body = [d for d in docs if d.name and (d.text or "").strip()]
     r.add("reader", bool(body), "the open message's body text is readable")
 
 

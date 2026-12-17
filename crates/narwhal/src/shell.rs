@@ -36,6 +36,7 @@ use crate::message_list::selection::{ClickKind, Selection};
 use crate::message_list::{Entry, ListKey};
 use crate::palette::PaletteMode;
 use crate::problems::Problems;
+use crate::spoken::{ReadingCaret, reading_document};
 use crate::theme::{ActiveTokens as _, AppearanceSetting, TextRole as _};
 
 /// The three panes, each with its own focus and key context.
@@ -161,6 +162,8 @@ pub struct Shell {
     pub(crate) menu_focus: FocusHandle,
     pub(crate) menu_cursor: usize,
     pub(crate) menu_return: Option<FocusHandle>,
+    /// The reading pane's caret, for screen readers.
+    reading_caret: ReadingCaret,
     /// A background send of the reports a failed send left on disk.
     pub(crate) reports_flushing: bool,
     /// The welcome dialog's handle box, while the dialog is open.
@@ -341,6 +344,7 @@ impl Shell {
             menu_focus: cx.focus_handle(),
             menu_cursor: 0,
             menu_return: None,
+            reading_caret: ReadingCaret::default(),
             reports_flushing: false,
             settle_from: None,
             focus,
@@ -1247,48 +1251,58 @@ impl Shell {
                 o.child(segment.bg(strip.focused))
             });
 
-        let panes = h_resizable("panes")
-            .with_state(&self.panes)
-            .child(
-                resizable_panel()
-                    .visible(docked)
-                    .size(px(self.layout.sidebar_width))
-                    .size_range(px(SIDEBAR_MIN)..px(SIDEBAR_MAX))
-                    .fixed()
-                    .child(
-                        div()
-                            .size_full()
-                            .bg(sidebar_bg)
-                            .border_r_1()
-                            .border_color(sidebar_border)
-                            .child(self.pane_frame(Pane::Folders, focused, strip, sidebar)),
-                    ),
-            )
-            .child({
-                let panel =
-                    resizable_panel().child(self.pane_frame(Pane::List, focused, strip, list));
-                if reader_docked {
-                    panel
-                        .size(px(self.layout.list_width))
-                        .size_range(px(LIST_MIN)..px(list_max))
+        let panes =
+            h_resizable("panes")
+                .with_state(&self.panes)
+                .child(
+                    resizable_panel()
+                        .visible(docked)
+                        .size(px(self.layout.sidebar_width))
+                        .size_range(px(SIDEBAR_MIN)..px(SIDEBAR_MAX))
                         .fixed()
-                } else {
-                    // No reading pane: the list takes the rest of the window.
-                    panel.size_range(px(LIST_MIN)..px(f32::MAX))
-                }
-            })
-            .child(
-                resizable_panel()
-                    .visible(reader_docked)
-                    .size_range(px(reader_min)..px(READER_MAX))
-                    .child(
-                        div()
-                            .size_full()
-                            .border_l_1()
-                            .border_color(border)
-                            .child(self.pane_frame(Pane::Reader, focused, strip, reader)),
-                    ),
-            );
+                        .child(
+                            div()
+                                .size_full()
+                                .bg(sidebar_bg)
+                                .border_r_1()
+                                .border_color(sidebar_border)
+                                .child(self.pane_frame(
+                                    Pane::Folders,
+                                    focused,
+                                    strip,
+                                    sidebar,
+                                    window,
+                                    cx,
+                                )),
+                        ),
+                )
+                .child({
+                    let panel = resizable_panel().child(self.pane_frame(
+                        Pane::List,
+                        focused,
+                        strip,
+                        list,
+                        window,
+                        cx,
+                    ));
+                    if reader_docked {
+                        panel
+                            .size(px(self.layout.list_width))
+                            .size_range(px(LIST_MIN)..px(list_max))
+                            .fixed()
+                    } else {
+                        // No reading pane: the list takes the rest of the window.
+                        panel.size_range(px(LIST_MIN)..px(f32::MAX))
+                    }
+                })
+                .child(
+                    resizable_panel()
+                        .visible(reader_docked)
+                        .size_range(px(reader_min)..px(READER_MAX))
+                        .child(div().size_full().border_l_1().border_color(border).child(
+                            self.pane_frame(Pane::Reader, focused, strip, reader, window, cx),
+                        )),
+                );
         div()
             .relative()
             .size_full()
@@ -1346,7 +1360,7 @@ impl Shell {
                     .border_r_1()
                     .border_color(border)
                     .shadow_lg()
-                    .child(self.pane_frame(Pane::Folders, focused, strip, sidebar)),
+                    .child(self.pane_frame(Pane::Folders, focused, strip, sidebar, window, cx)),
             )
     }
 }
@@ -1361,6 +1375,8 @@ impl Shell {
         focused: Option<Pane>,
         strip: FocusStrip,
         child: impl IntoElement,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Stateful<Div> {
         let (context, id) = match pane {
             Pane::Folders => ("FolderList", "folders-pane"),
@@ -1378,10 +1394,17 @@ impl Shell {
         // groups: the widget inside carries the name, and its cursor row
         // claims focus as the active descendant. The reader's frame is the
         // document itself, named after the message.
-        let frame = div().id(id);
         let frame = match pane {
-            Pane::Reader => frame.role(Role::Document).aria_label(self.reader_name()),
-            Pane::Folders | Pane::List => frame.role(Role::Group),
+            Pane::Reader => reading_document(
+                id,
+                self.reading().filter(|_| self.selection.len() == 1),
+                self.reader_name(),
+                &self.reader_focus,
+                &self.reading_caret,
+                window,
+                cx,
+            ),
+            Pane::Folders | Pane::List => div().id(id).role(Role::Group),
         };
         frame
             .size_full()
