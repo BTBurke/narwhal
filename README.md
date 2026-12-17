@@ -4,7 +4,7 @@ A fast, native, and extensible email client for the [Atmosphere](https://narwhal
 
 ![Narwhal's main window: folders on the left, the message list in the middle, and an open newsletter on the right](docs/images/screenshot.png)
 
-Narwhal is an email client for macOS, Linux and Windows, written in Rust and designed for speed and extensibility. You sign in with your Atmosphere handle.  It currently supports [comail.at](https://comail.at) accounts, an atproto-native email service.  Support for traditional email providers like Fastmail, Gmail, and Outlook is comming soon.
+Narwhal is an email client for macOS, Linux and Windows, written in Rust and designed for speed and extensibility. You sign in with your Atmosphere handle.  It currently supports [comail.at](https://comail.at) accounts, an atproto-native email service.  Support for traditional email providers like Fastmail, Gmail, and Outlook is coming soon.
 
 This is **alpha software**: expect rough edges, and please [file issues](https://tangled.org/rtw.run/narwhal/issues).
 
