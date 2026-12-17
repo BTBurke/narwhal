@@ -24,6 +24,7 @@ use std::cell::Cell;
 use fixtures::{MailStore, MailboxId, MessageId};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::command::{Command, CommandGroup, CommandState};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use tracing::debug;
@@ -369,6 +370,10 @@ impl Render for MessageWindow {
         let ui = t.typography.ui.clone();
         // The subject heads the message; the band says where it's from.
         let title: SharedString = store.mailbox(self.folder).name.clone().into();
+        let subject: SharedString = match store.message(self.id).subject.as_str() {
+            "" => "(no subject)".into(),
+            subject => subject.to_owned().into(),
+        };
 
         v_flex()
             .id("message-window")
@@ -388,8 +393,12 @@ impl Render for MessageWindow {
                         .text_role(&ui.body)
                         .child(div().truncate().child(title))
                         .child(div().flex_1())
+                        // Spoken as it appears, without moving focus.
                         .children(self.notice.as_ref().map(|(text, _)| {
-                            div().flex_none().text_role(&ui.caption).child(text.clone())
+                            div()
+                                .flex_none()
+                                .text_role(&ui.caption)
+                                .child(LiveRegion::new("notice", text.clone()))
                         })),
                 ),
             )
@@ -397,7 +406,12 @@ impl Render for MessageWindow {
                 div().flex_1().min_h_0().key_context("Mail").child(
                     // Focus sits here, so the message view's keys apply
                     // as well as the mail and window ones above it.
+                    // An id and a role, so focus lands on the message for
+                    // screen readers, as in the main window's reader.
                     div()
+                        .id("message")
+                        .role(Role::Document)
+                        .aria_label(subject)
                         .size_full()
                         .key_context("MessageView")
                         .track_focus(&self.focus)

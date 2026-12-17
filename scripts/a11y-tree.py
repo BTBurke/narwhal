@@ -331,12 +331,21 @@ def gate(binary: str, timeout: float) -> int:
                 else:
                     report.add("setup", False, "pressing j never selected a message")
             root = root or build(find_app(proc.pid, None, timeout))
-            if not by_role(root, Atspi.Role.DOCUMENT_FRAME):
-                report.add("setup", None, "no reading pane: is the window too narrow "
-                           "for three panes? (the reader checks below will fail)")
+            if win and not by_role(root, Atspi.Role.DOCUMENT_FRAME):
+                # A window too narrow for three panes (a tiling compositor
+                # may give it half the screen) has no reading pane: Enter
+                # opens the message in a window of its own, which the
+                # reader checks then cover.
+                report.add("setup", None, "no reading pane (narrow window): "
+                           "checking the reader in a message window")
+                subprocess.run(["xdotool", "key", "--window", win[-1], "Return"], check=False)
+                time.sleep(2.0)
+                root = build(find_app(proc.pid, None, timeout))
             run_checks(root, DEFAULT_SURFACES, report)
 
             if win:
+                # Back to the main window, in case a message window opened.
+                subprocess.run(["xdotool", "windowactivate", "--sync", win[-1]], check=False)
                 subprocess.run(["xdotool", "key", "--window", win[-1], "ctrl+k"], check=False)
                 time.sleep(1.0)
                 run_checks(build(find_app(proc.pid, None, timeout)), ["palette"], report)
