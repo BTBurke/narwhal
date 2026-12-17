@@ -227,7 +227,14 @@ fn main() {
                 }),
                 ..TitleBar::window_options()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            // gpui's Linux backends take a maximized `WindowBounds` only as
+            // the size to open at, so ask the compositor once it's open.
+            let maximize =
+                cfg!(target_os = "linux") && matches!(window_bounds, WindowBounds::Maximized(_));
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                if maximize && !window.is_maximized() {
+                    window.zoom_window();
+                }
                 cx.new(|cx| {
                     Shell::new(
                         store,
