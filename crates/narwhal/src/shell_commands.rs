@@ -328,7 +328,7 @@ impl Shell {
                 Ok(Flow::Continue)
             }
             ViewSettings => {
-                self.toggle_settings(cx);
+                self.toggle_settings(window, cx);
                 Ok(Flow::Continue)
             }
             // Shows the status bar widget's details: connection, sync, server,
@@ -340,6 +340,13 @@ impl Shell {
 
             SignIn => self.sign_in(arg.unwrap_or_default(), cx),
             SignOut => self.sign_out(cx),
+            SwitchAccount => {
+                if !self.has_mail_account() {
+                    return Err("no mail account: sign in first".into());
+                }
+                self.toggle_account_menu(window, cx);
+                Ok(Flow::Continue)
+            }
             SendReport => {
                 self.open_problem_dialog(cx);
                 Ok(Flow::Continue)
@@ -426,11 +433,11 @@ impl Shell {
         } else if self.welcome.is_some() {
             self.welcome_dismiss(window, cx);
         } else if self.account_menu_open {
-            self.close_account_menu(cx);
+            self.close_account_menu(window, cx);
         } else if self.connection_open {
             self.close_connection_details(cx);
         } else if self.settings_open {
-            self.close_settings(cx);
+            self.close_settings(window, cx);
         } else if self.dismiss_search(window, cx) {
         } else if self.sidebar_overlay {
             self.sidebar_overlay = false;

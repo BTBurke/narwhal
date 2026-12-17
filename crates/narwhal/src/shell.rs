@@ -155,6 +155,12 @@ pub struct Shell {
     /// The empty-trash dialog's buttons, tab stops inside its focus trap.
     pub(crate) empty_trash_cancel_focus: FocusHandle,
     pub(crate) empty_trash_delete_focus: FocusHandle,
+    /// The open popup menu's keyboard focus (View settings or mail
+    /// accounts; one at a time), its cursor, and what had the keyboard
+    /// before it opened (`popup_menu.rs`).
+    pub(crate) menu_focus: FocusHandle,
+    pub(crate) menu_cursor: usize,
+    pub(crate) menu_return: Option<FocusHandle>,
     /// A background send of the reports a failed send left on disk.
     pub(crate) reports_flushing: bool,
     /// The welcome dialog's handle box, while the dialog is open.
@@ -332,6 +338,9 @@ impl Shell {
             empty_trash_focus: cx.focus_handle(),
             empty_trash_cancel_focus: cx.focus_handle().tab_stop(true),
             empty_trash_delete_focus: cx.focus_handle().tab_stop(true),
+            menu_focus: cx.focus_handle(),
+            menu_cursor: 0,
+            menu_return: None,
             reports_flushing: false,
             settle_from: None,
             focus,
@@ -1039,7 +1048,9 @@ impl Shell {
                                     Tooltip::new("View settings").build(window, cx)
                                 })
                             })
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)),
+                            ),
                     )
                     // The Atmosphere account, last: its avatar and handle.
                     // Clicking opens the connection details, which name the
@@ -1474,7 +1485,7 @@ impl Render for Shell {
             .child(self.render_status_bar(window, cx))
             .children(self.render_settings_menu(window, cx))
             .children(self.render_connection_details(cx))
-            .children(self.render_account_menu(cx))
+            .children(self.render_account_menu(window, cx))
             .children(self.render_palette(cx))
             .children(self.render_welcome_dialog(window, cx))
             .children(self.render_empty_trash_dialog(window, cx))

@@ -9,13 +9,15 @@
 //!
 //! Like the view settings menu, the open menu sits over the window on a
 //! transparent layer that closes it on any click outside; Escape closes it
-//! too.
+//! too. The row or the `switch-account` command opens it, and it takes the
+//! keyboard (`popup_menu.rs`).
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::popup_menu::{self, MenuKey};
 use crate::shell::Shell;
 use crate::theme::{ActiveTokens as _, TextRole as _};
 
@@ -30,23 +32,60 @@ struct MailAccount {
 }
 
 impl Shell {
-    pub(crate) fn toggle_account_menu(&mut self, cx: &mut Context<Self>) {
-        self.account_menu_open = !self.account_menu_open;
+    /// The picker's row and the `switch-account` command: open the menu
+    /// and take the keyboard, or close it.
+    pub(crate) fn toggle_account_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.account_menu_open {
-            self.settings_open = false;
-            self.connection_open = false;
+            self.close_account_menu(window, cx);
+            return;
         }
+        if self.mail_accounts().is_empty() {
+            return;
+        }
+        self.account_menu_open = true;
+        self.settings_open = false;
+        self.connection_open = false;
+        // The current account is listed first.
+        self.focus_menu(0, window, cx);
         cx.notify();
     }
 
-    pub(crate) fn close_account_menu(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_account_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.account_menu_open {
             self.account_menu_open = false;
+            self.leave_menu(window, cx);
             cx.notify();
         }
     }
 
+    fn account_menu_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = MenuKey::of(&event.keystroke) else {
+            return;
+        };
+        cx.stop_propagation();
+        match key {
+            MenuKey::Move(by) => {
+                let len = self.mail_accounts().len();
+                self.menu_cursor = popup_menu::step(self.menu_cursor, by, len);
+                cx.notify();
+            }
+            // One account for now, and it's the current one: picking it,
+            // like Escape, just closes the menu.
+            MenuKey::Pick | MenuKey::Close => self.close_account_menu(window, cx),
+        }
+    }
+
     /// The mail accounts, the one shown first. Empty while signed out.
+    /// Whether there's an account to pick: none while signed out.
+    pub(crate) fn has_mail_account(&self) -> bool {
+        !self.mail_accounts().is_empty()
+    }
+
     fn mail_accounts(&self) -> Vec<MailAccount> {
         let kind = if self.comail.is_none() {
             "Demo mailbox"
@@ -101,13 +140,17 @@ impl Shell {
                         .size(px(14.))
                         .text_color(sb.icon),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_account_menu(cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_account_menu(window, cx)))
                 .into_any_element(),
         )
     }
 
     /// The open menu and the layer behind it; `None` while closed.
-    pub(crate) fn render_account_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_account_menu(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.account_menu_open {
             return None;
         }
@@ -120,6 +163,8 @@ impl Shell {
         let ui = t.typography.ui.clone();
         let tone = t.avatar;
         let hover = menu.hover;
+        let focused = self.menu_focus.is_focused(window);
+        let cursor = self.menu_cursor;
         // Just under the picker row: the band, the row's margin and height.
         let top = t.density.title_bar_height + px(8.) + t.density.sidebar_item_height + px(4.);
 
@@ -133,6 +178,8 @@ impl Shell {
                 } else {
                     Toggled::False
                 })
+                .when(i == cursor, |row| row.aria_active_descendant())
+                .when(i == cursor && focused, |row| row.bg(hover))
                 .min_h(px(40.))
                 .px_2()
                 .py_1()
@@ -166,7 +213,7 @@ impl Shell {
                                 .child(account.kind),
                         ),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.close_account_menu(cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.close_account_menu(window, cx)))
         });
 
         Some(
@@ -180,8 +227,9 @@ impl Shell {
                         .aria_label("Close mail accounts")
                         .on_a11y_action(AccessibleAction::Click, {
                             let this = cx.entity().downgrade();
-                            move |_, _, cx| {
-                                this.update(cx, |this, cx| this.close_account_menu(cx)).ok();
+                            move |_, window, cx| {
+                                this.update(cx, |this, cx| this.close_account_menu(window, cx))
+                                    .ok();
                             }
                         })
                         .absolute()
@@ -189,7 +237,7 @@ impl Shell {
                         .occlude()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, _, cx| this.close_account_menu(cx)),
+                            cx.listener(|this, _, window, cx| this.close_account_menu(window, cx)),
                         ),
                 )
                 .child(
@@ -197,6 +245,8 @@ impl Shell {
                         .id("account-menu")
                         .role(Role::Menu)
                         .aria_label("Mail accounts")
+                        .track_focus(&self.menu_focus)
+                        .on_key_down(cx.listener(Self::account_menu_key))
                         .occlude()
                         .absolute()
                         .left(px(8.))

@@ -144,6 +144,7 @@ define_commands! {
     "Account" {
         SignIn "sign-in" "Sign in…" arg Handle;
         SignOut "sign-out" "Sign out";
+        SwitchAccount "switch-account" "Switch mail account";
         SendReport "send-report" "Send a report…";
     }
     "App" {

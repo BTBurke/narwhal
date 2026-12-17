@@ -4,7 +4,8 @@
 //!
 //! While open, a transparent layer over the whole window closes it on any
 //! click outside (that click does nothing else), as does Escape or a second
-//! press on the View button.
+//! press on the View button. Opening it takes the keyboard (`popup_menu.rs`):
+//! j/k and the arrows move through the choices, Enter or space picks one.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -12,6 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::message_list::options::Density;
+use crate::popup_menu::{self, MenuKey};
 use crate::shell::Shell;
 use crate::theme::{ActiveTokens as _, AppTheme, AppearanceSetting, TextRole as _};
 
@@ -28,36 +30,71 @@ struct Choice {
 }
 
 impl Shell {
-    pub(crate) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings_open = !self.settings_open;
+    pub(crate) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
-            self.connection_open = false;
+            self.close_settings(window, cx);
+            return;
         }
+        self.settings_open = true;
+        self.connection_open = false;
+        self.account_menu_open = false;
+        // The cursor starts on the first choice in effect: the spacing.
+        let cursor = self
+            .settings_groups(window, cx)
+            .into_iter()
+            .flat_map(|(_, choices)| choices)
+            .position(|c| c.selected)
+            .unwrap_or(0);
+        self.focus_menu(cursor, window, cx);
         cx.notify();
     }
 
-    pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
             self.settings_open = false;
+            self.leave_menu(window, cx);
             cx.notify();
         }
     }
 
-    /// The menu and the layer behind it; `None` while closed.
-    pub(crate) fn render_settings_menu(
+    fn settings_menu_key(
         &mut self,
+        event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
-        if !self.settings_open {
-            return None;
+    ) {
+        let Some(key) = MenuKey::of(&event.keystroke) else {
+            return;
+        };
+        cx.stop_propagation();
+        match key {
+            MenuKey::Close => self.close_settings(window, cx),
+            MenuKey::Move(by) => {
+                let len = self
+                    .settings_groups(window, cx)
+                    .iter()
+                    .map(|(_, c)| c.len())
+                    .sum();
+                self.menu_cursor = popup_menu::step(self.menu_cursor, by, len);
+                cx.notify();
+            }
+            MenuKey::Pick => {
+                let choice = self
+                    .settings_groups(window, cx)
+                    .into_iter()
+                    .flat_map(|(_, choices)| choices)
+                    .nth(self.menu_cursor);
+                if let Some(choice) = choice {
+                    (choice.on_pick)(self, window, cx);
+                    cx.notify();
+                }
+            }
         }
-        let t = cx.tokens();
-        let menu = t.components.menu.clone();
-        let ui = t.typography.ui.clone();
-        let radius = t.shape.radius_lg;
-        let row_radius = t.shape.radius_sm;
-        let bottom = t.density.status_bar_height + px(6.);
+    }
+
+    /// The menu's choices under their headings, each with whether it is in
+    /// effect, its keys, and what picking it does.
+    fn settings_groups(&self, window: &Window, cx: &App) -> [(&'static str, Vec<Choice>); 3] {
         let setting = cx.global::<AppTheme>().setting();
         let density = self.row_options().density;
         let sidebar_open = self.sidebar_open(window);
@@ -103,7 +140,7 @@ impl Shell {
                 }
             }),
         };
-        let groups: [(&str, Vec<Choice>); 3] = [
+        [
             (
                 "Spacing",
                 vec![
@@ -126,7 +163,36 @@ impl Shell {
                     sidebar_choice("hidden", "Hidden", false),
                 ],
             ),
-        ];
+        ]
+    }
+
+    /// The menu and the layer behind it; `None` while closed.
+    pub(crate) fn render_settings_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        if !self.settings_open {
+            return None;
+        }
+        let t = cx.tokens();
+        let menu = t.components.menu.clone();
+        let ui = t.typography.ui.clone();
+        let radius = t.shape.radius_lg;
+        let row_radius = t.shape.radius_sm;
+        let bottom = t.density.status_bar_height + px(6.);
+        let groups = self.settings_groups(window, cx);
+        let focused = self.menu_focus.is_focused(window);
+        let cursor = self.menu_cursor;
+        // Each choice's place in the whole menu, for the cursor.
+        let starts: Vec<usize> = groups
+            .iter()
+            .scan(0, |n, (_, c)| {
+                let start = *n;
+                *n += c.len();
+                Some(start)
+            })
+            .collect();
 
         let hover = menu.hover;
         let body = v_flex().children(groups.into_iter().enumerate().map(
@@ -148,8 +214,10 @@ impl Shell {
                             .text_color(menu.heading)
                             .child(heading),
                     )
-                    .children(choices.into_iter().map(|choice| {
+                    .children(choices.into_iter().enumerate().map(|(ci, choice)| {
                         let pick = choice.on_pick;
+                        let starts_ci = starts[gi] + ci;
+                        let current = starts_ci == cursor;
                         h_flex()
                             .id(choice.id)
                             .role(Role::MenuItemRadio)
@@ -162,6 +230,8 @@ impl Shell {
                             .when_some(choice.shortcut.clone(), |row, keys| {
                                 row.aria_keyshortcuts(keys)
                             })
+                            .when(current, |row| row.aria_active_descendant())
+                            .when(current && focused, |row| row.bg(hover))
                             .h(px(30.))
                             .px_2()
                             .gap_2()
@@ -191,9 +261,10 @@ impl Shell {
                                         .child(keys),
                                 )
                             })
-                            .on_click(
-                                cx.listener(move |this, _, window, cx| pick(this, window, cx)),
-                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.menu_cursor = starts_ci;
+                                pick(this, window, cx)
+                            }))
                     }))
             },
         ));
@@ -213,8 +284,9 @@ impl Shell {
                         .aria_label("Close settings")
                         .on_a11y_action(AccessibleAction::Click, {
                             let this = cx.entity().downgrade();
-                            move |_, _, cx| {
-                                this.update(cx, |this, cx| this.close_settings(cx)).ok();
+                            move |_, window, cx| {
+                                this.update(cx, |this, cx| this.close_settings(window, cx))
+                                    .ok();
                             }
                         })
                         .absolute()
@@ -222,7 +294,7 @@ impl Shell {
                         .occlude()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, _, cx| this.close_settings(cx)),
+                            cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
                         ),
                 )
                 .child(
@@ -230,6 +302,8 @@ impl Shell {
                         .id("settings-menu")
                         .role(Role::Menu)
                         .aria_label("View settings")
+                        .track_focus(&self.menu_focus)
+                        .on_key_down(cx.listener(Self::settings_menu_key))
                         .occlude()
                         .absolute()
                         .right(px(8.))

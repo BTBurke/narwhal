@@ -23,6 +23,7 @@ mod mail_body;
 mod message_list;
 mod message_window;
 mod palette;
+mod popup_menu;
 mod problem_dialog;
 mod problems;
 mod projection;

@@ -266,6 +266,7 @@ fn is_app_command(cmd: Cmd) -> bool {
             | ConnectionDetails
             | SignIn
             | SignOut
+            | SwitchAccount
             | SendReport
             | ReloadConfig
             | Quit
