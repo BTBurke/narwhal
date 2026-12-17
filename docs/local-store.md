@@ -445,7 +445,8 @@ is sent twice. Failures are sorted as for changes ("Errors" below): a retryable 
 rows, the latest attempt counting for each recipient. Accepted by every recipient's server: the row is
 forgotten. Given up on for anyone: `failed`, with the recipients and reasons. Only `accepted` has
 been seen from comail so far; for any other status the SMTP code decides (2xx delivered, 4xx still
-trying, else failed). The relay may take minutes to look (its sweep), so the app says "handed to
+trying, else failed). The relay may take an hour or more to look (`docs/comail.md`, "A
+client can send by writing the records"), so the app says "handed to
 comail" when the message is submitted and "delivered" only on the result.
 
 A failed message is kept, bytes and all, until the user discards it or sends it again: the app asks

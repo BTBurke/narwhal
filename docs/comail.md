@@ -146,8 +146,15 @@ All verified against two real sends.
 directly were delivered, DKIM-signed by comail (four signatures, RSA and Ed25519, `d=comail.at`),
 DMARC aligned, with our headers and body unchanged. But the relay doesn't watch the PDS: comail's
 Inbox server hands it each webmail send through the broker's token-protected `/v3/submissions/*`
-routes (claimed ~4 s after `notBefore`), and anything else waits for a periodic sweep. Ours was
-claimed 18 minutes after `notBefore`; delivery after the claim took 3 s. Latency to raise with comail.
+routes (claimed ~4 s after `notBefore`), and anything else waits until something makes comail look.
+Ours was claimed 18 minutes after `notBefore`, which we took for a periodic sweep; delivery after the
+claim took 3 s.
+
+Don't count on a sweep. On 2026-12-17 three of Narwhal's sends sat unclaimed for 45 to 57 minutes,
+until the user sent a message from comail's webmail: all three were claimed within 8 s around it (the
+first 2 s *before* that message's own `notBefore`) and accepted 1 to 3 s later. So the records were
+good, and webmail activity is what made comail look. Whether it would ever have looked by itself is
+not known; the code that decides is in comail's private server.
 
 Outgoing mail carries `X-Atmos-Member-Did` and a `Feedback-ID` containing the sender's DID, so
 recipients can link the address to the atproto identity.
@@ -242,7 +249,8 @@ becomes records.
   tombstoning a folder while another writer moves a message into it leaves a live message in a deleted
   folder, which comail's reducer rejects (`live folder`). Never delete folders from our client. IMAP UID
   allocation is comail's; don't write `imapIdentity`.
-- **Sending latency.** Intents from other clients wait for the relay's sweep (18 minutes once). See
+- **Sending latency.** Intents from other clients wait until comail looks (18 minutes once; nearly an
+  hour, ended only by a webmail send, another time). Blocks relying on Narwhal to send. See
   "Asks for comail" below.
 - **Stability.** All of this is alpha. Pin to the record versions seen, refuse unknown ones, and keep
   in touch with comail's developer.
@@ -257,8 +265,9 @@ What would make a third-party client simpler or safer, collected from the integr
    the user has sent through comail) or guesses from the To/Cc of received mail. A small profile
    record in the mailbox space (address, and aliases if there are any) would settle it.
 2. **A "poke" for outgoing mail.** A client that writes a Sent copy and a `submissionIntent` to the
-   user's PDS has no way to tell the relay; the intent waits for the periodic sweep (18 minutes in our
-   test, against ~4 s for webmail sends). An authenticated XRPC call, "check this PDS for outgoing
+   user's PDS has no way to tell the relay; the intent waits until comail happens to look: 18 minutes in
+   our first test, and on 2026-12-17 45 to 57 minutes for three messages, which all went out within
+   seconds of a send from webmail (~4 s is normal there). An authenticated XRPC call, "check this PDS for outgoing
    mail now" (DID plus operation id, the caller proving it acts for the DID), would make sending from
    any client as quick as webmail.
 3. **Spam and not-spam reports.** Moving a message to Spam is only a folder change; nothing tells
