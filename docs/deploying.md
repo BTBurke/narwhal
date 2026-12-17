@@ -192,4 +192,25 @@ To try an update without publishing, build two versions with `NARWHAL_VERSION` s
 folder; `NARWHAL_DOWNLOADS` points the app and `install.sh` at it. Use versions below 0.1.0: anything
 signed with the real key is a real release to the app.
 
-Later: a Nix flake (fa70529).
+### The Nix flake
+
+`flake.nix` and `nix/package.nix` build the app from source for x86_64 Linux (fa70529):
+`nix run git+https://tangled.org/rtw.run/narwhal`. Only for installing it; development stays in devenv.
+
+- **It follows `main`**, not the releases: whatever is pushed is what Nix users get next. There is no
+  binary cache, so they compile it (13 minutes on the sprite). The version names the commit, so every new
+  commit compiles again, even one that only changes the docs.
+- **No updater.** `NARWHAL_VERSION` is `nix-COMMIT`, which isn't a release version, so the app never offers
+  its own update. It also never sees a release's `minimum`: an old Nix build isn't told it is too old.
+- **Libraries** gpui opens at run time are in the binary's rpath. `LD_LIBRARY_PATH` would reach the
+  browser Narwhal starts. The list is the same as `linuxRuntimeLibs` in `devenv.nix`: change both.
+- **Vulkan drivers** come from `/run/opengl-driver` on NixOS. Elsewhere the wrapper adds Nix's Mesa, since
+  a Nix program can't rely on loading the system's drivers. That covers AMD and Intel, not NVIDIA's own driver.
+- Crates come from `Cargo.lock`, so there is no hash to update with it. The Rust compiler comes from
+  rust-overlay, as in devenv, because gpui needs a newer one than nixpkgs has. `flake.lock` and
+  `devenv.lock` are separate: when a dependency needs a newer Rust, also run
+  `nix flake update rust-overlay`, and build before pushing.
+- Only tracked files are in the build, and only those `nix/package.nix` lists: a file the app embeds from
+  outside `crates/` has to be added there.
+
+`nix build` checks it. CI doesn't.

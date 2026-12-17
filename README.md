@@ -48,6 +48,33 @@ checks, and tells you
 Narwhal keeps your sign-in in your keyring, such as GNOME Keyring or KWallet. If you don't have one,
 it uses a file that only your user can read.
 
+### Nix
+
+For x86_64 Linux, with [flakes](https://wiki.nixos.org/wiki/Flakes) turned on. To try Narwhal:
+
+```sh
+nix run git+https://tangled.org/rtw.run/narwhal
+```
+
+To install it, with its app menu entry:
+
+```sh
+nix profile add git+https://tangled.org/rtw.run/narwhal
+```
+
+Or add it to a NixOS or Home Manager flake, as the input
+`narwhal.url = "git+https://tangled.org/rtw.run/narwhal"` and the package
+`narwhal.packages.x86_64-linux.default`.
+
+Nix compiles Narwhal on your computer, so the first time takes a while. You get the newest code, which can
+be ahead of the latest release.
+
+It works on other distributions too, but there it only has drivers for AMD and Intel graphics. With
+NVIDIA's own driver, use the install script instead, except on NixOS.
+
+Narwhal doesn't update itself when Nix installed it:
+[update it with Nix](https://narwhal.at/docs/install/#update).
+
 ### Windows
 
 Download the `.zip` from [narwhal.at/download](https://narwhal.at/download/latest/) and put

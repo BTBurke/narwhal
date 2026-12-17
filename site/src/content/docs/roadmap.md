@@ -75,7 +75,7 @@ Here is what works today and where it's going.
 | ✅ | Linux | x86_64 |
 | ⚠️ | Windows | Needs testers! |
 | ⚠️ | Updates from inside the app | Not tested on macOS and Windows yet |
-| | Nix flake | |
+| ✅ | Nix flake | x86_64 Linux, built from source |
 | | iOS/Android | Maybe? |
 
 Have ideas? [Open an issue](https://tangled.org/rtw.run/narwhal/issues).

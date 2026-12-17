@@ -39,6 +39,30 @@ kinds of mailbox yet, but it's coming soon.
     it uses a file that only your user can read.
 
   </TabItem>
+  <TabItem label="Nix">
+    For x86_64 Linux, with [flakes](https://wiki.nixos.org/wiki/Flakes) turned on. To try Narwhal:
+
+    ```sh
+    nix run git+https://tangled.org/rtw.run/narwhal
+    ```
+
+    To install it, with its app menu entry:
+
+    ```sh
+    nix profile add git+https://tangled.org/rtw.run/narwhal
+    ```
+
+    Or add it to a NixOS or Home Manager flake, as the input
+    `narwhal.url = "git+https://tangled.org/rtw.run/narwhal"` and the package
+    `narwhal.packages.x86_64-linux.default`.
+
+    Nix compiles Narwhal on your computer, so the first time takes a while. You get the newest code, which can
+    be ahead of the latest release.
+
+    It works on other distributions too, but there it only has drivers for AMD and Intel graphics. With
+    NVIDIA's own driver, use the install script instead, except on NixOS.
+
+  </TabItem>
   <TabItem label="Windows">
     Download the `.zip` from [narwhal.at/download](https://narwhal.at/download/latest/) and put
     `narwhal.exe` anywhere you like. The alpha isn't signed, so when Windows says it protected your PC,
@@ -74,6 +98,9 @@ Your folders and messages are stored locally on your computer and any changes ar
 Narwhal checks for a new version when it starts and every 6 hours, and asks before it installs one. To
 check now, run **Check for updates…** from the [command palette](/docs/commands/).
 
+If you installed Narwhal with Nix, it doesn't check. Update it with `nix profile upgrade narwhal`, or with
+`nix flake update narwhal` in your own flake. For `nix run`, add `--refresh`.
+
 ## If Narwhal doesn't start on Linux
 
 **No Vulkan driver.** Narwhal draws with Vulkan, and can't open its window without a driver for it. For
@@ -101,7 +128,7 @@ On macOS and Linux:
 curl -fsSL https://narwhal.at/install.sh | bash -s -- --uninstall
 ```
 
-On Windows, delete `narwhal.exe`.
+On Windows, delete `narwhal.exe`. With Nix, run `nix profile remove narwhal`.
 
 This leaves your downloaded mail and your sign-in on the computer. To remove those too, run
 **Sign out** in Narwhal before you uninstall.
