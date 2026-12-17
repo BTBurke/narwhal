@@ -186,6 +186,12 @@ transfers (the first snapshot, attachments) come straight from the repo host.
 
 ## Adding an account
 
+All of it happens on one screen that takes the whole window (`crates/narwhal/src/sign_in_screen.rs`,
+drawn by `sign_in_scene.rs`): the handle, the wait for the browser, the lookup, the question and
+what went wrong. Nothing of the mailbox shows until an account opens, or the user picks "Not now".
+Debug builds open at a given step with `NARWHAL_SIGN_IN_PREVIEW=looking|found|missing|failed|error`;
+the buttons are real, so give it a throwaway `XDG_DATA_HOME` and `MAIL_SIGNIN_STORE=file`.
+
 Signing in proves who the user is; it doesn't add a mailbox. Narwhal is meant to read more than
 comail (JMAP, IMAP later), so a sign-in with no comail mailbox is a normal state, not an error.
 
@@ -197,7 +203,7 @@ comail (JMAP, IMAP later), so a sign-in with no comail mailbox is a normal state
    mean no usable mailbox. This is
    also where the app will read its own settings record, once there is one.
 3. **Ask**: a mailbox not yet added is offered ("Add your comail mailbox?") with an optional email
-   address; left empty, the address is guessed from the mail as before. With no mailbox the dialog
+   address; left empty, the address is guessed from the mail as before. With no mailbox the screen
    says why and shows "Add another account…" (not built yet). Cancel or Sign out forgets the
    sign-in.
 4. **Add**: the account is recorded, then the import starts. Today the record is

@@ -450,7 +450,7 @@ impl Shell {
             dialog.put_off(window, cx);
         } else if self.onboarding.is_some() {
             self.onboarding_dismiss(window, cx);
-        } else if self.welcome.is_some() {
+        } else if self.sign_in.is_some() {
             self.welcome_dismiss(window, cx);
         } else if self.account_menu_open {
             self.close_account_menu(window, cx);

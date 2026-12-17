@@ -24,6 +24,7 @@ mod layout_state;
 mod mail_body;
 mod message_list;
 mod message_window;
+mod motion;
 mod palette;
 mod popup_menu;
 mod problem_dialog;
@@ -37,9 +38,10 @@ mod settings_menu;
 mod shell;
 mod shell_commands;
 mod sidebar;
+mod sign_in_scene;
+mod sign_in_screen;
 mod spoken;
 mod theme;
-mod welcome_dialog;
 
 use std::rc::Rc;
 use std::time::Instant;
@@ -181,9 +183,15 @@ fn main() {
                     include_bytes!("../assets/fonts/Inter-700.ttf")
                         .as_slice()
                         .into(),
+                    // Fredoka (SIL OFL 1.1, assets/fonts/Fredoka-OFL.txt):
+                    // the wordmark's face, for the sign-in headlines.
+                    include_bytes!("../assets/fonts/Fredoka-700.ttf")
+                        .as_slice()
+                        .into(),
                 ])
                 .expect("bundled fonts load");
             theme::init(layout.appearance, layout.text_scale, cx);
+            motion::follow_os(cx);
             for err in keymap.install(None, cx) {
                 tracing::warn!(error = %err, "keymap");
             }

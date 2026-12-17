@@ -6,8 +6,10 @@
 //! settings record there. A mailbox the user hasn't added yet is offered
 //! ("Add your comail mailbox?", with an optional address); adding it records
 //! the account (today a file next to its store, later the settings record)
-//! and starts the import. With no mailbox the dialog says why; other account
-//! kinds (JMAP, IMAP) will be offered there.
+//! and starts the import. With no mailbox it says why; other account
+//! kinds (JMAP, IMAP) will be offered there. Those steps are part of the
+//! sign-in screen (`sign_in_screen.rs`), which takes their words and buttons
+//! from [`Onboarding::copy`].
 //!
 //! When an added mailbox stops being reachable for good (its space is gone,
 //! the account moved or was deactivated), the worker stops and the dialog
@@ -15,7 +17,7 @@
 //! store, so the next sign-in starts from scratch. It never happens without
 //! the user: removing discards changes not yet sent.
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -29,12 +31,12 @@ use crate::theme::{ActiveTokens as _, TextRole as _};
 
 const WIDTH: f32 = 440.;
 
-/// What a dialog button does.
-type Action = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+/// What a step's button does.
+pub(crate) type Action = fn(&mut Shell, &mut Window, &mut Context<Shell>);
 /// A button: its element id, caption and action.
-type DialogButton = (&'static str, &'static str, Action);
+pub(crate) type DialogButton = (&'static str, &'static str, Action);
 /// The primary button; with no action it is shown disabled (not built yet).
-type PrimaryButton = (&'static str, &'static str, Option<Action>);
+pub(crate) type PrimaryButton = (&'static str, &'static str, Option<Action>);
 
 /// Where adding an account stands, or why an added one stopped.
 pub(crate) enum Onboarding {
@@ -53,10 +55,109 @@ pub(crate) enum Onboarding {
     Unavailable { kind: String, pending: u64 },
 }
 
+/// One step's words and buttons.
+pub(crate) struct Copy {
+    pub title: &'static str,
+    pub body: String,
+    pub secondary: Option<DialogButton>,
+    pub primary: Option<PrimaryButton>,
+}
+
 /// The optional address box of "Add your comail mailbox?".
 pub(crate) struct AddressBox {
     input: Entity<InputState>,
     _enter: Subscription,
+}
+
+impl Onboarding {
+    /// What this step says, and its buttons.
+    pub(crate) fn copy(&self) -> Copy {
+        let (title, body, secondary, primary): (
+            &'static str,
+            String,
+            Option<DialogButton>,
+            Option<PrimaryButton>,
+        ) = match self {
+            Onboarding::Looking { .. } => (
+                "Looking for your mailbox",
+                "Checking your PDS for a comail mailbox…".to_owned(),
+                Some(("account-cancel", "Cancel", |this, _, cx| {
+                    this.onboarding_sign_out(cx)
+                })),
+                None,
+            ),
+            Onboarding::Found { .. } => (
+                "Add your comail mailbox?",
+                "Your account has a comail mailbox. Add it to download your mail to this \
+                 device."
+                    .to_owned(),
+                Some(("account-cancel", "Cancel", |this, _, cx| {
+                    this.onboarding_sign_out(cx)
+                })),
+                Some((
+                    "account-add",
+                    "Add mailbox",
+                    Some(|this, _, cx| this.onboarding_add(cx)),
+                )),
+            ),
+            Onboarding::Missing { kind, .. } => (
+                "No comail mailbox",
+                format!(
+                    "{} Narwhal reads comail mailboxes today; other kinds of account, such as \
+                     JMAP (Fastmail) and IMAP, are coming.",
+                    unavailable::sentence(kind)
+                ),
+                Some(("account-sign-out", "Sign out", |this, _, cx| {
+                    this.onboarding_sign_out(cx)
+                })),
+                Some(("account-other", "Add another account…", None)),
+            ),
+            Onboarding::Failed { reason, .. } => (
+                "Couldn’t look for your mailbox",
+                format!("{}. Check your connection and try again.", sentence(reason)),
+                Some(("account-sign-out", "Sign out", |this, _, cx| {
+                    this.onboarding_sign_out(cx)
+                })),
+                Some((
+                    "account-retry",
+                    "Try again",
+                    Some(|this, _, cx| {
+                        if let Some(Onboarding::Failed { signed, .. }) = this.onboarding.take() {
+                            this.discover_account(signed, cx);
+                        }
+                    }),
+                )),
+            ),
+            Onboarding::Unavailable { kind, pending } => (
+                "Mailbox unavailable",
+                format!(
+                    "{} If you moved your account to another PDS or the mailbox was removed, \
+                     remove the account and sign in again. Removing it deletes the mail stored \
+                     on this device{}.",
+                    unavailable::sentence(kind),
+                    match pending {
+                        0 => String::new(),
+                        1 => " and 1 change that hasn't been sent".to_owned(),
+                        n => format!(" and {n} changes that haven't been sent"),
+                    }
+                ),
+                Some(("account-not-now", "Not now", |this, window, cx| {
+                    this.onboarding_dismiss(window, cx)
+                })),
+                Some((
+                    "account-remove",
+                    "Remove account",
+                    Some(|this, _, cx| this.onboarding_remove(cx)),
+                )),
+            ),
+        };
+        Copy {
+            title,
+            body,
+            secondary,
+            primary,
+        }
+    }
 }
 
 impl Shell {
@@ -229,22 +330,15 @@ impl Shell {
         self.address_box = None;
     }
 
-    /// The modal and its scrim, while there is something to show. The problem
-    /// dialog, when open, goes over it.
-    pub(crate) fn render_account_dialog(
+    /// The box for "Add your comail mailbox?"'s optional address, made when
+    /// first asked for.
+    pub(crate) fn address_input(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
-        self.onboarding.as_ref()?;
-        let found = matches!(self.onboarding, Some(Onboarding::Found { .. }));
-
-        // The address box, only while asking.
-        if !found {
-            self.address_box = None;
-        }
-        let address_input = found.then(|| {
-            let address = self.address_box.get_or_insert_with(|| {
+    ) -> Entity<InputState> {
+        self.address_box
+            .get_or_insert_with(|| {
                 let input = cx.new(|cx| InputState::new(window, cx).placeholder("you@example.com"));
                 let _enter = cx.subscribe_in(&input, window, |this, _, event, _, cx| {
                     if let InputEvent::PressEnter { .. } = event {
@@ -252,22 +346,28 @@ impl Shell {
                     }
                 });
                 AddressBox { input, _enter }
-            });
-            address.input.clone()
-        });
-        if let Some(input) = &address_input
-            && !self.problems.is_open()
-            && self.palette_mode.is_none()
-            && !input.read(cx).focus_handle(cx).contains_focused(window, cx)
-        {
-            input.update(cx, |input, cx| input.focus(window, cx));
-        }
-        // With no box to type in, keys still need a home: Esc closes the
-        // dialog through the shell's `dismiss`.
-        if address_input.is_none() && window.focused(cx).is_none() {
+            })
+            .input
+            .clone()
+    }
+
+    /// The modal and its scrim, when an added mailbox can't be reached any
+    /// more; the steps before that are on the sign-in screen. The problem
+    /// dialog, when open, goes over it.
+    pub(crate) fn render_account_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let copy = match self.onboarding.as_ref()? {
+            unavailable @ Onboarding::Unavailable { .. } => unavailable.copy(),
+            _ => return None,
+        };
+        // Keys need a home: Esc closes the dialog through the shell's
+        // `dismiss`.
+        if window.focused(cx).is_none() {
             self.pane_focus(Pane::List).focus(window, cx);
         }
-        let onboarding = self.onboarding.as_ref()?;
         let t = cx.tokens();
         let (raised, border, scrim) = (
             t.colors.surface.raised,
@@ -282,89 +382,6 @@ impl Shell {
         let hover = t.colors.state.hover;
         let button = t.colors.surface.muted;
         let accent = t.colors.border.focus;
-        let danger = t.colors.status.critical;
-
-        // What each state says, and its buttons.
-        let (title, body, secondary_button, primary_button): (
-            &str,
-            String,
-            Option<DialogButton>,
-            Option<PrimaryButton>,
-        ) = match onboarding {
-            Onboarding::Looking { .. } => (
-                "Looking for your mailbox",
-                "Checking your PDS for a comail mailbox…".to_owned(),
-                Some(("account-cancel", "Cancel", |this, _, cx| {
-                    this.onboarding_sign_out(cx)
-                })),
-                None,
-            ),
-            Onboarding::Found { .. } => (
-                "Add your comail mailbox?",
-                "Your account has a comail mailbox. Add it to download your mail to this \
-                 device."
-                    .to_owned(),
-                Some(("account-cancel", "Cancel", |this, _, cx| {
-                    this.onboarding_sign_out(cx)
-                })),
-                Some((
-                    "account-add",
-                    "Add mailbox",
-                    Some(|this, _, cx| this.onboarding_add(cx)),
-                )),
-            ),
-            Onboarding::Missing { kind, .. } => (
-                "No comail mailbox",
-                format!(
-                    "{} Narwhal reads comail mailboxes today; other kinds of account, such as \
-                     JMAP (Fastmail) and IMAP, are coming.",
-                    unavailable::sentence(kind)
-                ),
-                Some(("account-sign-out", "Sign out", |this, _, cx| {
-                    this.onboarding_sign_out(cx)
-                })),
-                Some(("account-other", "Add another account…", None)),
-            ),
-            Onboarding::Failed { reason, .. } => (
-                "Couldn't look for your mailbox",
-                format!("{}. Check your connection and try again.", sentence(reason)),
-                Some(("account-sign-out", "Sign out", |this, _, cx| {
-                    this.onboarding_sign_out(cx)
-                })),
-                Some((
-                    "account-retry",
-                    "Try again",
-                    Some(|this, _, cx| {
-                        if let Some(Onboarding::Failed { signed, .. }) = this.onboarding.take() {
-                            this.discover_account(signed, cx);
-                        }
-                    }),
-                )),
-            ),
-            Onboarding::Unavailable { kind, pending } => (
-                "Mailbox unavailable",
-                format!(
-                    "{} If you moved your account to another PDS or the mailbox was removed, \
-                     remove the account and sign in again. Removing it deletes the mail stored \
-                     on this device{}.",
-                    unavailable::sentence(kind),
-                    match pending {
-                        0 => String::new(),
-                        1 => " and 1 change that hasn't been sent".to_owned(),
-                        n => format!(" and {n} changes that haven't been sent"),
-                    }
-                ),
-                Some(("account-not-now", "Not now", |this, window, cx| {
-                    this.onboarding_dismiss(window, cx)
-                })),
-                Some((
-                    "account-remove",
-                    "Remove account",
-                    Some(|this, _, cx| this.onboarding_remove(cx)),
-                )),
-            ),
-        };
-        let error = self.onboarding_error.clone();
 
         let label = move |caption: &'static str, colour: Hsla| {
             div()
@@ -382,7 +399,7 @@ impl Shell {
             .pt_2()
             .gap_2()
             .justify_end()
-            .when_some(secondary_button, |row, (id, caption, action)| {
+            .when_some(copy.secondary, |row, (id, caption, action)| {
                 row.child(
                     h_flex()
                         .id(id)
@@ -393,7 +410,7 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx))),
                 )
             })
-            .when_some(primary_button, |row, (id, caption, action)| match action {
+            .when_some(copy.primary, |row, (id, caption, action)| match action {
                 Some(action) => row.child(
                     h_flex()
                         .id(id)
@@ -456,37 +473,14 @@ impl Shell {
                                         .text_role(&ui.heading)
                                         .font_weight(ui.heading.strong())
                                         .text_color(text)
-                                        .child(title.to_owned()),
+                                        .child(copy.title),
                                 )
-                                .child(div().text_role(&ui.body).text_color(secondary).child(body))
-                                .when_some(address_input, |dialog, input| {
-                                    dialog
-                                        .child(
-                                            div()
-                                                .pt_1()
-                                                .text_role(&ui.body)
-                                                .text_color(text)
-                                                .child("Your email address (optional)"),
-                                        )
-                                        .child(Input::new(&input))
-                                        .child(
-                                            div()
-                                                .text_role(&ui.caption)
-                                                .text_color(secondary)
-                                                .child(
-                                                    "Leave it empty and Narwhal guesses it from \
-                                                     your mail.",
-                                                ),
-                                        )
-                                })
-                                .when_some(error, |dialog, error| {
-                                    dialog.child(
-                                        div()
-                                            .text_role(&ui.caption)
-                                            .text_color(danger)
-                                            .child(error),
-                                    )
-                                })
+                                .child(
+                                    div()
+                                        .text_role(&ui.body)
+                                        .text_color(secondary)
+                                        .child(copy.body),
+                                )
                                 .child(buttons),
                         ),
                 ),
@@ -511,7 +505,7 @@ fn plausible_address(address: &str) -> bool {
 }
 
 /// A reason as a sentence: capitalised.
-fn sentence(reason: &str) -> String {
+pub(crate) fn sentence(reason: &str) -> String {
     let mut chars = reason.chars();
     chars
         .next()

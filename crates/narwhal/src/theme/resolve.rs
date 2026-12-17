@@ -210,7 +210,37 @@ fn derive_colors(p: &Palette, dark: bool) -> Colors {
     }
 }
 
-fn derive_components(c: &Colors, p: &Palette) -> Components {
+/// The brand's sea and sky (`brand/`), by day and by night.
+fn derive_sign_in(c: &Colors, dark: bool) -> SignInTokens {
+    let (navy, ice, ivory) = (rgb("#0b3a66"), rgb("#e6f0f7"), rgb("#fbf4e8"));
+    let pick = |day: &str, night: &str| rgb(if dark { night } else { day });
+    let sky = pick("#dff0fb", "#12314f");
+    let (button, button_text) = if dark {
+        (ivory, navy)
+    } else {
+        (navy, rgb("#ffffff"))
+    };
+    SignInTokens {
+        sky,
+        cloud: pick("#f6fbff", "#1a3f63"),
+        sky_text: if dark { ice } else { navy },
+        sky_secondary_text: pick("#2c5a85", "#b4cbe0"),
+        error: ensure(c.status.critical, &[sky], 4.5),
+        sea: pick("#1a5f9e", "#0f4c84"),
+        sea_deep: pick("#0b3a66", "#061c33"),
+        sea_text: ice,
+        foam: pick("#ffffff", "#b9d3e8"),
+        drift: pick("#b9d9f2", "#84a2c0"),
+        field: c.surface.app,
+        field_border: if dark { rgb("#84a2c0") } else { navy },
+        button,
+        button_text,
+        button_hover: mix(button, button_text, 0.14),
+        focus: if dark { ivory } else { rgb("#4aa3e8") },
+    }
+}
+
+fn derive_components(c: &Colors, p: &Palette, dark: bool) -> Components {
     let white = rgb("#ffffff");
     let band = c.surface.title_bar;
     let band_text = readable(band, &[p.band_ink, c.text.primary, white, p.ink]);
@@ -229,6 +259,7 @@ fn derive_components(c: &Colors, p: &Palette) -> Components {
     // so groups read as sections without heavier type.
     let day_strip = mix(app, chrome, 0.55);
     Components {
+        sign_in: derive_sign_in(c, dark),
         title_bar: TitleBarTokens {
             background: band,
             text: band_text,
@@ -575,7 +606,7 @@ pub fn resolve(source: &str, adjust: Adjust) -> Result<Tokens> {
     let colors = layer(derived, &file, "colors", &scope)?;
     flatten(&serde_json::to_value(&colors)?, "", &mut scope);
 
-    let derived = derive_components(&colors, &palette);
+    let derived = derive_components(&colors, &palette, dark);
     let components = layer(derived, &file, "components", &scope)?;
 
     let typo = file.get("typography");
@@ -594,6 +625,7 @@ pub fn resolve(source: &str, adjust: Adjust) -> Result<Tokens> {
         // Bundled with the app (assets/fonts), so both platforms match.
         ui: "Inter".into(),
         reading: "Inter".into(),
+        display: "Fredoka".into(),
         mono: None,
     };
     let fonts = layer(fonts, typo.unwrap_or(&Value::Null), "fonts", &scope)?;
@@ -676,7 +708,19 @@ pub fn check(t: &Tokens) -> Vec<String> {
     let selected_row = over(ml.selected, ml.background);
     let hover_row = over(ml.hover, ml.background);
     let selected_folder = over(sb.selected, sb.background);
-    let pairs: [(&str, Hsla, Hsla, f32); 30] = [
+    let si = &c.sign_in;
+    let pairs: [(&str, Hsla, Hsla, f32); 36] = [
+        ("signIn.skyText", si.sky_text, si.sky, 4.5),
+        (
+            "signIn.skySecondaryText",
+            si.sky_secondary_text,
+            si.sky,
+            4.5,
+        ),
+        ("signIn.error", si.error, si.sky, 4.5),
+        ("signIn.seaText", si.sea_text, si.sea, 4.5),
+        ("signIn.buttonText", si.button_text, si.button, 4.5),
+        ("signIn.fieldBorder", si.field_border, si.sky, 3.0),
         ("titleBar.text", tb.text, tb.background, 4.5),
         (
             "titleBar.secondaryText",

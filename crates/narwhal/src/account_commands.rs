@@ -84,7 +84,12 @@ impl Shell {
                 } else {
                     self.status.sign_in_failed();
                 }
-                self.welcome_error = Some(format!("Sign-in failed: {reason}").into());
+                self.welcome_error = Some(if reason.starts_with("request failed") {
+                    // The details (a URL, the socket's error) are in the log.
+                    "Couldn’t reach the sign-in server. Check your connection and try again.".into()
+                } else {
+                    format!("Sign-in failed: {reason}").into()
+                });
                 self.notify_user(format!("Sign-in failed: {reason}"), cx);
                 return;
             }

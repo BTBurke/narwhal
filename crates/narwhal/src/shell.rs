@@ -179,8 +179,8 @@ pub struct Shell {
     reading_caret: ReadingCaret,
     /// A background send of the reports a failed send left on disk.
     pub(crate) reports_flushing: bool,
-    /// The welcome dialog's handle box, while the dialog is open.
-    pub(crate) welcome: Option<crate::welcome_dialog::Welcome>,
+    /// The sign-in screen, while it is up (`sign_in_screen`).
+    pub(crate) sign_in: Option<crate::sign_in_screen::SignInScreen>,
     /// Adding an account after sign-in, or an added one that stopped
     /// (`account_dialog`).
     pub(crate) onboarding: Option<crate::account_dialog::Onboarding>,
@@ -191,9 +191,9 @@ pub struct Shell {
     /// The address given when the open account was added, if any. The
     /// config's `address` wins over it.
     pub(crate) added_address: Option<String>,
-    /// Why the last sign-in from the welcome dialog failed, shown under it.
+    /// Why the last sign-in from the sign-in screen failed, shown there.
     pub(crate) welcome_error: Option<SharedString>,
-    /// "Not now": no welcome dialog for the rest of this run, until a
+    /// "Not now": no sign-in screen for the rest of this run, until a
     /// sign-out leaves nobody signed in again.
     pub(crate) welcome_dismissed: bool,
     /// While a pipeline runs: the folder and position of the cursor when it
@@ -350,7 +350,7 @@ impl Shell {
             results: Vec::new(),
             quiet: false,
             problems: Problems::new(),
-            welcome: None,
+            sign_in: None,
             onboarding: None,
             onboarding_error: None,
             onboarding_attempt: 0,
@@ -390,6 +390,8 @@ impl Shell {
         } else if this.comail.is_some() {
             this.notice = Some("Not signed in: use “Sign in” at the top right".into());
         }
+        #[cfg(debug_assertions)]
+        this.preview_sign_in();
         // Relative sync times (every 30 s) and the offline retry countdown
         // (every second while offline), not a per-frame timer.
         this.status_task = Some(cx.spawn(async move |this, cx| {
@@ -938,7 +940,7 @@ impl Shell {
                 ),
             )
             // Nobody signed in: the account's place is a button that brings
-            // the welcome dialog back (after "Not now" or Esc).
+            // the sign-in screen back (after "Not now" or Esc).
             // The account's place: the mail account is named at the top of
             // the folder list and the Atmosphere identity in the status bar,
             // so the band keeps only "Sign in" for when nobody is.
@@ -1547,6 +1549,7 @@ impl Render for Shell {
         {
             dialog.hold_focus(window, cx);
         }
+        let sign_in = self.render_sign_in_screen(window, cx);
         let overlay = self.sidebar_overlay;
         let t = cx.tokens();
         let (bg, fg) = (t.colors.surface.app, t.colors.text.primary);
@@ -1565,24 +1568,28 @@ impl Render for Shell {
             .bg(bg)
             .text_color(fg)
             .font_family(font)
-            .child(self.render_title_bar(window, cx))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .key_context("Mail")
-                    .child(self.render_panes(window, cx))
-                    .when(overlay, |this| {
-                        this.child(self.render_sidebar_overlay(window, cx))
-                    }),
-            )
-            .child(self.render_status_bar(window, cx))
+            .map(|shell| match sign_in {
+                // Nothing of the mailbox shows until someone is signed in.
+                Some(screen) => shell.child(screen),
+                None => shell
+                    .child(self.render_title_bar(window, cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .key_context("Mail")
+                            .child(self.render_panes(window, cx))
+                            .when(overlay, |this| {
+                                this.child(self.render_sidebar_overlay(window, cx))
+                            }),
+                    )
+                    .child(self.render_status_bar(window, cx)),
+            })
             .children(self.render_settings_menu(window, cx))
             .children(self.render_connection_details(cx))
             .children(self.render_account_menu(window, cx))
             .children(self.render_palette(cx))
-            .children(self.render_welcome_dialog(window, cx))
             .children(self.render_empty_trash_dialog(window, cx))
             .children(self.failed_send.as_ref().map(|d| d.render(window, cx)))
             .children(self.render_account_dialog(window, cx))

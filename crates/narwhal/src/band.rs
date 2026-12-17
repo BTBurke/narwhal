@@ -30,6 +30,9 @@ pub struct Band {
     children: Vec<AnyElement>,
     /// Asked by the close button: whether the window may close.
     may_close: MayClose,
+    /// Draw over what is below: no ground or border, controls in this
+    /// colour.
+    overlay: Option<Hsla>,
 }
 
 type MayClose = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
@@ -39,7 +42,14 @@ impl Band {
         Self {
             children: Vec::new(),
             may_close: Rc::new(|_, _| true),
+            overlay: None,
         }
+    }
+
+    /// A clear band over a screen that paints its own ground.
+    pub fn overlay(mut self, ink: Hsla) -> Self {
+        self.overlay = Some(ink);
+        self
     }
 
     /// Ask `may_close` before the close button closes the window. The
@@ -69,7 +79,18 @@ impl Render for DragState {
 impl RenderOnce for Band {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.tokens();
-        let tb = t.components.title_bar.clone();
+        let mut tb = t.components.title_bar.clone();
+        let name = if self.overlay.is_some() {
+            "Window"
+        } else {
+            "Mail"
+        };
+        if let Some(ink) = self.overlay {
+            tb.background = transparent_black();
+            tb.border = transparent_black();
+            tb.text = ink;
+            tb.icon = ink;
+        }
         let height = t.density.title_bar_height;
         let state = window.use_state(cx, |_, _| DragState { should_move: false });
         let client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
@@ -80,7 +101,7 @@ impl RenderOnce for Band {
             // The band's controls group under one name; the drag area itself
             // has no role.
             .role(Role::Toolbar)
-            .aria_label("Mail")
+            .aria_label(name)
             .flex_none()
             .w_full()
             .h(height)

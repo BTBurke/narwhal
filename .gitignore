@@ -15,6 +15,7 @@ node_modules/
 
 # Impeccable brand working files (comps, traces, previews)
 /.impeccable/brand/
+/.impeccable/mocks/
 testdata/
 
 # The sign-in server's dev data (SQLite, its secret)

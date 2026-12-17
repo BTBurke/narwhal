@@ -172,6 +172,35 @@ pub struct Components {
     pub reader: ReaderTokens,
     pub status_bar: StatusBarTokens,
     pub menu: MenuTokens,
+    pub sign_in: SignInTokens,
+}
+
+/// The sign-in screen: sky above, sea below. The brand's own colours in
+/// both appearances, not the palette's: it shows before anyone's theme does.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignInTokens {
+    pub sky: Hsla,
+    pub cloud: Hsla,
+    pub sky_text: Hsla,
+    pub sky_secondary_text: Hsla,
+    /// What went wrong, on the sky.
+    pub error: Hsla,
+    /// The water at the surface, and at the bottom of the window.
+    pub sea: Hsla,
+    pub sea_deep: Hsla,
+    pub sea_text: Hsla,
+    pub foam: Hsla,
+    /// Envelopes and bubbles in the water.
+    pub drift: Hsla,
+    /// The text box; its text is the stock input's.
+    pub field: Hsla,
+    pub field_border: Hsla,
+    pub button: Hsla,
+    pub button_text: Hsla,
+    pub button_hover: Hsla,
+    /// The ring around a focused button, on sky and water.
+    pub focus: Hsla,
 }
 
 /// Menus that open over the window, such as the view settings.
@@ -328,6 +357,8 @@ pub struct Fonts {
     pub ui: SharedString,
     /// The reading pane.
     pub reading: SharedString,
+    /// The sign-in screen's headlines: the wordmark's face.
+    pub display: SharedString,
     /// Left out: the platform's monospace font.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mono: Option<SharedString>,

@@ -54,14 +54,43 @@ pub const BRAND_MARK: &str = "icons/narwhal-mark.svg";
 /// The mark's drawn size in the band, matching its 35x24 viewBox.
 pub const BRAND_MARK_SIZE: (f32, f32) = (35., 24.);
 
+/// The sign-in screen's drawings. The narwhal is a bitmap; the rest are
+/// one-colour shapes, tinted where they're drawn.
+pub const SIGN_IN_NARWHAL: &str = "images/narwhal-surfacing.png";
+pub const SIGN_IN_WORDMARK: &str = "icons/sign-in/wordmark.svg";
+pub const SIGN_IN_CLOUD: &str = "icons/sign-in/cloud.svg";
+pub const SIGN_IN_ENVELOPE: &str = "icons/sign-in/envelope.svg";
+
+/// Our own files, by path.
+const FILES: [(&str, &[u8]); 5] = [
+    (
+        BRAND_MARK,
+        include_bytes!("../assets/icons/narwhal-mark.svg"),
+    ),
+    (
+        SIGN_IN_NARWHAL,
+        include_bytes!("../assets/images/narwhal-surfacing.png"),
+    ),
+    (
+        SIGN_IN_WORDMARK,
+        include_bytes!("../assets/icons/sign-in/wordmark.svg"),
+    ),
+    (
+        SIGN_IN_CLOUD,
+        include_bytes!("../assets/icons/sign-in/cloud.svg"),
+    ),
+    (
+        SIGN_IN_ENVELOPE,
+        include_bytes!("../assets/icons/sign-in/envelope.svg"),
+    ),
+];
+
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == BRAND_MARK {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/narwhal-mark.svg"
-            ))));
+        if let Some((_, bytes)) = FILES.iter().find(|(name, _)| *name == path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
         }
         if let Some(bytes) = ShellIcons.load(path)? {
             return Ok(Some(bytes));
@@ -72,9 +101,12 @@ impl AssetSource for AppAssets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(ShellIcons.list(path)?);
-        if BRAND_MARK.starts_with(path) {
-            paths.push(BRAND_MARK.into());
-        }
+        paths.extend(
+            FILES
+                .iter()
+                .filter(|(name, _)| name.starts_with(path))
+                .map(|(name, _)| SharedString::from(*name)),
+        );
         paths.sort();
         paths.dedup();
         Ok(paths)

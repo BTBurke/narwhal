@@ -187,11 +187,12 @@ A blue world: navy band, sky-tinted chrome, cloud-white ground, one coral accent
 ### Named Rules
 **The One Warm Colour Rule.** Coral marks unread and nothing else. Flags take `caution`, errors take `critical`; neither borrows the signal colour.
 
-**The Sky Belongs to the Band Rule.** The band is the only full-strength fill in the window. Sidebar, status bar, list and reader stay pale (in dark: slate chrome over a darker ground, each a visible step apart) so the band reads as the account's sky, not as one of several coloured panels.
+**The Sky Belongs to the Band Rule.** The band is the only full-strength fill in the window. Sidebar, status bar, list and reader stay pale (in dark: slate chrome over a darker ground, each a visible step apart) so the band reads as the account's sky, not as one of several coloured panels. The sign-in screen is the one exception: it replaces the band, and its sea and sky are the whole window.
 
 ## Typography
 
 **UI and Reading Font:** Inter (bundled, 400/500/600/700, OFL), for both `fonts.ui` and `fonts.reading`.
+**Display Font:** Fredoka Bold (bundled, OFL; `fonts.display`), the wordmark's face. Sign-in headlines only, never inside the mailbox.
 **Mono:** the platform monospace (`fonts.mono` unset).
 
 **Character:** One clean sans at small, tightly stepped sizes. Weight carries hierarchy: unread is heavier, not bigger; group headers are heavier than their folders.
@@ -276,6 +277,13 @@ Our own components read tokens directly from `components.*`; stock gpui-componen
 - **Header:** subject at reader-subject size with reply/reply-all/forward/more actions (32px, 8px radius); a 1px rule; 48px avatar, sender at strong weight, handle in identity colour (or address in meta), To/Cc, date right-aligned in meta.
 - **Quotes:** the "On … wrote:" attribution in meta type and colour after a 1px rule; quoted text in `reader.quoteText` (body ink by default) with a 2px `reader.quoteRule` on its left.
 - **Attachment cards:** 1px `reader.attachmentBorder`, 8px radius, 12/16px padding, file icon, name and size, a download action.
+
+### Sign-in screen
+`sign_in_screen.rs`, drawn by `sign_in_scene.rs`. It takes the whole window while nobody is signed in: the Atmosphere's pale sky over the ocean the mail is in, cut by one foam-edged wave, with the narwhal at the waterline. Words go in the sky, the box with its joined button just above the water, small print and the way out in the water.
+- **Colours** are the brand's (`brand/`), not the palette's: `components.signIn`, by day (pale sky, navy ink and button) and by night (navy sky, ivory button). They are tokens like any other, so a theme can still set them.
+- **The narwhal acts the step out:** at the surface for the handle, under water while it looks for the mailbox, back up with the envelopes once found. Each is one eased move (1.1 s), then everything rests; only the lookup keeps the waves moving. Reduced motion jumps to the pose.
+- **Errors** take the line above the box, in `signIn.error`.
+- **Small windows** (under 900 px): the words take the width and the narwhal waits under water at the right.
 
 ## Do's and Don'ts
 
