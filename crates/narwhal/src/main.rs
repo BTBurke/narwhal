@@ -43,6 +43,7 @@ mod sign_in_screen;
 mod spoken;
 mod store_dialog;
 mod theme;
+mod updates;
 
 use std::rc::Rc;
 use std::time::Instant;
@@ -56,6 +57,11 @@ use crate::layout_state::LayoutState;
 use crate::shell::Shell;
 
 fn main() {
+    // What the updater runs to see that a new version starts here.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("narwhal {}", build_info::version());
+        return;
+    }
     let started = Instant::now();
     let is_debug = debug_enabled();
     let data_dir = dirs::data_dir().map(|dir| dir.join("narwhal"));
@@ -89,6 +95,8 @@ fn main() {
         debug_on = is_debug,
         "narwhal starting"
     );
+    let updates = updates::Updates::at_launch(data_dir.as_deref());
+    let too_old = updates.as_ref().is_some_and(updates::Updates::too_old);
     // With a sign-in server (MAIL_SERVER_URL, or the build's default) the app
     // shows comail mail: the stored account's warm cache is projected before
     // the window opens and syncs in the background, or the mailbox stays
@@ -163,7 +171,7 @@ fn main() {
             ),
             Err(err) => tracing::error!(error = %err, "the local store could not be read"),
         }
-        account.start()
+        account.start(!too_old)
     });
     let store = Rc::new(store);
     let layout = LayoutState::load();
@@ -260,6 +268,7 @@ fn main() {
                             discover,
                             added_address,
                             open_failure,
+                            updates,
                         },
                         layout,
                         keymap,

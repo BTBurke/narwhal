@@ -5,7 +5,8 @@
 #
 # Linux x86_64: unpacks the tarball and runs its install.sh (into ~/.local).
 # macOS arm64: copies Narwhal.app from the .dmg into /Applications (or
-# ~/Applications). Every download is checked against the release's SHA256SUMS.
+# ~/Applications). Every download is checked against the release's SHA256SUMS,
+# and that against our signature (the key is below).
 #
 #   NARWHAL_RELEASE=v0.1.0-alpha.1   a given release instead of the newest
 #   ... | bash -s -- --uninstall     remove the app (your mail and sign-in stay)
@@ -17,6 +18,12 @@
 set -euo pipefail
 
 downloads=${NARWHAL_DOWNLOADS:-https://narwhal.at/download}
+
+# The public half of the release key (crates/update/release.pub.pem in the repository).
+release_key='-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEN4b8KCS5zS2Laf3mfccvSiY6OkUv
+/PDe94QS/sVi4asEP1jedZiguiwGlZ9WBCo7NFdGRXiVUz5kVBK99ghOdg==
+-----END PUBLIC KEY-----'
 
 say() { printf 'narwhal: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
@@ -52,6 +59,7 @@ uninstall() {
 main() {
     if [ "${1:-}" = --uninstall ]; then uninstall; return; fi
     command -v curl >/dev/null || die "needs curl"
+    command -v openssl >/dev/null || die "needs openssl, to check the release's signature"
     local suffix release=${NARWHAL_RELEASE:-}
     suffix=$(platform)
     # The newest tag, so every download below is a versioned path that never
@@ -68,10 +76,17 @@ main() {
     # SHA256SUMS names every file in the release, so it is also the index.
     curl -fsSL -o "$tmp/SHA256SUMS" "$downloads/$release/SHA256SUMS" \
         || die "no release $release at $downloads/"
+    curl -fsSL -o "$tmp/SHA256SUMS.sig" "$downloads/$release/SHA256SUMS.sig" \
+        || die "release $release is not signed: not installing"
+    printf '%s\n' "$release_key" > "$tmp/release.pub.pem"
+    openssl dgst -sha256 -verify "$tmp/release.pub.pem" -signature "$tmp/SHA256SUMS.sig" \
+        "$tmp/SHA256SUMS" >/dev/null 2>&1 \
+        || die "the signature of release $release is wrong: not installing"
     local want='' file=''
     read -r want file < <(grep -- "-$suffix\$" "$tmp/SHA256SUMS" | head -1) || true
     file=${file#\*}
-    [ -n "$want" ] && [ -n "$file" ] || die "release $release has no $suffix build; see $downloads/"
+    # The name carries the version, so a signed older release can't pass for this one.
+    [ -n "$want" ] && [ "$file" = "narwhal-${release#v}-$suffix" ] || die "release $release has no $suffix build; see $downloads/"
 
     say "downloading $file ($release)"
     curl -fL --progress-bar -o "$tmp/$file" "$downloads/$release/$file"

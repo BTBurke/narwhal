@@ -274,6 +274,7 @@ pub(crate) fn is_app_command(cmd: Cmd) -> bool {
             | SwitchAccount
             | SendReport
             | ReloadConfig
+            | CheckForUpdates
             | Quit
     )
 }

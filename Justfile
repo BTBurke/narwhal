@@ -40,6 +40,7 @@ publish VERSION: mirror
     set -euo pipefail
     [[ "{{VERSION}}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
         || { echo "publish: VERSION looks like 0.1.0-alpha.1, without the v" >&2; exit 1; }
+    grep -q "^{{VERSION}} " releases/changelogs || echo "publish: no changelog for {{VERSION}} in releases/changelogs" >&2
     git tag "v{{VERSION}}" main
     git push origin "v{{VERSION}}"
     git push github "v{{VERSION}}"

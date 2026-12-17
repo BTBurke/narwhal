@@ -59,7 +59,7 @@ impl OpenFailure {
 
     fn buttons(&self) -> &'static [(&'static str, bool)] {
         if self.newer {
-            &[("Close", false), ("Open the download page", false)]
+            &[("Close", false), ("Get the newest version", false)]
         } else {
             &[("Close", false)]
         }
@@ -72,6 +72,8 @@ impl Shell {
         self.settings_open = false;
         self.palette_mode = None;
         self.notify_error(failure.title(), cx);
+        // The sign-in screen is what is left: it must not read as signed out.
+        self.welcome_error = Some(format!("{}. You’re still signed in.", failure.title()).into());
         let this = cx.entity().downgrade();
         self.open_failure = Some(Confirm::new(
             failure.title(),
@@ -80,13 +82,17 @@ impl Shell {
             move |answer, window, cx| {
                 this.update(cx, |this, cx| {
                     this.open_failure = None;
+                    if answer == Some(1) {
+                        if this.updates.is_some() {
+                            this.check_for_update(true, cx);
+                        } else {
+                            cx.open_url(DOWNLOADS);
+                        }
+                    }
                     this.list_focus.focus(window, cx);
                     cx.notify();
                 })
                 .ok();
-                if answer == Some(1) {
-                    cx.open_url(DOWNLOADS);
-                }
             },
             cx,
         ));

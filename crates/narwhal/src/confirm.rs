@@ -1,7 +1,8 @@
 //! A small modal question over a window: a title, a sentence or two, and a
 //! row of buttons. Esc and a click on the scrim answer nothing (`None`);
 //! Enter presses the button with focus, the first one to begin with; Tab,
-//! Shift+Tab and the left and right arrows move between the buttons.
+//! Shift+Tab and the left and right arrows move between the buttons. A link
+//! under the text (Tab reaches it) opens in the browser and answers nothing.
 
 use std::rc::Rc;
 
@@ -22,6 +23,8 @@ pub(crate) struct Confirm {
     text: Vec<SharedString>,
     /// The caption, whether it destroys something, and its focus.
     buttons: Vec<(SharedString, bool, FocusHandle)>,
+    /// The caption, the address, and its focus.
+    link: Option<(SharedString, String, FocusHandle)>,
     focus: FocusHandle,
     answer: Answer,
 }
@@ -45,9 +48,25 @@ impl Confirm {
                     ((*caption).into(), *danger, focus)
                 })
                 .collect(),
+            link: None,
             focus: cx.focus_handle(),
             answer: Rc::new(answer),
         }
+    }
+
+    pub(crate) fn with_link(
+        mut self,
+        caption: impl Into<SharedString>,
+        url: String,
+        cx: &mut App,
+    ) -> Self {
+        self.link = Some((caption.into(), url, cx.focus_handle().tab_stop(true)));
+        self
+    }
+
+    /// Change what it says, keeping the buttons and their focus.
+    pub(crate) fn set_text(&mut self, text: Vec<SharedString>) {
+        self.text = text;
     }
 
     /// Keep the keyboard in the dialog: call while rendering its window.
@@ -117,6 +136,7 @@ impl Confirm {
 
         let handles: Vec<FocusHandle> = self.buttons.iter().map(|b| b.2.clone()).collect();
         let answer = self.answer.clone();
+        let link = self.link.as_ref().map(|(_, _, focus)| focus.clone());
         let keys = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
             let m = event.keystroke.modifiers;
             if m.control || m.alt || m.platform || m.function {
@@ -129,6 +149,8 @@ impl Confirm {
             let step = |by: usize| &handles[(at + by) % handles.len()];
             match event.keystroke.key.as_str() {
                 "escape" => answer(None, window, cx),
+                // gpui turns Enter on the focused link into its click.
+                "enter" if link.as_ref().is_some_and(|l| l.is_focused(window)) => {}
                 "enter" => answer(Some(at), window, cx),
                 "left" => step(handles.len() - 1).focus(window, cx),
                 "right" => step(1).focus(window, cx),
@@ -197,6 +219,32 @@ impl Confirm {
                                     .text_role(&ui.body)
                                     .text_color(c.text.secondary)
                                     .child(text.clone())
+                            }))
+                            .children(self.link.clone().map(|(caption, url, focus)| {
+                                let ring = if focus.is_focused(window) {
+                                    c.border.focus
+                                } else {
+                                    transparent_black()
+                                };
+                                h_flex().child(
+                                    div()
+                                        .track_focus(&focus)
+                                        .id("confirm-link")
+                                        .role(Role::Link)
+                                        .aria_label(caption.clone())
+                                        // The ring's room, without moving the text in.
+                                        .mx(px(-5.))
+                                        .px_1()
+                                        .rounded(button_radius)
+                                        .border_1()
+                                        .border_color(ring)
+                                        .text_role(&ui.body)
+                                        .text_color(c.text.link)
+                                        .underline()
+                                        .cursor_pointer()
+                                        .child(caption)
+                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                )
                             }))
                             .child(h_flex().pt_2().gap_2().justify_end().children(buttons))
                             .focus_trap("confirm-trap", &self.focus),

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Install Narwhal for this user into ~/.local (no root). `./install.sh
 # --uninstall` removes it again; your mail store and sign-in stay.
+# `--menu-only` writes only the icon and menu entry: the app's updater runs it
+# after replacing the binary itself.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 bin=$HOME/.local/bin
@@ -13,7 +15,7 @@ if [ "${1:-}" = --uninstall ]; then
     exit 0
 fi
 
-install -Dm 0755 "$here/narwhal" "$bin/narwhal"
+[ "${1:-}" = --menu-only ] || install -Dm 0755 "$here/narwhal" "$bin/narwhal"
 install -Dm 0644 "$here/at.narwhal.Narwhal.png" "$icons/at.narwhal.Narwhal.png"
 # The menu entry runs the installed binary by its full path, so it works
 # even where ~/.local/bin isn't on the launcher's PATH.

@@ -20,6 +20,12 @@ pub fn version() -> &'static str {
     }
 }
 
+/// This build's version, if it is a published release: only those update
+/// themselves. A workflow run without a tag is `dev-COMMIT`, not a version.
+pub fn release() -> Option<update::Version> {
+    option_env!("NARWHAL_VERSION").and_then(|version| update::Version::parse(version).ok())
+}
+
 /// The user agent for our HTTP clients.
 pub fn user_agent() -> String {
     format!("atmosphere-mail/{}", version())

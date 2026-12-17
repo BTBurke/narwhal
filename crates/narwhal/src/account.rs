@@ -475,8 +475,9 @@ impl Account {
         self.projection.project(&self.cache, store)
     }
 
-    /// Start the worker thread and hand the app its read side.
-    pub fn start(self) -> Session {
+    /// Start the worker thread and hand the app its read side. Without
+    /// `sync` (this version is too old for it) there is only the read side.
+    pub fn start(self, sync: bool) -> Session {
         let Account {
             sign_in,
             signed,
@@ -491,7 +492,7 @@ impl Account {
         let thread_events = events.clone();
         let did = signed.did.clone();
         let report_sign_in = Arc::clone(&sign_in);
-        info!(did = %did, "sync worker thread starting");
+        info!(did = %did, sync, "sync worker thread starting");
         let spawned = std::thread::Builder::new()
             .name("mailsync".into())
             .spawn(move || {
@@ -511,6 +512,9 @@ impl Account {
                 // Sign-out drops `stop`: the worker's future is dropped at
                 // its next await, which closes its store connections.
                 runtime.block_on(async move {
+                    if !sync {
+                        return;
+                    }
                     tokio::select! {
                         () = worker(sign_in, did, accounts_dir, thread_events) => {}
                         _ = stopped => {}
@@ -561,6 +565,13 @@ pub struct Session {
 }
 
 impl Session {
+    /// Stop syncing. The local mail still reads, and changes still queue.
+    pub fn halt(&mut self) {
+        self.changes = None;
+        // Dropping the old one stops the worker.
+        self.stop = oneshot::channel().0;
+    }
+
     /// The account's handle, name and avatar, once known.
     pub fn identity(&self) -> Option<&crate::identity::Identity> {
         self.identity.as_ref()

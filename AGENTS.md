@@ -13,6 +13,7 @@ design changes.
 | `crates/comail` | comail's mailbox records: keys, validation, reduction, snapshots, sync cursor |
 | `crates/spaces` | atproto spaces client: credentials, signed reads |
 | `crates/mailbody` | message bodies (MIME, HTML, Markdown), read and composed |
+| `crates/update` | the app's updater: signed release files, download, replacing the installed app |
 | `crates/fixtures` | synthetic mailboxes and `.eml` import |
 
 ## Building and testing

@@ -77,6 +77,13 @@ impl Shell {
             || (self.sign_in.is_some() && self.account_busy && self.account.is_none())
     }
 
+    /// Whether the user is in the middle of signing in: typing a handle, or
+    /// waiting for the browser.
+    pub(crate) fn signing_in(&self, cx: &App) -> bool {
+        let typed = |screen: &SignInScreen| !screen.handle.read(cx).value().is_empty();
+        self.sign_in_cancel.is_some() || self.sign_in.as_ref().is_some_and(typed)
+    }
+
     /// The title bar's "Sign in" button: the screen again, until someone
     /// signs in.
     pub(crate) fn open_welcome(&mut self, cx: &mut Context<Self>) {
@@ -209,7 +216,8 @@ impl Shell {
             });
         }
         let step = self.sign_in_step(window, cx)?;
-        let covered = self.problems.is_open() || self.palette_mode.is_some();
+        let covered =
+            self.problems.is_open() || self.palette_mode.is_some() || self.modal().is_some();
         let screen = self.sign_in.as_mut()?;
         let (primary_focus, secondary_focus) = (screen.primary.clone(), screen.secondary.clone());
         let root_focus = screen.focus.clone();

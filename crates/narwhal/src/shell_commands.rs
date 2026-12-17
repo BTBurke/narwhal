@@ -81,8 +81,7 @@ impl Shell {
         self.palette_mode.is_some()
             || self.problems.is_open()
             || self.empty_trash.is_some()
-            || self.failed_send.is_some()
-            || self.open_failure.is_some()
+            || self.modal().is_some()
             || self.onboarding.is_some()
             || self.welcome_wanted()
             || self.settings_open
@@ -381,6 +380,10 @@ impl Shell {
                 Ok(Flow::Continue)
             }
             SendMessage | AttachFile => Err("only in a compose window".into()),
+            CheckForUpdates => {
+                self.check_for_update(true, cx);
+                Ok(Flow::Continue)
+            }
             Quit => {
                 if self.may_quit(cx) {
                     cx.quit();
@@ -447,7 +450,7 @@ impl Shell {
             self.dismiss_problem(window, cx);
         } else if self.empty_trash.is_some() {
             self.dismiss_empty_trash(window, cx);
-        } else if let Some(dialog) = self.open_failure.as_ref().or(self.failed_send.as_ref()) {
+        } else if let Some(dialog) = self.modal() {
             dialog.put_off(window, cx);
         } else if self.onboarding.is_some() {
             self.onboarding_dismiss(window, cx);

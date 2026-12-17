@@ -158,7 +158,7 @@ impl Shell {
             self.notify_user(format!("the local mail could not be read: {error}"), cx);
         }
         self.replace_store(store);
-        self.attach_account(account.start(), cx);
+        self.attach_account(account.start(!self.too_old()), cx);
         self.notify_user("Signed in: syncing your mail", cx);
         cx.notify();
     }

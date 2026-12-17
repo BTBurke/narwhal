@@ -126,6 +126,8 @@ pub struct Shell {
     pub(crate) failed_seen: HashSet<String>,
     /// The dialog about local mail that could not be opened.
     pub(crate) open_failure: Option<crate::confirm::Confirm>,
+    /// New versions, in a release build.
+    pub(crate) updates: Option<crate::updates::Updates>,
     /// Quitting already said that a message is still on its way out.
     pub(crate) quit_warned: bool,
     /// Bumped for a message each time its body arrives, so a message window
@@ -220,6 +222,8 @@ pub struct Startup {
     pub added_address: Option<String>,
     /// The restored account's local mail could not be opened.
     pub open_failure: Option<crate::store_dialog::OpenFailure>,
+    /// In a release build.
+    pub updates: Option<crate::updates::Updates>,
 }
 
 impl Shell {
@@ -281,9 +285,14 @@ impl Shell {
             }),
             cx.on_app_quit(|this, _| {
                 this.layout.save();
+                this.install_update();
                 async {}
             }),
-            cx.on_release(|this, _| this.layout.save()),
+            // Closing the window releases this before the app quits.
+            cx.on_release(|this, _| {
+                this.layout.save();
+                this.install_update();
+            }),
         ];
 
         crate::reader_timing::watch_frames(window);
@@ -338,6 +347,7 @@ impl Shell {
             failed_send: None,
             failed_seen: HashSet::new(),
             open_failure: None,
+            updates: startup.updates,
             quit_warned: false,
             body_versions: HashMap::new(),
             target_override: None,
@@ -397,6 +407,7 @@ impl Shell {
         } else if this.comail.is_some() {
             this.notice = Some("Not signed in: use “Sign in” at the top right".into());
         }
+        this.start_update_checks(cx);
         #[cfg(debug_assertions)]
         this.preview_sign_in();
         // Relative sync times (every 30 s) and the offline retry countdown
@@ -414,6 +425,15 @@ impl Shell {
             }
         }));
         this
+    }
+
+    /// The question on top, if one is open.
+    pub(crate) fn modal(&self) -> Option<&crate::confirm::Confirm> {
+        let update = self.updates.as_ref().and_then(|u| u.dialog.as_ref());
+        self.open_failure
+            .as_ref()
+            .or(update)
+            .or(self.failed_send.as_ref())
     }
 
     /// Take `account`'s events and keep it as the current account.
@@ -437,6 +457,7 @@ impl Shell {
         self.body_requests = None;
         self.requested_bodies.clear();
         self.account = Some(account);
+        self.halt_if_too_old(cx);
         // One that failed before the user could be told, or that they put off.
         self.failed_send = None;
         self.failed_seen.clear();
@@ -1083,6 +1104,21 @@ impl Shell {
                     .h_full()
                     .py_0p5()
                     .gap_1()
+                    .when_some(
+                        self.updates.as_ref().and_then(|updates| updates.label()),
+                        |row, label| {
+                            row.child(
+                                control("update")
+                                    .role(Role::Button)
+                                    .aria_label(label.clone())
+                                    .text_color(sb.text)
+                                    .child(label)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.show_update_dialog(cx)),
+                                    ),
+                            )
+                        },
+                    )
                     .when_some(connection, |row, (label, color)| {
                         row.child(
                             control("connection")
@@ -1521,6 +1557,7 @@ impl Focusable for Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_search_clear(window, cx);
+        self.offer_update(window, cx);
         let viewport = window.viewport_size();
         let laid_out = (viewport, Self::pane_width(window));
         if self.laid_out_at != Some(laid_out) {
@@ -1552,7 +1589,7 @@ impl Render for Shell {
         {
             self.empty_trash_focus.focus(window, cx);
         } else if self.palette_mode.is_none()
-            && let Some(dialog) = self.open_failure.as_ref().or(self.failed_send.as_ref())
+            && let Some(dialog) = self.modal()
         {
             dialog.hold_focus(window, cx);
         }
@@ -1598,9 +1635,8 @@ impl Render for Shell {
             .children(self.render_account_menu(window, cx))
             .children(self.render_palette(cx))
             .children(self.render_empty_trash_dialog(window, cx))
-            .children(self.failed_send.as_ref().map(|d| d.render(window, cx)))
             .children(self.render_account_dialog(window, cx))
-            .children(self.open_failure.as_ref().map(|d| d.render(window, cx)))
+            .children(self.modal().map(|dialog| dialog.render(window, cx)))
             .children(self.render_problem_dialog(cx))
             .child(self.announcer.render())
     }

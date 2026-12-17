@@ -21,6 +21,8 @@ pub enum AccountState {
     /// The mailbox can't be reached (its space is gone, the account is
     /// deactivated): the worker stopped and no retry helps.
     Unavailable,
+    /// This version is too old to sync: the worker stopped.
+    UpdateNeeded,
 }
 
 impl AccountState {
@@ -31,6 +33,7 @@ impl AccountState {
             AccountState::SignedIn => "Signed in",
             AccountState::SignInNeeded => "Sign in needed",
             AccountState::Unavailable => "Mailbox unavailable",
+            AccountState::UpdateNeeded => "Update needed",
         }
     }
 }
@@ -156,6 +159,14 @@ impl ConnectionStatus {
     /// A sign-in failed or was cancelled with the old account still active.
     pub fn sign_in_restored(&mut self) {
         self.account = AccountState::SignedIn;
+    }
+
+    /// This version must not sync any more.
+    pub fn update_needed(&mut self) {
+        self.account = AccountState::UpdateNeeded;
+        self.websocket = false;
+        self.offline = None;
+        self.syncing = false;
     }
 
     pub fn set_pending(&mut self, pending: u64) {
@@ -290,7 +301,9 @@ impl ConnectionStatus {
     /// The semantic tone of the compact widget.
     pub fn tone(&self, _now: Instant) -> Tone {
         match self.account {
-            AccountState::SignInNeeded | AccountState::Unavailable => return Tone::Error,
+            AccountState::SignInNeeded | AccountState::Unavailable | AccountState::UpdateNeeded => {
+                return Tone::Error;
+            }
             AccountState::SigningIn => return Tone::Busy,
             AccountState::NotSignedIn => return Tone::Warning,
             AccountState::SignedIn => {}
@@ -315,6 +328,7 @@ impl ConnectionStatus {
         match self.account {
             AccountState::SignInNeeded => return "Sign in needed".to_owned(),
             AccountState::Unavailable => return "Mailbox unavailable".to_owned(),
+            AccountState::UpdateNeeded => return "Update needed".to_owned(),
             AccountState::SigningIn => return "Signing in…".to_owned(),
             AccountState::NotSignedIn => return "Not signed in".to_owned(),
             AccountState::SignedIn => {}

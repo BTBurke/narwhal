@@ -90,9 +90,12 @@ both remotes (`github` uses a deploy key for that one repo, SSH alias `github-na
   can be run again after that. Running the workflow by hand builds the packages as workflow
   artifacts only.
 - `just publish` then runs `scripts/sync-release.sh vX`: it waits for the release's `SHA256SUMS`,
-  fetches every file it names, checks them, and rsyncs them to the VPS as
-  `narwhal.at/download/vX/`, moving `download/LATEST` and the `download/latest` link to it. Older releases stay. If the wait is cut
-  short, `just sync-release vX` finishes it.
+  fetches every file it names, checks and signs them (`scripts/sign-release.sh`, see "Updates"), and
+  rsyncs them to the VPS as `narwhal.at/download/vX/`, then moves `download/LATEST` and the
+  `download/latest` link to it. Older releases stay, and a file already there is never replaced. If
+  the wait is cut short, `just sync-release vX` finishes it.
+- Before it, put the release's changelog page in `releases/changelogs`, if it has one, and check
+  `releases/minimum` (`releases/README.md`).
 
 | Platform | Package | Built on | Notes |
 |---|---|---|---|
@@ -102,7 +105,7 @@ both remotes (`github` uses a deploy key for that one repo, SSH alias `github-na
 
 Testers install and update with `curl -fsSL https://narwhal.at/install.sh | bash`
 (`scripts/install.sh`). It reads `download/LATEST` for the newest tag, then that release's
-`SHA256SUMS` (which doubles as the index), fetches the file for its platform and checks it, then on Linux runs the tarball's `install.sh` and on macOS
+`SHA256SUMS` (which doubles as the index) and its signature, fetches the file for its platform and checks it, then on Linux runs the tarball's `install.sh` and on macOS
 copies `Narwhal.app` into `/Applications`. A curl download
 carries no quarantine flag, so Gatekeeper doesn't stop the first launch. `NARWHAL_RELEASE=vX`
 picks a release; `bash -s -- --uninstall` removes the app. Windows testers download the zip from
@@ -130,4 +133,57 @@ requirement.
 - A new certificate (lost, leaked, or expired in 2036) changes the requirement: every tester's
   Keychain asks once more after that update. Change the fingerprint in the workflow with it.
 
-Later: a Nix flake (fa70529), newest and minimum versions from the server (9e81b87).
+### Updates
+
+A release build offers newer versions and installs them itself (9e81b87). `crates/update` does the
+work, with no gpui; `crates/narwhal/src/updates.rs` decides when to ask and restarts the app.
+
+**What is signed.** `scripts/sign-release.sh` adds three files to a release's folder: `release.json`
+(version, minimum version, an optional changelog link, and each platform's file, size and SHA-256), `release.json.sig`
+and `SHA256SUMS.sig`. The app reads the first two, `install.sh` the last. The key is ECDSA P-256, so
+that the stock `openssl` can check it in the installer.
+
+- The private key lives on the sprite in `~/.config/narwhal-signing/release.key.pem`, never in the
+  repository or on GitHub. **Back it up:** without it no installed app accepts another update. The
+  public half is `crates/update/release.pub.pem`, built into the app and copied into `install.sh` (a
+  test compares them).
+- It protects against a changed web server, CDN or download. It doesn't protect against a bad build:
+  the sprite signs what GitHub built. And `install.sh` comes from the same server as the files, so
+  a server someone else controls can still fool a first install.
+- The files are in the release's own folder, whose paths never change, so a cache can't pair a file
+  with another one's signature. `LATEST` itself isn't signed: pointing it at an older release hides
+  an update but can't downgrade anyone. Moving it back is how to withdraw a release.
+
+**In the app.** It checks at launch and every 6 hours; "Check for updates…" checks now. A newer
+version gets one dialog per run, once nothing else has the user (no dialog, menu, palette, search or
+half-typed handle), with Later focused. It links to the release's changelog, which opens in the
+browser; what changed is never in the dialog itself. After Later, a button in the status bar stays. An update is:
+
+1. download into `.narwhal-update-*` beside the installed app, with the size and SHA-256 checked;
+2. unpack with the system's own tools, and run the new binary with `--version`: one that can't start
+   here (an older glibc, say) is refused;
+3. swap, then restart. An unsent message stops the restart, as it stops quitting. If the dialog was
+   put off meanwhile, the swap waits for "Restart to update" or for Narwhal to quit.
+
+| Platform | The swap |
+|---|---|
+| Linux | rename over the running binary; in `~/.local/bin`, `install.sh --menu-only` refreshes the icon and menu entry |
+| macOS | `renamex_np(RENAME_SWAP)` exchanges the two `.app` folders |
+| Windows | the running `.exe` is renamed to `narwhal.old.exe`, deleted at the next launch |
+
+A copy that can't replace itself (a folder it can't write to, the Nix store, a mounted `.dmg`) gets
+the install command instead. The app never runs `curl | bash` itself: that has the same permissions
+and would skip the app's own check.
+
+**Too old.** Below the release's `minimum` the app stops syncing and says why; mail on the device
+still opens and changes stay queued. The last `release.json` is kept in `<data dir>/narwhal/update/`
+and checked again at launch, so this holds offline too.
+
+**Not tested yet:** macOS, where App Management may refuse an app that has no Team ID, and Windows.
+Both are only type-checked.
+
+To try an update without publishing, build two versions with `NARWHAL_VERSION` set and serve a signed
+folder; `NARWHAL_DOWNLOADS` points the app and `install.sh` at it. Use versions below 0.1.0: anything
+signed with the real key is a real release to the app.
+
+Later: a Nix flake (fa70529).

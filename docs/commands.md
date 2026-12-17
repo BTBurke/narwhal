@@ -128,4 +128,5 @@ missing, or the text with no file attached.
 | `command-palette` | Command palette |  |
 | `dismiss` | Close menu or palette |  |
 | `reload-config` | Reload settings |  |
+| `check-for-updates` | Check for updates… |  |
 | `quit` | Quit |  |

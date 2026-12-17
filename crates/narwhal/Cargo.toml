@@ -15,6 +15,7 @@ mailbody.workspace = true
 mailcache = { path = "../mailcache" }
 mailsync = { path = "../mailsync" }
 signin = { path = "../signin" }
+update = { path = "../update" }
 gpui-kit.workspace = true
 dirs.workspace = true
 jiff.workspace = true

@@ -8,7 +8,9 @@
 #
 # `just publish` runs it after pushing the tag: it waits (up to 3 hours) for
 # the workflow to attach SHA256SUMS, fetches every file it names, checks them
-# and rsyncs them over. Run it again by hand if the wait was cut short.
+# signs the release (scripts/sign-release.sh) and rsyncs it over. Run it again
+# by hand if the wait was cut short: files already there are never replaced,
+# since Cloudflare and installed apps count on a release not changing.
 #
 #   NARWHAL_RELEASE_SOURCE  where the release files are (default the GitHub
 #                           mirror's release downloads)
@@ -53,12 +55,15 @@ while read -r _ file; do
     done
     echo "sync-release: fetched $file" >&2
 done < "$stage/$tag/SHA256SUMS"
-(cd "$stage/$tag" && sha256sum --quiet -c SHA256SUMS)
+scripts/sign-release.sh "$tag" "$stage/$tag"
 
+# The release first and whole, then the pointers to it. No --delete, so older
+# releases stay.
+rsync -rtz --ignore-existing --chmod=D0755,F0644 -e "ssh ${ssh_opts[*]}" "$stage/$tag" "$dest"
 if [ "$latest" = 1 ]; then
     ln -s "$tag" "$stage/latest"
     echo "$tag" > "$stage/LATEST"
+    # -l keeps `latest` a link.
+    rsync -lz --chmod=F0644 -e "ssh ${ssh_opts[*]}" "$stage/latest" "$stage/LATEST" "$dest"
 fi
-# -l keeps `latest` a link; no --delete, so older releases stay.
-rsync -rlz --chmod=D0755,F0644 -e "ssh ${ssh_opts[*]}" "$stage/" "$dest"
 echo "sync-release: $tag is at https://narwhal.at/download/$tag/$([ "$latest" = 1 ] && echo ' (and latest)')" >&2

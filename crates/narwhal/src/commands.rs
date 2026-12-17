@@ -161,6 +161,7 @@ define_commands! {
         CommandPalette "command-palette" "Command palette";
         Dismiss "dismiss" "Close menu or palette";
         ReloadConfig "reload-config" "Reload settings";
+        CheckForUpdates "check-for-updates" "Check for updates…";
         Quit "quit" "Quit";
     }
 }

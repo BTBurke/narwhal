@@ -230,7 +230,8 @@ held whole in memory.
 it with the build's `SCHEMA_VERSION`:
 
 - **Newer than the build knows:** refused (`Error::Newer`) before either file is changed. The app
-  shows a dialog with a link to the download page, not an empty mailbox.
+  shows a dialog that offers the newest version (`docs/deploying.md`, "Updates"), not an empty
+  mailbox.
 - **Older:** `state.sqlite` is copied to `state.sqlite.backup` (`VACUUM INTO`, so what is still in
   the WAL is included), then every missing step runs in one transaction per file, version number
   included. A crash or a failed step leaves the file as it was. If the copy can't be made, nothing
