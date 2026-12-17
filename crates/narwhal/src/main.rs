@@ -41,6 +41,7 @@ mod sidebar;
 mod sign_in_scene;
 mod sign_in_screen;
 mod spoken;
+mod store_dialog;
 mod theme;
 
 use std::rc::Rc;
@@ -99,6 +100,7 @@ fn main() {
     // (`docs/signing-in.md`, "Adding an account").
     let mut discover = None;
     let mut added_address = None;
+    let mut open_failure = None;
     let mut account = match (
         comail.as_ref(),
         comail.as_ref().and_then(account::Config::restore_signed),
@@ -108,7 +110,10 @@ fn main() {
                 added_address = added.address;
                 config
                     .account(signed)
-                    .map_err(|reason| tracing::error!(reason = %reason, "the account could not be opened"))
+                    .map_err(|failure| {
+                        tracing::error!(reason = %failure, "the account could not be opened");
+                        open_failure = Some(failure);
+                    })
                     .ok()
             }
             None => {
@@ -254,6 +259,7 @@ fn main() {
                             account,
                             discover,
                             added_address,
+                            open_failure,
                         },
                         layout,
                         keymap,

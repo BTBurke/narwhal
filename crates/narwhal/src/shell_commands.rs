@@ -82,6 +82,7 @@ impl Shell {
             || self.problems.is_open()
             || self.empty_trash.is_some()
             || self.failed_send.is_some()
+            || self.open_failure.is_some()
             || self.onboarding.is_some()
             || self.welcome_wanted()
             || self.settings_open
@@ -446,7 +447,7 @@ impl Shell {
             self.dismiss_problem(window, cx);
         } else if self.empty_trash.is_some() {
             self.dismiss_empty_trash(window, cx);
-        } else if let Some(dialog) = &self.failed_send {
+        } else if let Some(dialog) = self.open_failure.as_ref().or(self.failed_send.as_ref()) {
             dialog.put_off(window, cx);
         } else if self.onboarding.is_some() {
             self.onboarding_dismiss(window, cx);

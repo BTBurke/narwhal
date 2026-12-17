@@ -192,6 +192,10 @@ CREATE TABLE outbox (
   last_error   TEXT,
   undelivered  TEXT NOT NULL    -- JSON: [recipient, reason] pairs
 );
+CREATE TABLE meta (               -- schema 5; see "Updating the store"
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE problems (           -- records the reducer refused, for diagnostics
   subject TEXT NOT NULL,
   error   TEXT NOT NULL
@@ -219,6 +223,35 @@ CREATE INDEX queue_order ON queue (priority, next_try);
 
 Bodies are read and written with SQLite's incremental blob I/O, so a large message is streamed, not
 held whole in memory.
+
+## Updating the store
+
+`user_version` in each file is its schema number, the one place it is kept. `Cache::open` compares
+it with the build's `SCHEMA_VERSION`:
+
+- **Newer than the build knows:** refused (`Error::Newer`) before either file is changed. The app
+  shows a dialog with a link to the download page, not an empty mailbox.
+- **Older:** `state.sqlite` is copied to `state.sqlite.backup` (`VACUUM INTO`, so what is still in
+  the WAL is included), then every missing step runs in one transaction per file, version number
+  included. A crash or a failed step leaves the file as it was. If the copy can't be made, nothing
+  is migrated. The copy is deleted at the first open more than 7 days after the migration, and with
+  the rest of the store at sign-out. Restoring it is manual.
+
+Only `state.sqlite` is copied: unsent messages and unconfirmed changes exist nowhere else. The bytes
+of unsent messages are in `blobs.sqlite`, which no migration so far has changed; one that does has
+to copy them first.
+
+`meta` (schema 5) in `state.sqlite` holds what the schema number doesn't say:
+
+| Key | Value |
+|---|---|
+| `derived_version` | which logic built the derived tables (`derive::DERIVED_VERSION`) |
+| `app_version` | the last app build that opened the store |
+| `migrated_from`, `migrated_at` | the schema the last migration started from, and when |
+
+**Raise `DERIVED_VERSION` when a reducer or header-parsing change makes existing rows wrong.** The
+next open then rebuilds them from the records, offline. A rebuild that fails is logged and tried
+again at the next open; the old rows stay.
 
 ## Reducing incrementally
 
@@ -589,6 +622,7 @@ The table:
 | authorizeSpaceSync 4xx with another XRPC error, other than auth | bug, `authorize-refused` |
 | SignInError::WrongServer / Config | bug, `config` |
 | store errors (except SQLite busy/locked) | bug, `store` |
+| the store is from a newer build, or can't be opened or migrated, when the app opens it | the app's own dialog ("Updating the store"); the worker never starts |
 | reducer refuses records (the `problems` count grows) | bug, `records-refused` (once per new problem) |
 | a downloaded body fails validation | bug, `body-refused` (the body stays queued with its backoff) |
 

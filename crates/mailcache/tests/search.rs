@@ -677,13 +677,13 @@ fn upgrade_from_schema_2_backfills_the_index_in_place() {
     let unread = run(&cache, "in:Inbox", 10);
     assert_eq!(unread.total, 2);
     assert_eq!(unread.header_only_matches, 1);
-    // The old messages table rows survive; schema version is now 4.
+    // The old messages table rows survive; schema version is now 5.
     drop(cache);
     let state = rusqlite::Connection::open(&state_path).unwrap();
     let version: i64 = state
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     let name: String = state
         .query_row(
             "SELECT from_name FROM messages WHERE logical_id = 'msg-with-body'",

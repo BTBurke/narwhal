@@ -19,6 +19,7 @@
 mod blobs;
 mod derive;
 mod error;
+mod meta;
 mod outbox;
 mod owner;
 pub mod query;
@@ -35,7 +36,7 @@ use atproto_space::sync::RepoOp;
 use comail::Snapshot;
 use comail::sync::Cursor;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use tracing::debug;
+use tracing::{debug, info, warn};
 
 pub use error::{Error, Result};
 pub use outbox::{OutgoingMessage, OutgoingState, Settled};
@@ -163,7 +164,8 @@ impl Cache {
     /// Open (or create) an account's directory and its two databases.
     ///
     /// The directory is created `0700` on Unix. Both files run in WAL mode and
-    /// carry a schema version in `user_version`.
+    /// carry a schema version in `user_version`; an older store is migrated
+    /// here, a newer one is refused ([`Error::Newer`]).
     pub fn open(dir: impl AsRef<Path>, did: &str) -> Result<Cache> {
         let dir = dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&dir)?;
@@ -176,15 +178,40 @@ impl Cache {
         schema::prepare(&state)?;
         let blobs = Connection::open(dir.join("blobs.sqlite"))?;
         schema::prepare(&blobs)?;
-        schema::migrate_blobs(&blobs)?;
-        // State schema 3's backfill reads stored bodies from `blobs.sqlite`.
-        schema::migrate_state(&state, &blobs)?;
-        Ok(Cache {
+        schema::upgrade(&dir, &state, &blobs)?;
+        let mut cache = Cache {
             dir,
             did: did.to_owned(),
             state,
             blobs,
-        })
+        };
+        if derive::is_stale(&cache.state)? {
+            let started = Instant::now();
+            // The old rows still show mail, so a failure isn't worth refusing
+            // to open over: the next open tries again.
+            match cache.rebuild() {
+                Ok(()) => info!(
+                    ms = started.elapsed().as_millis() as u64,
+                    "rebuilt the derived tables for this version"
+                ),
+                Err(error) => warn!(error = %error, "the derived tables could not be rebuilt"),
+            }
+        }
+        if let Err(error) = schema::drop_old_backup(&cache.dir, &cache.state) {
+            warn!(error = %error, "the store backup could not be cleared");
+        }
+        Ok(cache)
+    }
+
+    /// Record which app build has the store open. Returns the build that had
+    /// it before, when that was another one.
+    pub fn note_app_version(&self, version: &str) -> Result<Option<String>> {
+        let before = meta::get(&self.state, meta::APP_VERSION)?;
+        if before.as_deref() == Some(version) {
+            return Ok(None);
+        }
+        meta::set(&self.state, meta::APP_VERSION, version)?;
+        Ok(before)
     }
 
     pub fn dir(&self) -> &Path {

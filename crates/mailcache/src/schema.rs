@@ -1,14 +1,25 @@
 //! `state.sqlite` and `blobs.sqlite`: schema versioning and migrations.
 //!
 //! `user_version` says which schema a file holds. A file from a newer build is
-//! refused rather than guessed at; an older one is migrated in order.
+//! refused rather than guessed at; an older one is migrated in order, in one
+//! transaction, after `state.sqlite` is copied (`docs/local-store.md`,
+//! "Updating the store").
 
-use rusqlite::Connection;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use tracing::{info, warn};
 
 use crate::error::{Error, Result};
+use crate::{blobs::now, meta};
 
 /// Current schema version of both files.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
+
+/// The copy of `state.sqlite` made before its last migration.
+const BACKUP: &str = "state.sqlite.backup";
+/// How long that copy is kept. It is mail, so not for good.
+const KEEP_BACKUP: jiff::SignedDuration = jiff::SignedDuration::from_hours(7 * 24);
 
 pub(crate) fn prepare(conn: &Connection) -> Result<()> {
     conn.execute_batch(
@@ -19,49 +30,131 @@ pub(crate) fn prepare(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn migrate_state(conn: &Connection, blobs: &Connection) -> Result<()> {
-    migrate(conn, SCHEMA_VERSION, |version, conn| match version {
-        1 => v1_state(conn),
-        2 => v2_state(conn),
-        3 => v3_state(conn, blobs),
-        4 => v4_state(conn),
-        other => Err(Error::Recovery(format!(
-            "state.sqlite has no migration to schema {other}"
-        ))),
-    })
-}
-
-pub(crate) fn migrate_blobs(conn: &Connection) -> Result<()> {
-    migrate(conn, SCHEMA_VERSION, |version, conn| match version {
+/// Bring both files to [`SCHEMA_VERSION`]. Neither is touched when either is
+/// from a newer build, or when `state.sqlite` can't be copied first.
+pub(crate) fn upgrade(dir: &Path, state: &Connection, blobs: &Connection) -> Result<()> {
+    let from = known_version(state)?;
+    known_version(blobs)?;
+    if (1..SCHEMA_VERSION).contains(&from) {
+        // Unsent messages and unconfirmed changes exist nowhere else. (The
+        // bytes of unsent messages are in blobs.sqlite, which no migration so
+        // far has changed: one that does must copy those too.)
+        back_up(dir, state)?;
+        info!(from, to = SCHEMA_VERSION, "migrating the local store");
+    }
+    let blob_step = |version, conn: &Connection| match version {
         1 => v1_blobs(conn),
-        // 2 added the pending-intent table to state.sqlite only.
-        2 => Ok(()),
-        // 3 added the search index to state.sqlite only.
-        3 => Ok(()),
-        // 4 added the outbox to state.sqlite only.
-        4 => Ok(()),
+        // These changed state.sqlite only: 2 pending intents, 3 the search
+        // index, 4 the outbox, 5 `meta`.
+        2..=5 => Ok(()),
         other => Err(Error::Recovery(format!(
             "blobs.sqlite has no migration to schema {other}"
         ))),
+    };
+    let state_step = |version, conn: &Connection| match version {
+        1 => v1_state(conn),
+        2 => v2_state(conn),
+        // The search backfill reads stored bodies.
+        3 => v3_state(conn, blobs),
+        4 => v4_state(conn),
+        5 => v5_state(conn),
+        other => Err(Error::Recovery(format!(
+            "state.sqlite has no migration to schema {other}"
+        ))),
+    };
+    migrate(blobs, SCHEMA_VERSION, blob_step, |_| Ok(()))?;
+    migrate(state, SCHEMA_VERSION, state_step, |conn| {
+        if from > 0 {
+            meta::set(conn, meta::MIGRATED_FROM, &from.to_string())?;
+            meta::set(conn, meta::MIGRATED_AT, &now())?;
+        }
+        Ok(())
     })
 }
 
+fn version(conn: &Connection) -> Result<i64> {
+    Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
+/// The file's schema, refused when a newer build wrote it.
+fn known_version(conn: &Connection) -> Result<i64> {
+    let found = version(conn)?;
+    if found > SCHEMA_VERSION {
+        return Err(Error::Newer {
+            found,
+            known: SCHEMA_VERSION,
+        });
+    }
+    Ok(found)
+}
+
+/// Every missing step and the new version number, all or nothing: a crash or
+/// a failed step leaves the file as the old build had it.
 fn migrate(
     conn: &Connection,
     current: i64,
     step: impl Fn(i64, &Connection) -> Result<()>,
+    finish: impl Fn(&Connection) -> Result<()>,
 ) -> Result<()> {
-    let from: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if from > current {
-        return Err(Error::Recovery(format!(
-            "the database is schema {from}, this build knows {current}"
-        )));
+    if version(conn)? >= current {
+        return Ok(());
     }
-    // A brand-new file has user_version 0. Its DDL is IF NOT EXISTS, so a first
-    // open that crashed before recording the version is safe to run again.
-    for version in (from + 1)..=current {
-        step(version, conn)?;
-        conn.pragma_update(None, "user_version", version)?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    // Read again under the lock: another process may have just done it.
+    for next in (version(&tx)? + 1)..=current {
+        step(next, &tx)?;
+        tx.pragma_update(None, "user_version", next)?;
+    }
+    finish(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn backup_path(dir: &Path) -> PathBuf {
+    dir.join(BACKUP)
+}
+
+/// Copy `state.sqlite`, what is still in its WAL included. The last copy is
+/// replaced only once the new one is whole. An unfinished copy is mail too:
+/// it goes when this fails, or after a crash when the next open tries again
+/// (hence the fixed name).
+fn back_up(dir: &Path, state: &Connection) -> Result<()> {
+    let part = dir.join(format!("{BACKUP}.part"));
+    match std::fs::remove_file(&part) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    let name = part.to_str().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the store's path is not UTF-8",
+        )
+    })?;
+    let copied = state
+        .execute("VACUUM INTO ?1", [name])
+        .map_err(Error::from)
+        .and_then(|_| Ok(std::fs::rename(&part, backup_path(dir))?));
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    copied
+}
+
+/// Delete the copy once the migration is old enough to trust.
+pub(crate) fn drop_old_backup(dir: &Path, state: &Connection) -> Result<()> {
+    let path = backup_path(dir);
+    if !path.exists() {
+        return Ok(());
+    }
+    let migrated: Option<jiff::Timestamp> =
+        meta::get(state, meta::MIGRATED_AT)?.and_then(|at| at.parse().ok());
+    let Some(migrated) = migrated else {
+        warn!("a store backup has no migration date");
+        return Ok(());
+    };
+    if jiff::Timestamp::now().duration_since(migrated) > KEEP_BACKUP {
+        std::fs::remove_file(&path)?;
+        info!("the store backup is no longer needed");
     }
     Ok(())
 }
@@ -238,6 +331,19 @@ fn v4_state(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Facts about the store itself (`meta.rs`).
+fn v5_state(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS meta (
+           key   TEXT PRIMARY KEY,
+           value TEXT NOT NULL
+         ) WITHOUT ROWID;",
+    )?;
+    // Not the constant: stores of schema 4 and older hold what version 1 of
+    // the derivation built, whatever this build's is.
+    meta::set(conn, meta::DERIVED_VERSION, "1")
+}
+
 fn v1_blobs(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         // Not WITHOUT ROWID: SQLite's incremental blob I/O addresses a row by
@@ -260,4 +366,24 @@ fn v1_blobs(conn: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS queue_order ON queue (priority, next_try);",
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_step_undoes_the_ones_before_it() {
+        let conn = Connection::open_in_memory().unwrap();
+        let step = |next, conn: &Connection| match next {
+            1 => Ok(conn.execute_batch("CREATE TABLE one (x)")?),
+            _ => Err(Error::Recovery("no".into())),
+        };
+        assert!(migrate(&conn, 2, step, |_| Ok(())).is_err());
+        assert_eq!(version(&conn).unwrap(), 0);
+        let tables: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(tables, 0);
+    }
 }

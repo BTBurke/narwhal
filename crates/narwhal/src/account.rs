@@ -28,6 +28,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::problems::ReportData;
 use crate::projection::Projection;
+use crate::store_dialog::OpenFailure;
 
 const DEFAULT_ACCOUNT: &str = "default";
 
@@ -268,10 +269,16 @@ impl Config {
     }
 
     /// The account a sign-in just made.
-    pub fn account(&self, signed: SignedIn) -> Result<Account, String> {
+    pub fn account(&self, signed: SignedIn) -> Result<Account, OpenFailure> {
         let dir = self.accounts_dir.join(&signed.did);
-        let cache = Cache::open(&dir, &signed.did)
-            .map_err(|error| format!("the local store could not be opened: {error}"))?;
+        let cache = Cache::open(&dir, &signed.did)?;
+        match cache.note_app_version(crate::build_info::version()) {
+            Ok(Some(before)) => {
+                info!(before = %before, "the store was last opened by another version")
+            }
+            Ok(None) => {}
+            Err(error) => warn!(error = %error, "the app version could not be recorded"),
+        }
         Ok(Account {
             sign_in: Arc::clone(&self.sign_in),
             signed,

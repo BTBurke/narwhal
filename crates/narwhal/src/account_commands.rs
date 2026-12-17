@@ -136,14 +136,14 @@ impl Shell {
         };
         let mut account = match config.account(signed) {
             Ok(account) => account,
-            Err(reason) => {
-                warn!(reason = %reason, "signed in but the account could not be opened");
+            Err(failure) => {
+                warn!(reason = %failure, "signed in but the account could not be opened");
                 if self.account.is_some() {
                     self.status.sign_in_restored();
                 } else {
                     self.status.sign_in_failed();
                 }
-                self.notify_user(format!("Signed in, but {reason}"), cx);
+                self.show_open_failure(&failure, cx);
                 return;
             }
         };

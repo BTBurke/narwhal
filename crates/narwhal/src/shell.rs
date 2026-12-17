@@ -124,6 +124,8 @@ pub struct Shell {
     /// and the ones it already asked about.
     pub(crate) failed_send: Option<crate::confirm::Confirm>,
     pub(crate) failed_seen: HashSet<String>,
+    /// The dialog about local mail that could not be opened.
+    pub(crate) open_failure: Option<crate::confirm::Confirm>,
     /// Quitting already said that a message is still on its way out.
     pub(crate) quit_warned: bool,
     /// Bumped for a message each time its body arrives, so a message window
@@ -216,6 +218,8 @@ pub struct Startup {
     pub discover: Option<signin::SignedIn>,
     /// The address given when the restored account was added.
     pub added_address: Option<String>,
+    /// The restored account's local mail could not be opened.
+    pub open_failure: Option<crate::store_dialog::OpenFailure>,
 }
 
 impl Shell {
@@ -333,6 +337,7 @@ impl Shell {
             compose_windows: Vec::new(),
             failed_send: None,
             failed_seen: HashSet::new(),
+            open_failure: None,
             quit_warned: false,
             body_versions: HashMap::new(),
             target_override: None,
@@ -387,6 +392,8 @@ impl Shell {
         } else if let Some(signed) = startup.discover {
             // Signed in, but the mailbox isn't added yet: look for it.
             this.discover_account(signed, cx);
+        } else if let Some(failure) = startup.open_failure {
+            this.show_open_failure(&failure, cx);
         } else if this.comail.is_some() {
             this.notice = Some("Not signed in: use “Sign in” at the top right".into());
         }
@@ -1545,7 +1552,7 @@ impl Render for Shell {
         {
             self.empty_trash_focus.focus(window, cx);
         } else if self.palette_mode.is_none()
-            && let Some(dialog) = &self.failed_send
+            && let Some(dialog) = self.open_failure.as_ref().or(self.failed_send.as_ref())
         {
             dialog.hold_focus(window, cx);
         }
@@ -1593,6 +1600,7 @@ impl Render for Shell {
             .children(self.render_empty_trash_dialog(window, cx))
             .children(self.failed_send.as_ref().map(|d| d.render(window, cx)))
             .children(self.render_account_dialog(window, cx))
+            .children(self.open_failure.as_ref().map(|d| d.render(window, cx)))
             .children(self.render_problem_dialog(cx))
             .child(self.announcer.render())
     }

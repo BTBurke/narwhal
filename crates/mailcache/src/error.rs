@@ -17,6 +17,11 @@ pub enum Error {
     /// full-state recovery (`replace_all`) instead of treating this as a
     /// transport failure.
     Recovery(String),
+    /// A newer build wrote the store; this one leaves it alone.
+    Newer {
+        found: i64,
+        known: i64,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -49,6 +54,10 @@ impl fmt::Display for Error {
             Error::Json(error) => write!(f, "local store: {error}"),
             Error::Invalid(error) => write!(f, "invalid mail: {error}"),
             Error::Recovery(what) => write!(f, "full-state recovery needed: {what}"),
+            Error::Newer { found, known } => write!(
+                f,
+                "the local store is schema {found}, from a newer version (this one knows {known})"
+            ),
         }
     }
 }
@@ -60,7 +69,7 @@ impl std::error::Error for Error {
             Error::Io(error) => Some(error),
             Error::Json(error) => Some(error),
             Error::Invalid(error) => Some(error),
-            Error::Recovery(_) => None,
+            Error::Recovery(_) | Error::Newer { .. } => None,
         }
     }
 }

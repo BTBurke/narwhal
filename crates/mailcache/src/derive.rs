@@ -19,7 +19,7 @@ use tracing::debug;
 
 use crate::blobs;
 use crate::error::{Error, Result};
-use crate::search;
+use crate::{meta, search};
 
 /// The logical message id or folder id a record belongs to; `None` for records
 /// a mailbox's reduced state doesn't use (submissions, unknown collections).
@@ -42,10 +42,22 @@ pub(crate) fn is_folder_collection(collection: &str) -> bool {
     )
 }
 
+/// Which logic builds the derived tables. Raise it when a change here, in
+/// `comail::reduce` or in what `mailbody` reads from a message makes the rows
+/// of an existing store wrong: the next open then rebuilds them.
+pub(crate) const DERIVED_VERSION: i64 = 1;
+
+/// Whether other logic than this build's made the derived tables.
+pub(crate) fn is_stale(conn: &Connection) -> Result<bool> {
+    let built = meta::get(conn, meta::DERIVED_VERSION)?;
+    Ok(built.as_deref() != Some(DERIVED_VERSION.to_string().as_str()))
+}
+
 /// Drop the derived tables and rebuild them from every stored record.
 pub(crate) fn rebuild_all(conn: &Connection, blobs_db: &Connection, did: &str) -> Result<()> {
     let entries = load_all(conn)?;
-    replace_all(conn, blobs_db, did, entries)
+    replace_all(conn, blobs_db, did, entries)?;
+    meta::set(conn, meta::DERIVED_VERSION, &DERIVED_VERSION.to_string())
 }
 
 /// Rebuild the rows of `subjects` (message logical ids and folder ids) and the
