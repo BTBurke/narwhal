@@ -24,6 +24,9 @@ let
     at-spi2-core # libatspi, its typelib, and the a11y bus if the desktop lacks one
     (python3.withPackages (ps: [ ps.pygobject3 ])) # scripts/a11y-tree.py
     orca # the screen reader itself, for the manual listening pass
+    # Orca's own speech-dispatcher is the library only, with no daemon to
+    # spawn; `just orca` starts this one (with eSpeak) before Orca.
+    speechd
     accerciser # GUI inspector for the AT-SPI tree
     xdotool # `just a11y-check` opens the palette under X11
   ];

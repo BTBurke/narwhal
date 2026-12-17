@@ -135,7 +135,7 @@ a11y-check:
 
 # Screen-reader pass by ear: Orca (Insert+Space for its settings), quit with Insert+Q
 orca:
-    {{in_shell}} orca --replace
+    {{in_shell}} scripts/orca.sh
 
 # Browse the accessible tree in a GUI
 accerciser:
