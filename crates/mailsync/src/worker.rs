@@ -90,15 +90,15 @@ impl Settings {
 
 /// The worker holds the only write connections to `<accounts_dir>/<did>/`.
 pub struct Worker {
-    sign_in: Arc<SignIn>,
-    did: String,
+    pub(crate) sign_in: Arc<SignIn>,
+    pub(crate) did: String,
     space: String,
     host: Url,
     kem: KeyData,
     client: Client,
-    cache: Cache,
+    pub(crate) cache: Cache,
     credential: Option<Arc<Credential>>,
-    events: mpsc::UnboundedSender<Event>,
+    pub(crate) events: mpsc::UnboundedSender<Event>,
     requests: mpsc::UnboundedSender<String>,
     requests_rx: mpsc::UnboundedReceiver<String>,
     changes: mpsc::UnboundedSender<()>,
@@ -187,6 +187,63 @@ impl std::fmt::Display for Failure {
 }
 
 impl std::error::Error for Failure {}
+
+/// What a write or an upload came to.
+pub(crate) enum Answer {
+    /// Accepted; the answer's JSON, if it is any.
+    Done(Option<serde_json::Value>),
+    /// The PDS decided against it: asking again asks the same thing.
+    Refused { kind: &'static str, reason: String },
+    /// Nobody decided. `note` is safe to keep with the intent (it can end up
+    /// in a report); `reason` also has the answer's message.
+    Retry { note: String, reason: String },
+}
+
+/// Sort an answer by the classification table (`docs/local-store.md`,
+/// "Errors"): a 5xx, 408 or 429 is retried; so is a 4xx with no XRPC error in
+/// its body, which came from something in between (pds.rip's Caddy answers
+/// empty 400s) and means the PDS never decided. A 4xx the PDS names with an
+/// XRPC error it decided: a bug in the request or the PDS.
+pub(crate) fn answer(
+    what: &str,
+    response: signin::Result<signin::Response>,
+) -> Result<Answer, Failure> {
+    let response = match response {
+        Ok(response) => response,
+        Err(SignInError::SignInAgain) => return Err(Failure::SignInAgain),
+        Err(error) => {
+            warn!(error = %error, "{what} could not be sent; will retry");
+            return Ok(Answer::Retry {
+                note: "network".to_owned(),
+                reason: error.to_string(),
+            });
+        }
+    };
+    let status = response.status();
+    let body = response.json::<serde_json::Value>().ok();
+    if response.is_success() {
+        return Ok(Answer::Done(body));
+    }
+    let field = |name: &str| {
+        body.as_ref()
+            .and_then(|body| body[name].as_str())
+            .unwrap_or_default()
+    };
+    let (name, message) = (field("error"), field("message"));
+    let reason = format!("HTTP {status} {name} {message}");
+    if let Verdict::Bug(kind) = fault::write_refusal(status, (!name.is_empty()).then_some(name)) {
+        return Ok(Answer::Refused { kind, reason });
+    }
+    warn!(
+        status,
+        xrpc_error = if name.is_empty() { "-" } else { name },
+        "{what} refused; will retry"
+    );
+    Ok(Answer::Retry {
+        note: format!("HTTP {status} {name}").trim_end().to_owned(),
+        reason: format!("{what} answered {}", reason.trim_end()),
+    })
+}
 
 /// Logs that the worker's task ended, however it ended.
 struct WorkerRunning(String);
@@ -307,6 +364,12 @@ impl Worker {
         let started = Instant::now();
         let result = async {
             let mut outcome = self.sync_records().await?;
+            // Before the bodies: a first import can download for minutes.
+            match self.push_outgoing().await {
+                Err(Failure::SignInAgain) => return Err(Failure::SignInAgain),
+                Err(failure) => self.report(&failure),
+                Ok(()) => {}
+            }
             self.download_bodies().await?;
             match self.push_pending().await {
                 Ok(()) => {}
@@ -365,6 +428,9 @@ impl Worker {
                 "sync records done"
             ),
             Err(failure) => log_failure(failure, started),
+        }
+        if result.is_ok() {
+            self.settle_outgoing();
         }
         result
     }
@@ -480,7 +546,7 @@ impl Worker {
     }
 
     /// Tell the caller how many pending writes remain, if the store can say.
-    fn send_pending(&self) {
+    pub(crate) fn send_pending(&self) {
         if let Ok(counts) = self.cache.counts() {
             let _ = self.events.send(Event::PendingChanged {
                 pending: counts.pending,
@@ -601,68 +667,20 @@ impl Worker {
         };
 
         self.cache.mark_sent(&intent.operation_id).map_err(store)?;
-        let url = format!(
-            "{}/xrpc/com.atproto.space.applyWrites",
-            self.sign_in.server()
-        );
-        let body = batch.apply_writes_input(&self.did);
-        debug!(
-            records = batch.writes.len(),
-            bytes = body.to_string().len(),
-            "write batch built"
-        );
-        let response = match self.sign_in.request_json("POST", &url, &body).await {
-            Ok(response) => response,
-            Err(SignInError::SignInAgain) => return Err(Failure::SignInAgain),
-            Err(error) => {
-                let _ = self.cache.note_error(&intent.operation_id, "network");
-                warn!(error = %error, "write could not be sent; will retry");
-                return Err(Failure::Transport(error.to_string()));
-            }
-        };
-        let status = response.status();
-        if !response.is_success() {
-            // The classification table (`docs/local-store.md`, "Errors"): a
-            // 5xx, 408 or 429 is retried; so is a 4xx with no XRPC error in
-            // its body, which came from something in between (pds.rip's
-            // Caddy answers empty 400s) and means the PDS never decided. A
-            // 4xx the PDS names with an XRPC error it decided: a bug in the
-            // batch or the PDS, so the intent is dropped at once.
-            let body = response.json::<serde_json::Value>().ok();
-            let name = body
-                .as_ref()
-                .and_then(|body| body["error"].as_str())
-                .unwrap_or_default();
-            let message = body
-                .as_ref()
-                .and_then(|body| body["message"].as_str())
-                .unwrap_or_default();
-            let reason = format!("HTTP {status} {name} {message}");
-            if let Verdict::Bug(kind) =
-                fault::write_refusal(status, (!name.is_empty()).then_some(name))
-            {
+        match self.write(&batch).await? {
+            Answer::Done(_) => {}
+            Answer::Refused { kind, reason } => {
                 let fault = Fault::new(kind, reason).for_op(&intent.operation_id);
                 return self
                     .reject_intent(intent, &fault.message(), Some(fault))
                     .map(|()| true);
             }
-            // The intent's own note never carries a message, which a report
-            // would then hold.
-            let _ = self.cache.note_error(
-                &intent.operation_id,
-                format!("HTTP {status} {name}").trim_end(),
-            );
-            warn!(
-                status,
-                xrpc_error = if name.is_empty() { "-" } else { name },
-                "write refused; will retry"
-            );
-            return Err(Failure::Transport(format!(
-                "the write answered {}",
-                reason.trim_end()
-            )));
+            Answer::Retry { note, reason } => {
+                let _ = self.cache.note_error(&intent.operation_id, &note);
+                return Err(Failure::Transport(reason));
+            }
         }
-        info!(status, "write sent");
+        info!("write sent");
 
         // 4. Catch up from the rev the write was built on. The claim should
         //    arrive; then check the intent still holds.
@@ -691,6 +709,22 @@ impl Worker {
             self.correct_intent(intent)?;
         }
         Ok(true)
+    }
+
+    /// POST one batch to our server's `applyWrites`.
+    pub(crate) async fn write(&mut self, batch: &comail::Batch) -> Result<Answer, Failure> {
+        let url = format!(
+            "{}/xrpc/com.atproto.space.applyWrites",
+            self.sign_in.server()
+        );
+        let body = batch.apply_writes_input(&self.did);
+        debug!(
+            records = batch.writes.len(),
+            bytes = body.to_string().len(),
+            "write batch built"
+        );
+        let response = self.sign_in.request_json("POST", &url, &body).await;
+        answer("the write", response)
     }
 
     /// The claim came back: drop the intent, which re-derives the view, and
@@ -896,11 +930,19 @@ impl Worker {
                 }
                 Trigger::Push => {
                     info!("push poke");
-                    if let Err(failure) = self.push_pending().await {
+                    let changes = self.push_pending().await;
+                    // Changes that can't get through don't hold up a message.
+                    let outgoing = match changes {
+                        Err(Failure::SignInAgain) => Ok(()),
+                        _ => self.push_outgoing().await,
+                    };
+                    let mut lapsed = false;
+                    for failure in [changes, outgoing].into_iter().filter_map(Result::err) {
                         self.report(&failure);
-                        if matches!(failure, Failure::SignInAgain) {
-                            break;
-                        }
+                        lapsed |= matches!(failure, Failure::SignInAgain);
+                    }
+                    if lapsed {
+                        break;
                     }
                 }
                 // A notice kind this build doesn't know yet: ignore it.
@@ -1232,7 +1274,7 @@ impl Worker {
 
     /// A fault that is not deduped: logged at `error` and sent on (a fault per
     /// dropped write, and one per new refused record).
-    fn emit_fault(&self, fault: &Fault) {
+    pub(crate) fn emit_fault(&self, fault: &Fault) {
         error!(
             kind = fault.kind,
             detail = %fault.detail,
@@ -1527,7 +1569,7 @@ fn sign_in_failure(error: SignInError) -> Failure {
 }
 
 /// A store error, binned: busy is retried, anything else is a bug.
-fn store(error: mailcache::Error) -> Failure {
+pub(crate) fn store(error: mailcache::Error) -> Failure {
     match fault::store_error(&error) {
         Verdict::Retry => Failure::Store(applog::chain(&error)),
         Verdict::Bug(kind) => Failure::Bug(Fault::new(kind, applog::chain(&error))),

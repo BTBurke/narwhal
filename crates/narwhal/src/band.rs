@@ -9,6 +9,8 @@
 //! window draws its own decorations. On macOS it leaves room for the
 //! traffic lights.
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
@@ -26,13 +28,25 @@ const LEADING: Pixels = px(0.);
 #[derive(IntoElement)]
 pub struct Band {
     children: Vec<AnyElement>,
+    /// Asked by the close button: whether the window may close.
+    may_close: MayClose,
 }
+
+type MayClose = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
 impl Band {
     pub fn new() -> Self {
         Self {
             children: Vec::new(),
+            may_close: Rc::new(|_, _| true),
         }
+    }
+
+    /// Ask `may_close` before the close button closes the window. The
+    /// platform's own close asks `Window::on_window_should_close` instead.
+    pub fn on_close(mut self, may_close: impl Fn(&mut Window, &mut App) -> bool + 'static) -> Self {
+        self.may_close = Rc::new(may_close);
+        self
     }
 }
 
@@ -119,14 +133,19 @@ impl RenderOnce for Band {
                     .children(self.children),
             )
             .when(is_linux && client_decorated, |this| {
-                this.child(controls(window, tb.icon, tb.close_hover))
+                this.child(controls(window, tb.icon, tb.close_hover, self.may_close))
             })
     }
 }
 
 /// Minimise, maximise and close, in the band's colours. Only drawn when the
 /// window decorates itself; a window manager's own frame already has them.
-fn controls(window: &Window, icon: Hsla, close_hover: Hsla) -> impl IntoElement {
+fn controls(
+    window: &Window,
+    icon: Hsla,
+    close_hover: Hsla,
+    may_close: MayClose,
+) -> impl IntoElement {
     let supported = window.window_controls();
     let hover = alpha(icon, 0.14);
     // One hover per element: gpui asserts (in debug builds) if it is set
@@ -186,6 +205,10 @@ fn controls(window: &Window, icon: Hsla, close_hover: Hsla) -> impl IntoElement 
                 close_hover,
                 gpui_kit::white(),
             )
-            .on_click(|_, window, _| window.remove_window()),
+            .on_click(move |_, window, cx| {
+                if may_close(window, cx) {
+                    window.remove_window();
+                }
+            }),
         )
 }

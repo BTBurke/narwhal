@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use atproto_identity::key::{KeyData, KeyType, generate_key, identify_key};
 use atproto_oauth::dpop::{auth_dpop, dpop_with_nonce, request_dpop};
 use atproto_oauth::pkce;
+use bytes::Bytes;
 use reqwest::{Method, StatusCode, Url};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -33,6 +34,9 @@ pub const REFRESH_SKEW_SECS: i64 = 60;
 const SCOPE: &str = "atproto";
 const DEFAULT_CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longer than the server gives the PDS (`UPLOAD_TIMEOUT` there), plus the
+/// way here on a slow connection.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_CALLBACK_BYTES: usize = 16 * 1024;
 
 const SUCCESS_PAGE: &str = "Signed in. You can close this window and return to Atmosphere Mail.\n";
@@ -332,7 +336,7 @@ impl SignIn {
     /// is retried once. `url` must be on the configured server, so the access
     /// token is never sent elsewhere.
     pub async fn request(&self, method: &str, url: &str) -> Result<Response> {
-        self.send(method, url, None).await
+        self.send(method, url, None, REQUEST_TIMEOUT).await
     }
 
     /// Like [`SignIn::request`], with a JSON body sent as
@@ -347,10 +351,38 @@ impl SignIn {
     ) -> Result<Response> {
         let body =
             serde_json::to_vec(body).map_err(|_| Error::Config("the request body is not JSON"))?;
-        self.send(method, url, Some(body)).await
+        self.send(
+            method,
+            url,
+            Some(("application/json", body.into())),
+            REQUEST_TIMEOUT,
+        )
+        .await
     }
 
-    async fn send(&self, method: &str, url: &str, body: Option<Vec<u8>>) -> Result<Response> {
+    /// POST `bytes` as `content_type`, with time for a large upload. A small
+    /// request goes first, so the upload carries a current DPoP nonce: a
+    /// challenge would otherwise mean sending it twice, or a connection the
+    /// server closes while we are still sending.
+    pub async fn upload(
+        &self,
+        url: &str,
+        content_type: &'static str,
+        bytes: Vec<u8>,
+    ) -> Result<Response> {
+        let session = format!("{}/xrpc/com.atproto.server.getSession", self.server);
+        self.request("GET", &session).await?;
+        let body = Some((content_type, bytes.into()));
+        self.send("POST", url, body, UPLOAD_TIMEOUT).await
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<(&'static str, Bytes)>,
+        timeout: Duration,
+    ) -> Result<Response> {
         let method = Method::from_bytes(method.as_bytes())
             .map_err(|_| Error::Config("not an HTTP method"))?;
         if !self.on_server(url) {
@@ -376,13 +408,12 @@ impl SignIn {
                     let proof = proof(&key, method.as_str(), &url, Some(&token), nonce.as_deref())?;
                     let mut request = http
                         .request(method, &url)
+                        .timeout(timeout)
                         .header("Authorization", format!("DPoP {token}"))
                         .header("X-Request-Id", request_id)
                         .header("DPoP", proof);
-                    if let Some(body) = body {
-                        request = request
-                            .header("Content-Type", "application/json")
-                            .body(body);
+                    if let Some((kind, body)) = body {
+                        request = request.header("Content-Type", kind).body(body);
                     }
                     let response = request.send().await.map_err(network_error)?;
                     read_wire(response).await

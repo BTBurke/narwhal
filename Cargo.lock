@@ -4843,6 +4843,7 @@ dependencies = [
  "encoding_rs",
  "html5ever",
  "jiff",
+ "markdown",
  "markup5ever_rcdom",
  "serde",
  "serde_json",
@@ -5187,6 +5188,7 @@ dependencies = [
  "mailbody",
  "mailcache",
  "mailsync",
+ "mime_guess",
  "reqwest",
  "rusqlite",
  "rustls",
@@ -5197,6 +5199,7 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -7585,6 +7588,7 @@ dependencies = [
  "atproto-identity",
  "atproto-oauth",
  "axum",
+ "bytes",
  "futures-util",
  "keyring",
  "narwhal-server",

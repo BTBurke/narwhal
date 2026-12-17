@@ -80,6 +80,23 @@ pub enum Event {
         /// The operation id of the write that was overwritten.
         operation_id: String,
     },
+    /// The PDS has an outgoing message and its submission: comail delivers it
+    /// from here.
+    MessageSubmitted {
+        /// The operation id the message was queued under.
+        operation_id: String,
+    },
+    /// comail delivered an outgoing message to every recipient's server.
+    MessageDelivered {
+        /// The operation id the message was queued under.
+        operation_id: String,
+    },
+    /// An outgoing message won't go out, or not to everyone. The store keeps
+    /// it, with the reasons ([`mailcache::OutgoingState::Failed`]).
+    MessageFailed {
+        /// The operation id the message was queued under.
+        operation_id: String,
+    },
     /// The session ended: the caller has to sign in again. No retry helps.
     SignInNeeded,
     /// The mailbox can't be reached for a reason that is the PDS's or the

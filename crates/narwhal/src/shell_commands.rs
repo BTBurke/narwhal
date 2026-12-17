@@ -80,6 +80,7 @@ impl Shell {
         self.palette_mode.is_some()
             || self.problems.is_open()
             || self.empty_trash.is_some()
+            || self.failed_send.is_some()
             || self.onboarding.is_some()
             || self.welcome_wanted()
             || self.settings_open
@@ -369,8 +370,18 @@ impl Shell {
                 self.reload_config(cx);
                 Ok(Flow::Continue)
             }
+            Compose => {
+                if self.comail.is_some() && self.account.is_none() {
+                    return Err("sign in to write mail".into());
+                }
+                self.open_compose(Default::default(), window, cx);
+                Ok(Flow::Continue)
+            }
+            SendMessage | AttachFile => Err("only in a compose window".into()),
             Quit => {
-                cx.quit();
+                if self.may_quit(cx) {
+                    cx.quit();
+                }
                 Ok(Flow::Continue)
             }
         }
@@ -433,6 +444,8 @@ impl Shell {
             self.dismiss_problem(window, cx);
         } else if self.empty_trash.is_some() {
             self.dismiss_empty_trash(window, cx);
+        } else if let Some(dialog) = &self.failed_send {
+            dialog.put_off(window, cx);
         } else if self.onboarding.is_some() {
             self.onboarding_dismiss(window, cx);
         } else if self.welcome.is_some() {

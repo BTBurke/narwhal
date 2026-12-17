@@ -99,6 +99,11 @@ async fn start_pds(mock: Mock) -> (Url, Pds) {
             "/xrpc/com.atproto.space.applyWrites",
             post(pds_apply_writes),
         )
+        .route(
+            "/xrpc/com.atproto.server.getSession",
+            get(|| async { Json(json!({})) }),
+        )
+        .route("/xrpc/com.atproto.repo.uploadBlob", post(pds_upload))
         .with_state(pds.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -114,6 +119,14 @@ async fn pds_delegation(
 ) -> Response {
     pds.queries.lock().unwrap().push(query);
     Json(json!({ "token": "delegation-token" })).into_response()
+}
+
+/// `uploadBlob` as the PDS does it: the bytes, kept under their CID.
+async fn pds_upload(State(pds): State<Pds>, body: Bytes) -> Response {
+    let blob = comail::BlobRef::for_message(&body);
+    pds.mock.add_blob(&blob.link.cid, &body);
+    pds.mock.set(|state| state.uploads += 1);
+    Json(json!({ "blob": blob })).into_response()
 }
 
 /// `applyWrites` as the PDS does it: one atomic batch of creates, appended to
@@ -368,6 +381,7 @@ struct RepoState {
     ops_calls: usize,
     /// How many `applyWrites` batches this repo accepted.
     writes_calls: usize,
+    uploads: usize,
     /// Answer the next `applyWrites` with this status, without applying it.
     apply_status: Option<u16>,
     /// Answer the next `applyWrites` calls with a bare 400 (no body, as a
@@ -406,6 +420,7 @@ impl Mock {
             repo_calls: 0,
             ops_calls: 0,
             writes_calls: 0,
+            uploads: 0,
             apply_status: None,
             bare_refusals: 0,
             drop_response: false,
@@ -477,18 +492,16 @@ impl Mock {
                 (rkey, record)
             })
             .collect();
-        let ours = writes
-            .iter()
-            .find_map(|(_, record)| match record {
-                ComailRecord::MessageRevision(revision) => Some(revision),
-                _ => None,
-            })
-            .expect("a change batch holds a revision");
+        let ours = writes.iter().find_map(|(_, record)| match record {
+            ComailRecord::MessageRevision(revision) => Some(revision),
+            _ => None,
+        });
 
         // A concurrent writer's revision of the same message, at the same
         // height, carrying a field ours also carries but agreeing on nothing
         // else: with a higher operation id it wins the field.
         if let Some(folder_id) = state.overwrite_next.take() {
+            let ours = ours.expect("a change batch holds a revision");
             let mailbox = Mailbox::reduce(DID, entries.clone());
             let foreign_id = format!("foreign-{}", ours.operation_id);
             let foreign = comail::intent::change(
@@ -1943,6 +1956,195 @@ async fn a_debug_log_carries_no_secrets() {
         }
         assert!(log.contains("msg="), "the log was empty:\n{log}");
         assert!(log.contains("kind=write-refused"), "{log}");
+    })
+    .await;
+}
+
+// --- sending ---------------------------------------------------------------
+
+fn queue(live: &mut Live) -> String {
+    let recipients = ["bob@example.com".to_owned(), "alice@example.com".to_owned()];
+    live.worker
+        .queue_message(
+            &raw(77),
+            "me@example.com",
+            &recipients,
+            Duration::from_secs(3),
+        )
+        .expect("queue")
+}
+
+/// How many records of `collection` the mock's repo has.
+fn records(live: &Live, collection: &str) -> usize {
+    let state = live.mock.state();
+    let of = |entry: &&Entry| entry.record.collection() == collection;
+    state.entries.iter().filter(of).count()
+}
+
+/// The relay's answer to the one submission there is.
+fn relay_answers(live: &Live, rev: &str, outcomes: Value) {
+    let mut entries = live.mock.state().entries.clone();
+    let intent = entries
+        .iter()
+        .find_map(|entry| match &entry.record {
+            ComailRecord::SubmissionIntent(intent) => Some(intent.clone()),
+            _ => None,
+        })
+        .expect("a submission");
+    let name = "email.atmos.submissionResult";
+    let record = ComailRecord::decode(
+        name,
+        &json!({
+            "$type": name,
+            "operationId": intent.operation_id,
+            "requestDigest": intent.request_digest,
+            "attempt": 1,
+            "claimTokenSha256": "a".repeat(64),
+            "outcomes": outcomes,
+            "completedAt": "2026-12-12T14:00:00Z",
+        }),
+    )
+    .expect("a result");
+    entries.push(Entry {
+        rkey: "result-1".to_owned(),
+        record,
+    });
+    live.mock.advance(entries, rev);
+}
+
+#[tokio::test]
+async fn a_message_is_uploaded_copied_to_sent_submitted_and_delivered() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync().await.expect("first sync");
+        let operation = queue(&mut live);
+        assert_eq!(live.worker.cache().counts().unwrap().pending, 1);
+        live.worker.push_outgoing().await.expect("push");
+
+        assert_eq!(live.mock.state().uploads, 1);
+        assert_eq!(
+            live.mock.state().writes_calls,
+            2,
+            "the copy, then the intent"
+        );
+        let intent = live
+            .mock
+            .state()
+            .entries
+            .iter()
+            .find_map(|entry| match &entry.record {
+                ComailRecord::SubmissionIntent(intent) => Some(intent.clone()),
+                _ => None,
+            })
+            .expect("submitted");
+        assert_eq!(intent.recipients, ["alice@example.com", "bob@example.com"]);
+        assert!(drain(&mut live.events).contains(&Event::MessageSubmitted {
+            operation_id: operation.clone()
+        }));
+        assert_eq!(live.worker.cache().counts().unwrap().pending, 0);
+
+        // In Sent, complete, without a download.
+        let sent = comail::ids::standard_folder_id(DID, Role::Sent);
+        let listed = live.worker.cache().messages_in(&sent).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].subject.as_deref(), Some("Subject 77"));
+
+        relay_answers(
+            &live,
+            &tid(900),
+            json!([
+                { "recipient": "alice@example.com", "status": "accepted", "smtpCode": 250 },
+                { "recipient": "bob@example.com", "status": "accepted", "smtpCode": 250 },
+            ]),
+        );
+        live.worker.sync().await.expect("sync");
+        assert!(drain(&mut live.events).contains(&Event::MessageDelivered {
+            operation_id: operation.clone()
+        }));
+        let cache = live.worker.cache();
+        assert!(cache.outgoing_message(&operation).unwrap().is_none());
+        assert!(
+            cache.read_body(&listed[0].blob_cid).unwrap().is_some(),
+            "the Sent copy keeps its body"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_lost_answer_never_sends_twice() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync().await.expect("first sync");
+        let operation = queue(&mut live);
+        // The copy lands, the answer is lost; then the same for the intent.
+        for _ in 0..2 {
+            live.mock.set(|state| state.drop_response = true);
+            let failure = live.worker.push_outgoing().await;
+            assert!(matches!(failure, Err(Failure::Transport(_))));
+        }
+        live.worker.push_outgoing().await.expect("the last attempt");
+        assert_eq!(live.mock.state().uploads, 1);
+        assert_eq!(live.mock.state().writes_calls, 2);
+        assert_eq!(records(&live, "email.atmos.submissionIntent"), 1);
+        let message = live.worker.cache().outgoing_message(&operation).unwrap();
+        assert_eq!(message.unwrap().state, mailcache::OutgoingState::Submitted);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_refused_message_is_kept_and_reported() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync().await.expect("first sync");
+        let operation = queue(&mut live);
+        live.mock.set(|state| state.apply_status = Some(400));
+        live.worker.push_outgoing().await.expect("decided");
+        let events = drain(&mut live.events);
+        assert!(events.contains(&Event::MessageFailed {
+            operation_id: operation.clone()
+        }));
+        let cache = live.worker.cache();
+        let message = cache.outgoing_message(&operation).unwrap().unwrap();
+        assert_eq!(message.state, mailcache::OutgoingState::Failed);
+        assert_eq!(cache.read_body(&message.blob_cid).unwrap(), Some(raw(77)));
+        // Not tried again by itself.
+        live.mock.set(|state| state.apply_status = None);
+        live.worker.sync().await.expect("sync");
+        assert_eq!(records(&live, "email.atmos.submissionIntent"), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bounce_names_the_recipient() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync().await.expect("first sync");
+        let operation = queue(&mut live);
+        // A whole sync sends too.
+        live.worker.sync().await.expect("sync");
+        relay_answers(
+            &live,
+            &tid(900),
+            json!([
+                { "recipient": "alice@example.com", "status": "accepted" },
+                { "recipient": "bob@example.com", "status": "rejected", "smtpCode": 550 },
+            ]),
+        );
+        live.worker.sync().await.expect("sync");
+        assert!(drain(&mut live.events).contains(&Event::MessageFailed {
+            operation_id: operation.clone()
+        }));
+        let message = live.worker.cache().outgoing_message(&operation).unwrap();
+        assert_eq!(
+            message.unwrap().undelivered,
+            [(
+                "bob@example.com".to_owned(),
+                "rejected, SMTP 550".to_owned()
+            )]
+        );
     })
     .await;
 }

@@ -10,6 +10,8 @@ mod assets;
 mod band;
 mod build_info;
 mod commands;
+mod compose_window;
+mod confirm;
 mod connection_details;
 mod connection_status;
 mod drag;

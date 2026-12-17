@@ -54,7 +54,7 @@ fn split_quote(body: &str) -> (String, Option<(String, String)>) {
     )
 }
 
-fn human_size(bytes: u64) -> String {
+pub(crate) fn human_size(bytes: u64) -> String {
     match bytes {
         b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / f64::from(1 << 20)),
         b if b >= 1 << 10 => format!("{} KB", b >> 10),

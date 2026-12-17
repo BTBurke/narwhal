@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 # All already in the lock file via gpui; no new downloads.
 base64 = "0.22"
+# The app already renders Markdown with it, through gpui-component.
+markdown = "1.0"
 encoding_rs = "0.8"
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"

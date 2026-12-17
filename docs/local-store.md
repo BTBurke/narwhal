@@ -176,6 +176,22 @@ CREATE TABLE pending (             -- changes made locally, not confirmed yet
   last_error   TEXT,
   corrects     TEXT                               -- the operation this one repairs
 );
+-- Messages on their way out (schema 4); see "Sending".
+CREATE TABLE outbox (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  operation_id TEXT NOT NULL UNIQUE,
+  state        TEXT NOT NULL,   -- queued | submitted | failed
+  sender       TEXT NOT NULL,
+  recipients   TEXT NOT NULL,   -- JSON array, Bcc included
+  blob_cid     TEXT NOT NULL,   -- the message's bytes, in blobs.sqlite
+  fingerprint  TEXT NOT NULL,   -- the `message` record's key
+  logical_id   TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  not_before   TEXT NOT NULL,
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  last_error   TEXT,
+  undelivered  TEXT NOT NULL    -- JSON: [recipient, reason] pairs
+);
 CREATE TABLE problems (           -- records the reducer refused, for diagnostics
   subject TEXT NOT NULL,
   error   TEXT NOT NULL
@@ -395,6 +411,51 @@ confirmed state, and the app offers to send a report (see "Errors" below). A dro
 the view to confirmed state and sends `WriteRejected` with a short safe reason; a bug also sends
 `Fault`.
 
+## Sending
+
+The compose window (`crates/narwhal/src/compose_window.rs`) hands over a finished message: its bytes
+(`mailbody::compose`), the sender and the envelope recipients. What the records are is in
+`docs/comail.md`, "Sending".
+
+**The bytes.** `multipart/alternative` with the text as typed (`text/plain`) and rendered as Markdown
+(`text/html`), inside `multipart/mixed` when there are attachments. Plain text has to survive the
+rendering, so a single line break stays one, indented lines aren't code, `--` under a line doesn't
+make it a heading, and HTML is shown as text. comail delivers the same bytes to everyone, so **Bcc is
+never in them**: those recipients are only in the envelope. comail takes at most 10 MB, as encoded.
+
+**The outbox.** `Cache::queue_outgoing` checks the message against comail's rules, stores its bytes in
+`blobs.sqlite` (they are the Sent copy's body, so it is never downloaded) and adds an `outbox` row
+with everything the records need: the operation id and both timestamps are fixed there, so a retry
+writes the same records under the same keys.
+
+**Push.** The worker pushes the outbox on a poke and in every sync, before body downloads (a first
+import can take minutes). For one message:
+
+1. catch up with an incremental sync;
+2. if the `submissionIntent` is in `records`, it is submitted: done;
+3. if the Sent copy's `message` is not, upload the bytes through our server's `uploadBlob`, check the
+   CID that comes back, write the copy, and sync;
+4. write the `submissionIntent` and sync; it is submitted once the record comes back.
+
+So an attempt that stopped anywhere, a lost answer included, is picked up where it was, and nothing
+is sent twice. Failures are sorted as for changes ("Errors" below): a retryable one leaves the row
+`queued`; one the PDS decided makes it `failed`, with a `send-refused` fault.
+
+**Outcome.** After each sync the relay's `submissionResult` records are matched to the `submitted`
+rows, the latest attempt counting for each recipient. Accepted by every recipient's server: the row is
+forgotten. Given up on for anyone: `failed`, with the recipients and reasons. Only `accepted` has
+been seen from comail so far; for any other status the SMTP code decides (2xx delivered, 4xx still
+trying, else failed). The relay may take minutes to look (its sweep), so the app says "handed to
+comail" when the message is submitted and "delivered" only on the result.
+
+A failed message is kept, bytes and all, until the user discards it or sends it again: the app asks
+when it fails and at every start. "Edit and send again" opens it in a compose window, addressed only
+to those who didn't get it. If the Sent copy was written before the submission was refused, it stays
+in Sent.
+
+There are no drafts: a compose window with something in it asks before it closes, and so does
+quitting.
+
 ## Search
 
 `crates/mailcache` keeps a full-text index of every live message in `state.sqlite` and exposes a
@@ -502,6 +563,7 @@ The table:
 | our server says sign in again (`SignInAgain`) | needs the user |
 | applyWrites 4xx with an XRPC error (`InvalidRequest`, …) | bug: drop the intent at once, `write-refused` |
 | a batch `comail` refuses to build | bug: drop, `write-unbuildable` |
+| an outgoing message refused in either way above, at the upload or a write | bug: the message is kept as `failed`, `send-refused` |
 | the message is gone / the change is moot or satisfied | conflict: silent, as before |
 | repo snapshot doesn't verify (MAC/LtHash) after a full recovery | bug, `snapshot-unverified` |
 | delegation token: 4xx with an error, answer not JSON, no token | bug, `delegation-refused` |

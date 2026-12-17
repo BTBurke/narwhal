@@ -1,6 +1,6 @@
 //! `POST /xrpc/com.atproto.space.applyWrites`: the device-authenticated proxy
 //! to the user's PDS (`docs/signing-in.md`, "Reading a space"; `docs/comail.md`,
-//! "Writing").
+//! "Writing"), and `POST /xrpc/com.atproto.repo.uploadBlob` beside it.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -45,6 +45,10 @@ struct MockPds(Arc<Mutex<PdsState>>);
 struct PdsState {
     /// Each received body, with whether it carried a DPoP authorization.
     requests: Vec<(Vec<u8>, bool)>,
+    /// `getSession` calls answered.
+    sessions: usize,
+    /// Each upload's content type.
+    upload_types: Vec<String>,
     status: u16,
     body: String,
 }
@@ -80,6 +84,55 @@ async fn pds_apply_writes(
         StatusCode::from_u16(status).unwrap(),
         [(axum::http::header::CONTENT_TYPE, "application/json")],
         answer,
+    )
+        .into_response()
+}
+
+const PDS_NONCE: &str = "pds-nonce";
+
+/// Answers 401 with a nonce until the proof carries it, as a PDS does.
+async fn pds_session(
+    axum::extract::State(pds): axum::extract::State<MockPds>,
+    headers: HeaderMap,
+) -> Response {
+    if !carries_nonce(&headers) {
+        return challenge();
+    }
+    pds.0.lock().unwrap().sessions += 1;
+    ([("DPoP-Nonce", PDS_NONCE)], "{}").into_response()
+}
+
+async fn pds_upload(
+    axum::extract::State(pds): axum::extract::State<MockPds>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !carries_nonce(&headers) {
+        return challenge();
+    }
+    let kind = headers["content-type"].to_str().unwrap().to_owned();
+    pds.0.lock().unwrap().upload_types.push(kind);
+    pds_apply_writes(axum::extract::State(pds), headers, body).await
+}
+
+fn carries_nonce(headers: &HeaderMap) -> bool {
+    use base64::Engine as _;
+    let proof = headers["dpop"].to_str().unwrap();
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(proof.split('.').nth(1).unwrap())
+        .unwrap();
+    let claims: Value = serde_json::from_slice(&claims).unwrap();
+    claims["nonce"] == PDS_NONCE
+}
+
+fn challenge() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [
+            ("DPoP-Nonce", PDS_NONCE),
+            ("WWW-Authenticate", r#"DPoP error="use_dpop_nonce""#),
+        ],
+        r#"{"error":"use_dpop_nonce"}"#,
     )
         .into_response()
 }
@@ -129,12 +182,12 @@ async fn signed_in(state: &AppState, pds: &str, key: &atproto_identity::key::Key
         .unwrap();
 }
 
-fn proof(state: &AppState, key: &atproto_identity::key::KeyData) -> String {
+fn proof(state: &AppState, key: &atproto_identity::key::KeyData, method: &str) -> String {
     let nonce = state.authz.as_ref().unwrap().nonce();
     dpop_with_nonce(
         key,
         "POST",
-        &format!("{ISSUER}/xrpc/com.atproto.space.applyWrites"),
+        &format!("{ISSUER}/xrpc/{method}"),
         Some(ACCESS),
         &nonce,
     )
@@ -147,12 +200,31 @@ async fn post_writes(
     key: Option<&atproto_identity::key::KeyData>,
     body: &[u8],
 ) -> (StatusCode, Vec<u8>) {
-    let mut request = Request::post("/xrpc/com.atproto.space.applyWrites")
-        .header("content-type", "application/json");
+    let method = "com.atproto.space.applyWrites";
+    post_to(state, key, method, "application/json", body).await
+}
+
+async fn upload(
+    state: &AppState,
+    key: Option<&atproto_identity::key::KeyData>,
+    body: &[u8],
+) -> (StatusCode, Vec<u8>) {
+    let method = "com.atproto.repo.uploadBlob";
+    post_to(state, key, method, "message/rfc822", body).await
+}
+
+async fn post_to(
+    state: &AppState,
+    key: Option<&atproto_identity::key::KeyData>,
+    method: &str,
+    kind: &str,
+    body: &[u8],
+) -> (StatusCode, Vec<u8>) {
+    let mut request = Request::post(format!("/xrpc/{method}")).header("content-type", kind);
     if let Some(key) = key {
         request = request
             .header("authorization", format!("DPoP {ACCESS}"))
-            .header("dpop", proof(state, key));
+            .header("dpop", proof(state, key, method));
     }
     let response = router(state.clone())
         .oneshot(request.body(Body::from(body.to_vec())).unwrap())
@@ -191,6 +263,12 @@ async fn mock_pds() -> (String, MockPds) {
             "/xrpc/com.atproto.space.applyWrites",
             post(pds_apply_writes),
         )
+        .route(
+            "/xrpc/com.atproto.server.getSession",
+            axum::routing::get(pds_session),
+        )
+        .route("/xrpc/com.atproto.repo.uploadBlob", post(pds_upload))
+        .layer(axum::extract::DefaultBodyLimit::disable())
         .with_state(pds.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -294,5 +372,45 @@ async fn a_body_over_one_mib_is_refused() {
     let big = vec![b' '; 1024 * 1024 + 1];
     let (status, _) = post_writes(&state, Some(&key), &big).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(mock.requests().is_empty(), "nothing reached the PDS");
+}
+
+#[tokio::test]
+async fn an_upload_goes_out_once_with_a_current_nonce() {
+    let state = state();
+    let key = generate_key(KeyType::P256Private).unwrap();
+    let (pds, mock) = mock_pds().await;
+    signed_in(&state, &pds, &key).await;
+    mock.answer(200, r#"{"blob":{}}"#);
+
+    // Past the JSON routes' limit.
+    let body = vec![b'x'; 3 * 1024 * 1024];
+    let (status, answer) = upload(&state, Some(&key), &body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer, br#"{"blob":{}}"#);
+    let pds = mock.0.lock().unwrap();
+    assert_eq!(pds.sessions, 1, "the small request took the challenge");
+    assert_eq!(pds.requests.len(), 1);
+    assert!(pds.requests[0].0 == body, "forwarded byte for byte");
+    assert_eq!(pds.upload_types, ["message/rfc822"]);
+}
+
+#[tokio::test]
+async fn an_upload_needs_a_device_a_message_and_the_size_limit() {
+    let state = state();
+    let key = generate_key(KeyType::P256Private).unwrap();
+    let (pds, mock) = mock_pds().await;
+    signed_in(&state, &pds, &key).await;
+
+    let (status, _) = upload(&state, None, b"x").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let method = "com.atproto.repo.uploadBlob";
+    let (status, _) = post_to(&state, Some(&key), method, "image/png", b"x").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let big = vec![b' '; 10 * 1024 * 1024 + 1];
+    let (status, answer) = upload(&state, Some(&key), &big).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let error: Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(error["error"], "BlobTooLarge");
     assert!(mock.requests().is_empty(), "nothing reached the PDS");
 }

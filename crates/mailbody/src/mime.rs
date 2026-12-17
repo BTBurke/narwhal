@@ -214,7 +214,7 @@ impl Part {
         Some(encoding.decode(bytes).0.into_owned())
     }
 
-    fn leaves(&self) -> Vec<&Part> {
+    pub(crate) fn leaves(&self) -> Vec<&Part> {
         match &self.body {
             Body::Leaf(_) => vec![self],
             Body::Multi(parts) => parts.iter().flat_map(Part::leaves).collect(),
@@ -616,7 +616,7 @@ fn split_params(raw: &str) -> Vec<String> {
 }
 
 /// Split an address list on commas outside quotes and angle brackets.
-fn split_addresses(raw: &str) -> Vec<String> {
+pub(crate) fn split_addresses(raw: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let (mut quoted, mut angle) = (false, false);
     for c in raw.chars() {

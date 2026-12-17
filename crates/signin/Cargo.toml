@@ -11,6 +11,8 @@ publish.workspace = true
 # server validates with (MIT, crates.io).
 atproto-identity = "0.15"
 atproto-oauth = "0.15"
+# Upload bodies, as reqwest takes them without a copy per retry.
+bytes = "1"
 # The OS keyring: one entry per account, holding the record as JSON.
 keyring = "4.2"
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls"] }

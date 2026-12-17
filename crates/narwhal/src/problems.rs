@@ -23,6 +23,7 @@ pub fn sentence(fault: Option<&FaultNote>) -> &'static str {
         Some(kind::WRITE_REFUSED | kind::WRITE_UNBUILDABLE) => {
             "A change you made couldn't be saved, so it was undone."
         }
+        Some(kind::SEND_REFUSED) => "A message you wrote couldn't be sent.",
         Some(
             kind::SNAPSHOT_UNVERIFIED
             | kind::DELEGATION_REFUSED
@@ -191,6 +192,10 @@ mod tests {
         assert_eq!(
             sentence(Some(&note(kind::WRITE_UNBUILDABLE))),
             "A change you made couldn't be saved, so it was undone."
+        );
+        assert_eq!(
+            sentence(Some(&note(kind::SEND_REFUSED))),
+            "A message you wrote couldn't be sent."
         );
         for sync in [
             kind::SNAPSHOT_UNVERIFIED,

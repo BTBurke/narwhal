@@ -27,6 +27,16 @@ Without one, the palette asks for it.
 | `permanent-delete` | Delete permanently |  |
 | `empty-trash` | Empty Trash… |  |
 
+## Compose
+
+`send-message` and `attach-file` work in a compose window only.
+
+| Id | Name | Argument |
+|---|---|---|
+| `compose` | New message |  |
+| `send-message` | Send message |  |
+| `attach-file` | Attach files… |  |
+
 ## Selection
 
 | Id | Name | Argument |

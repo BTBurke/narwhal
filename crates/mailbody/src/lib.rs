@@ -4,6 +4,7 @@
 //!
 //! No gpui here, so the conversion is quick to test on real mail.
 
+pub mod compose;
 pub mod html;
 pub mod markdown;
 pub mod mime;

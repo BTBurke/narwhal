@@ -47,8 +47,12 @@ pub(crate) const THEMES: [(&str, &str, AppearanceSetting); 3] = [
     ("Dark", "dark", AppearanceSetting::Dark),
 ];
 
+/// What the main window's palette lists: not what only a compose window does.
 fn listed(cmd: Cmd) -> bool {
-    !matches!(cmd, Cmd::CommandPalette | Cmd::Dismiss)
+    !matches!(
+        cmd,
+        Cmd::CommandPalette | Cmd::Dismiss | Cmd::SendMessage | Cmd::AttachFile
+    )
 }
 
 impl Shell {
@@ -110,37 +114,7 @@ impl Shell {
 
     fn palette_entries(&self, mode: &PaletteMode, cx: &App) -> (Vec<CommandGroup>, &'static str) {
         match mode {
-            PaletteMode::Commands => {
-                let mut groups: Vec<CommandGroup> = Vec::new();
-                let mut heading = "";
-                for spec in COMMANDS.iter().filter(|s| listed(s.cmd)) {
-                    if spec.group != heading {
-                        heading = spec.group;
-                        groups.push(CommandGroup::new().label(heading));
-                    }
-                    let item = self.command_row(
-                        spec.title.into(),
-                        Some(spec.name.into()),
-                        spec.name,
-                        false,
-                    );
-                    let last = groups.pop().expect("a group was pushed");
-                    groups.push(last.item(item));
-                }
-                if !self.keymap.commands.is_empty() {
-                    groups.push(CommandGroup::new().label("Your commands").items(
-                        self.keymap.commands.iter().map(|c| {
-                            self.command_row(
-                                c.title.clone().into(),
-                                Some(format!("{} · {}", c.name, c.pipeline).into()),
-                                &c.name,
-                                false,
-                            )
-                        }),
-                    ));
-                }
-                (groups, "Type a command…")
-            }
+            PaletteMode::Commands => (command_groups(&self.keymap, listed), "Type a command…"),
             PaletteMode::Folders { cmd, rest } => {
                 let items = folder_choices(&self.store).into_iter().map(|folder| {
                     let mut steps = vec![Step::with_arg(*cmd, folder.path.clone())];
@@ -251,6 +225,39 @@ impl Shell {
             cx,
         ))
     }
+}
+
+/// The palette's groups: the commands `listed` lets through, then the user's.
+pub(crate) fn command_groups(keymap: &Keymap, listed: fn(Cmd) -> bool) -> Vec<CommandGroup> {
+    let mut groups: Vec<CommandGroup> = Vec::new();
+    let mut heading = "";
+    for spec in COMMANDS.iter().filter(|s| listed(s.cmd)) {
+        if spec.group != heading {
+            heading = spec.group;
+            groups.push(CommandGroup::new().label(heading));
+        }
+        let name = Some(spec.name.into());
+        let item = row(keymap, spec.title.into(), name, spec.name, false);
+        let last = groups.pop().expect("a group was pushed");
+        groups.push(last.item(item));
+    }
+    if !keymap.commands.is_empty() {
+        groups.push(
+            CommandGroup::new()
+                .label("Your commands")
+                .items(keymap.commands.iter().map(|c| {
+                    let keyword = format!("{} · {}", c.name, c.pipeline);
+                    row(
+                        keymap,
+                        c.title.clone().into(),
+                        Some(keyword.into()),
+                        &c.name,
+                        false,
+                    )
+                })),
+        );
+    }
+    groups
 }
 
 /// One palette row: the name, a check when `checked`, and the shortcut of

@@ -450,7 +450,7 @@ fn entries_from_rows(
     Ok(entries)
 }
 
-fn decode_entry(collection: &str, rkey: String, value: &str) -> Result<Entry> {
+pub(crate) fn decode_entry(collection: &str, rkey: String, value: &str) -> Result<Entry> {
     let value: Value = serde_json::from_str(value).map_err(|_| {
         Error::Recovery(format!("{collection}/{rkey}: the stored value is not JSON"))
     })?;

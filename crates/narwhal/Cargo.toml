@@ -24,6 +24,9 @@ tokio = { version = "1", features = ["rt", "sync", "time", "net"] }
 toml.workspace = true
 tracing.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "blocking"] }
+# Attachment types, by file name.
+mime_guess = "2"
+uuid = { version = "1", features = ["v4"] }
 image = { version = "0.25", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 

@@ -256,11 +256,12 @@ enum Picker {
 
 /// App-wide commands, run in the main window but not about its folder,
 /// list or panes.
-fn is_app_command(cmd: Cmd) -> bool {
+pub(crate) fn is_app_command(cmd: Cmd) -> bool {
     use Cmd::*;
     matches!(
         cmd,
-        FocusSearch
+        Compose
+            | FocusSearch
             | TextLarger
             | TextSmaller
             | TextReset
@@ -300,6 +301,32 @@ fn is_message_command(cmd: Cmd) -> bool {
     commands::COMMANDS
         .iter()
         .any(|spec| spec.cmd == cmd && spec.group == "Messages")
+}
+
+/// Run `steps` in the main window, on `target` if there is one. Whether they
+/// left something there for the user to answer; the main window is then asked
+/// to come forward.
+pub(crate) fn run_in_main(
+    main: AnyWindowHandle,
+    shell: &Entity<Shell>,
+    target: Option<MessageId>,
+    steps: Vec<Step>,
+    cx: &mut App,
+) -> bool {
+    main.update(cx, |_, window, cx| {
+        shell.update(cx, |shell, cx| {
+            match target {
+                Some(id) => shell.run_for(id, steps, window, cx),
+                None => shell.run_steps(steps, window, cx),
+            }
+            let waiting = shell.wants_user(window, cx);
+            if waiting {
+                window.activate_window();
+            }
+            waiting
+        })
+    })
+    .unwrap_or(false)
 }
 
 impl Render for MessageWindow {
@@ -446,22 +473,7 @@ impl MessageWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let waiting = self
-            .main
-            .update(cx, |_, window, cx| {
-                shell.update(cx, |shell, cx| {
-                    match target {
-                        Some(id) => shell.run_for(id, steps, window, cx),
-                        None => shell.run_steps(steps, window, cx),
-                    }
-                    let waiting = shell.wants_user(window, cx);
-                    if waiting {
-                        window.activate_window();
-                    }
-                    waiting
-                })
-            })
-            .unwrap_or(false);
+        let waiting = run_in_main(self.main, shell, target, steps, cx);
         if waiting {
             self.show_notice("Continued in the main window", window, cx);
         }
@@ -535,39 +547,10 @@ impl MessageWindow {
                 });
                 (vec![CommandGroup::new().items(items)], "Switch theme…")
             }
-            Picker::Commands => {
-                let mut groups: Vec<CommandGroup> = Vec::new();
-                let mut heading = "";
-                for spec in commands::COMMANDS.iter().filter(|s| works_here(s.cmd)) {
-                    if spec.group != heading {
-                        heading = spec.group;
-                        groups.push(CommandGroup::new().label(heading));
-                    }
-                    let item = crate::palette::row(
-                        keymap,
-                        spec.title.into(),
-                        Some(spec.name.into()),
-                        spec.name,
-                        false,
-                    );
-                    let last = groups.pop().expect("a group was pushed");
-                    groups.push(last.item(item));
-                }
-                if !keymap.commands.is_empty() {
-                    groups.push(CommandGroup::new().label("Your commands").items(
-                        keymap.commands.iter().map(|c| {
-                            crate::palette::row(
-                                keymap,
-                                c.title.clone().into(),
-                                Some(format!("{} · {}", c.name, c.pipeline).into()),
-                                &c.name,
-                                false,
-                            )
-                        }),
-                    ));
-                }
-                (groups, "Type a command…")
-            }
+            Picker::Commands => (
+                crate::palette::command_groups(keymap, works_here),
+                "Type a command…",
+            ),
         };
         let this = cx.entity().downgrade();
         let palette = groups
@@ -606,7 +589,7 @@ mod tests {
 
     /// Every command is handled in a message window in exactly one way:
     /// on its message (in the main window), app-wide, here, or not at all
-    /// (folder, list and pane commands). The palette lists all but the last.
+    /// (folder, list, pane and compose window commands). The palette lists all but the last.
     #[test]
     fn every_command_has_one_place_in_a_message_window() {
         let local = |cmd: Cmd| {
@@ -625,7 +608,14 @@ mod tests {
                     | Dismiss
             )
         };
-        let main_only = ["Selection", "Folders", "Focus", "View", "Reading"];
+        let main_only = [
+            "Compose",
+            "Selection",
+            "Folders",
+            "Focus",
+            "View",
+            "Reading",
+        ];
         for spec in COMMANDS {
             let cmd = spec.cmd;
             let places = [is_message_command(cmd), is_app_command(cmd), local(cmd)]

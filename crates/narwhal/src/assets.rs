@@ -41,6 +41,7 @@ gpui_kit::assets::icon_assets!(
         Rows4,
         Send,
         ShieldAlert,
+        SquarePen,
         Star,
         Trash,
     ]

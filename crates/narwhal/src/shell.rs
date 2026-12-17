@@ -13,6 +13,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use fixtures::{MailStore, MailboxId, MessageId};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Icon, h_flex,
     resizable::{ResizablePanelEvent, ResizableState, h_resizable, resizable_panel},
@@ -25,6 +26,7 @@ use tracing::{debug, error, warn};
 
 use crate::account::{AccountEvent, Config, Session};
 use crate::band::Band;
+use crate::commands::{Cmd, Step};
 use crate::connection_status::{ConnectionStatus, Tone as StatusTone};
 use crate::keymap::Keymap;
 use crate::layout_state::{
@@ -113,6 +115,17 @@ pub struct Shell {
         AnyWindowHandle,
         WeakEntity<crate::message_window::MessageWindow>,
     )>,
+    /// Messages being written; closed ones drop out when the next one opens.
+    pub(crate) compose_windows: Vec<(
+        AnyWindowHandle,
+        WeakEntity<crate::compose_window::ComposeWindow>,
+    )>,
+    /// The dialog about a message that could not be sent, while it is open,
+    /// and the ones it already asked about.
+    pub(crate) failed_send: Option<crate::confirm::Confirm>,
+    pub(crate) failed_seen: HashSet<String>,
+    /// Quitting already said that a message is still on its way out.
+    pub(crate) quit_warned: bool,
     /// Bumped for a message each time its body arrives, so a message window
     /// knows to parse it again.
     pub(crate) body_versions: HashMap<MessageId, u64>,
@@ -270,6 +283,11 @@ impl Shell {
         ];
 
         crate::reader_timing::watch_frames(window);
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |this, cx| this.may_quit(cx))
+                .unwrap_or(true)
+        });
         let focus = cx.focus_handle();
         let list_focus = cx.focus_handle();
         window.focus(&list_focus, cx);
@@ -312,6 +330,10 @@ impl Shell {
             collapsed: HashSet::new(),
             reader: crate::reader::ReaderState::default(),
             message_windows: Vec::new(),
+            compose_windows: Vec::new(),
+            failed_send: None,
+            failed_seen: HashSet::new(),
+            quit_warned: false,
             body_versions: HashMap::new(),
             target_override: None,
             auto_read: None,
@@ -406,6 +428,10 @@ impl Shell {
         self.body_requests = None;
         self.requested_bodies.clear();
         self.account = Some(account);
+        // One that failed before the user could be told, or that they put off.
+        self.failed_send = None;
+        self.failed_seen.clear();
+        self.show_failed_send(cx);
     }
 
     /// Show what the account's store holds now: confirmed state with the
@@ -526,6 +552,19 @@ impl Shell {
                         "Your session has lapsed: open the palette and run “Sign in…”",
                         cx,
                     ),
+                    // The relay takes it from here: delivery is said when
+                    // its result comes back.
+                    mailsync::Event::MessageSubmitted { .. } => {
+                        self.quit_warned = false;
+                        self.notify_user("Message handed to comail for delivery", cx)
+                    }
+                    mailsync::Event::MessageDelivered { .. } => {
+                        self.notify_user("Message delivered", cx)
+                    }
+                    mailsync::Event::MessageFailed { .. } => {
+                        self.quit_warned = false;
+                        self.show_failed_send(cx)
+                    }
                     // Progress is only a count; the store's changes come with
                     // `BodyArrived`.
                     _ => {}
@@ -833,7 +872,17 @@ impl Shell {
             px(0.)
         };
 
+        let this = cx.entity().downgrade();
+        let tip = match self.keymap.shortcut("compose") {
+            Some(keys) => format!("New message ({keys})"),
+            None => "New message".to_owned(),
+        };
+
         Band::new()
+            .on_close(move |_, cx| {
+                this.update(cx, |this, cx| this.may_quit(cx))
+                    .unwrap_or(true)
+            })
             .child(
                 h_flex()
                     .flex_none()
@@ -869,6 +918,25 @@ impl Shell {
                     None => bar.child(column.flex_1().child(self.render_search_box(window, cx))),
                 }
             })
+            .child(
+                h_flex().flex_none().h_full().items_center().pr_3().child(
+                    h_flex()
+                        .id("title-compose")
+                        .role(Role::Button)
+                        .aria_label("New message")
+                        .size(px(32.))
+                        .justify_center()
+                        .rounded(radius)
+                        .text_color(tb.icon)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(tb.control_hover))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .child(Icon::new(IconName::SquarePen).size(px(18.)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.run_steps(vec![Step::new(Cmd::Compose)], window, cx)
+                        })),
+                ),
+            )
             // Nobody signed in: the account's place is a button that brings
             // the welcome dialog back (after "Not now" or Esc).
             // The account's place: the mail account is named at the top of
@@ -1474,6 +1542,10 @@ impl Render for Shell {
             && !self.empty_trash_focus.contains_focused(window, cx)
         {
             self.empty_trash_focus.focus(window, cx);
+        } else if self.palette_mode.is_none()
+            && let Some(dialog) = &self.failed_send
+        {
+            dialog.hold_focus(window, cx);
         }
         let overlay = self.sidebar_overlay;
         let t = cx.tokens();
@@ -1512,6 +1584,7 @@ impl Render for Shell {
             .children(self.render_palette(cx))
             .children(self.render_welcome_dialog(window, cx))
             .children(self.render_empty_trash_dialog(window, cx))
+            .children(self.failed_send.as_ref().map(|d| d.render(window, cx)))
             .children(self.render_account_dialog(window, cx))
             .children(self.render_problem_dialog(cx))
             .child(self.announcer.render())

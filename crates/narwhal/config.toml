@@ -30,7 +30,8 @@ version = 1
 #   message-view  a message: the reading pane, or its own window
 #   search        the search box
 #   compose       a compose window; its fields are "compose.to",
-#                 "compose.cc", "compose.subject" and "compose.body"
+#                 "compose.cc", "compose.bcc", "compose.subject" and
+#                 "compose.body"
 #
 # A more specific table wins: [keys.message-list] over [keys.mail] over
 # [keys.global]. A key you bind also replaces any default binding of that
@@ -81,6 +82,7 @@ escape = "dismiss"
 "mod+0" = "text-reset"
 "mod+shift+l" = "cycle-theme"
 "mod+q" = "quit"
+"mod+n" = "compose"
 "mod+1" = "focus-folders"
 "mod+2" = "focus-list"
 "mod+3" = "focus-reader"
@@ -96,6 +98,7 @@ tab = "focus-next-pane"
 "g d" = "go-to-drafts"
 "g t" = "go-to-trash"
 "g f" = "go-to-folder"
+c = "compose"
 e = "move-to-archive"
 s = "toggle-star"
 u = "toggle-read"
@@ -153,3 +156,7 @@ n = "next-message"
 p = "previous-message"
 h = "focus-list"
 left = "focus-list"
+
+[keys.compose]
+"mod+enter" = "send-message"
+"mod+shift+a" = "attach-file"

@@ -37,6 +37,7 @@ use atproto_oauth::workflow::{
     OAuthClient, OAuthRequest, OAuthRequestState, TokenResponse, generate_state, oauth_complete,
     oauth_init, oauth_refresh,
 };
+use axum::body::Bytes;
 use rusqlite::OptionalExtension as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -105,6 +106,15 @@ pub struct Access {
     pub pds: String,
     pub access_token: String,
     pub dpop_key: KeyData,
+}
+
+/// How long a blob may take to reach the PDS.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A request body and its type.
+struct Content {
+    kind: &'static str,
+    bytes: Bytes,
 }
 
 /// A PDS's answer, status and body as it sent them.
@@ -517,6 +527,45 @@ impl Upstream {
     /// so a caller that proxies a route can relay a refusal unchanged; only a
     /// transport failure is an error here.
     pub async fn xrpc_post(&self, id: &str, method: &str, body: &[u8]) -> anyhow::Result<Reply> {
+        let body = Content {
+            kind: "application/json",
+            bytes: Bytes::copy_from_slice(body),
+        };
+        self.relay(id, reqwest::Method::POST, method, Some(body), None)
+            .await
+    }
+
+    /// Upload a blob to the user's PDS, with time for a large one. A small
+    /// request goes first, so the upload carries a current DPoP nonce: a
+    /// challenge would otherwise mean sending the blob twice, or a connection
+    /// the PDS closes while we are still sending.
+    pub async fn upload_blob(
+        &self,
+        id: &str,
+        kind: &'static str,
+        bytes: Bytes,
+    ) -> anyhow::Result<Reply> {
+        let session = "com.atproto.server.getSession";
+        self.relay(id, reqwest::Method::GET, session, None, None)
+            .await?;
+        self.relay(
+            id,
+            reqwest::Method::POST,
+            "com.atproto.repo.uploadBlob",
+            Some(Content { kind, bytes }),
+            Some(UPLOAD_TIMEOUT),
+        )
+        .await
+    }
+
+    async fn relay(
+        &self,
+        id: &str,
+        verb: reqwest::Method,
+        method: &str,
+        body: Option<Content>,
+        timeout: Option<Duration>,
+    ) -> anyhow::Result<Reply> {
         use atproto_oauth::dpop::{dpop_with_nonce, is_dpop_error, request_dpop};
 
         let access = self.access(id).await?;
@@ -537,20 +586,29 @@ impl Upstream {
         loop {
             leg += 1;
             let (proof, _, _) = match &nonce {
-                Some(nonce) => {
-                    dpop_with_nonce(&access.dpop_key, "POST", url.as_str(), Some(token), nonce)?
-                }
-                None => request_dpop(&access.dpop_key, "POST", url.as_str(), token)?,
+                Some(nonce) => dpop_with_nonce(
+                    &access.dpop_key,
+                    verb.as_str(),
+                    url.as_str(),
+                    Some(token),
+                    nonce,
+                )?,
+                None => request_dpop(&access.dpop_key, verb.as_str(), url.as_str(), token)?,
             };
-            let response = self
+            let mut request = self
                 .http
-                .post(url.clone())
+                .request(verb.clone(), url.clone())
                 .header("Authorization", format!("DPoP {token}"))
-                .header("DPoP", &proof)
-                .header("Content-Type", "application/json")
-                .body(body.to_vec())
-                .send()
-                .await?;
+                .header("DPoP", &proof);
+            if let Some(body) = &body {
+                request = request
+                    .header("Content-Type", body.kind)
+                    .body(body.bytes.clone());
+            }
+            if let Some(timeout) = timeout {
+                request = request.timeout(timeout);
+            }
+            let response = request.send().await?;
             let status = response.status().as_u16();
             let fresh = response
                 .headers()

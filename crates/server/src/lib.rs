@@ -104,6 +104,7 @@ pub fn router(state: AppState) -> Router {
             "/xrpc/com.atproto.space.applyWrites",
             post(apply_writes).layer(DefaultBodyLimit::max(MAX_WRITE_BODY)),
         )
+        .route("/xrpc/com.atproto.repo.uploadBlob", post(upload_blob))
         .route(
             "/reports",
             post(reports::post_report).layer(DefaultBodyLimit::max(reports::MAX_REPORT_BODY)),
@@ -478,31 +479,96 @@ async fn apply_writes(
                 "the PDS did not answer the write",
             )
         })?;
+    Ok(relayed(&grant.session_id, "applyWrites", body.len(), reply))
+}
+
+/// The most a message may be: comail's own limit for one.
+const MAX_MESSAGE: usize = 10 * 1024 * 1024;
+const MESSAGE_TYPE: &str = "message/rfc822";
+
+/// Relay an outgoing message's bytes to the signed-in account's PDS, which
+/// keeps them once a `message` record names them (`docs/comail.md`,
+/// "Sending"). Nothing of it is logged or stored. The device is checked
+/// before the body is read, so only a signed-in one can make us hold it.
+async fn upload_blob(
+    State(state): State<AppState>,
+    request: Request,
+) -> Result<Response, Response> {
+    let authz = authz(&state).map_err(IntoResponse::into_response)?;
+    let grant = authz
+        .authenticate(
+            request.headers(),
+            "POST",
+            "/xrpc/com.atproto.repo.uploadBlob",
+        )
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let kind = request.headers().get(header::CONTENT_TYPE);
+    if kind.is_none_or(|kind| kind.as_bytes() != MESSAGE_TYPE.as_bytes()) {
+        return Err(xrpc_error(
+            StatusCode::BAD_REQUEST,
+            "InvalidMimeType",
+            "only message/rfc822 blobs",
+        ));
+    }
+    let body = axum::body::to_bytes(request.into_body(), MAX_MESSAGE)
+        .await
+        .map_err(|_| {
+            xrpc_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "BlobTooLarge",
+                "the message is too large, or did not arrive whole",
+            )
+        })?;
+    let sent = body.len();
+    let upstream = upstream(&state).map_err(IntoResponse::into_response)?;
+    let reply = upstream
+        .upload_blob(&grant.session_id, MESSAGE_TYPE, body)
+        .await
+        .map_err(|e| {
+            tracing::warn!(error = %format!("{e:#}"), "uploadBlob");
+            xrpc_error(
+                StatusCode::BAD_GATEWAY,
+                "UpstreamFailure",
+                "the PDS did not answer the upload",
+            )
+        })?;
+    Ok(relayed(&grant.session_id, "uploadBlob", sent, reply))
+}
+
+/// The PDS's answer to a relayed request, as it sent it, with a log line.
+fn relayed(
+    session_id: &str,
+    method: &'static str,
+    sent: usize,
+    reply: upstream::Reply,
+) -> Response {
     let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::BAD_GATEWAY);
     // What went and came back, never what it says: sizes, a short hash of the
     // upstream session (to tell devices apart without logging its id), the
     // status, header names and the XRPC error code (a fixed name).
     let session = {
         use sha2::Digest as _;
-        hex::encode(&sha2::Sha256::digest(grant.session_id.as_bytes())[..3])
+        hex::encode(&sha2::Sha256::digest(session_id.as_bytes())[..3])
     };
     tracing::info!(
         session = %session,
-        sent = body.len(),
+        sent,
         status = reply.status,
         content_type = %reply.content_type,
         bytes = reply.body.len(),
         code = reply.error_code().as_deref().unwrap_or("-"),
         headers = %reply.headers,
         request = %reply.sent,
-        "applyWrites upstream"
+        method,
+        "upstream"
     );
-    Ok((
+    (
         status,
         [(header::CONTENT_TYPE, "application/json")],
         reply.body,
     )
-        .into_response())
+        .into_response()
 }
 
 /// An XRPC error body (`{"error", "message"}`).

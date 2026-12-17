@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fixtures::MailStore;
-use mailcache::{AddressSource, Cache, OwnerAddress, OwnerInputs};
+use mailcache::{AddressSource, Cache, OutgoingMessage, OutgoingState, OwnerAddress, OwnerInputs};
 use mailsync::report::PendingNote;
 use mailsync::{BodyRequests, Changes, Event as SyncEvent};
 use signin::{FileStorage, KeyringStorage, SignIn, SignedIn, Storage};
@@ -665,6 +665,51 @@ impl Session {
             "change queued"
         );
         Ok(())
+    }
+
+    /// Queue a finished message for sending (`docs/local-store.md`,
+    /// "Sending"). Call [`Session::push`] after it.
+    pub fn queue_message(
+        &mut self,
+        raw: &[u8],
+        sender: &str,
+        recipients: &[String],
+        delay: Duration,
+    ) -> Result<(), String> {
+        let operation_id = self
+            .cache
+            .queue_outgoing(raw, sender, recipients, delay)
+            .map_err(|error| format!("The message could not be queued: {error}"))?;
+        info!(op = %operation_id, bytes = raw.len(), "message queued");
+        Ok(())
+    }
+
+    /// How many messages haven't left this device.
+    pub fn sending(&self) -> usize {
+        self.outgoing(OutgoingState::Queued).len()
+    }
+
+    /// The messages that could not be sent, oldest first.
+    pub fn failed_messages(&self) -> Vec<OutgoingMessage> {
+        self.outgoing(OutgoingState::Failed)
+    }
+
+    fn outgoing(&self, state: OutgoingState) -> Vec<OutgoingMessage> {
+        self.cache.outgoing(state).unwrap_or_else(|error| {
+            warn!(error = %error, "the outgoing messages could not be read");
+            Vec::new()
+        })
+    }
+
+    /// An outgoing message as it was to be sent.
+    pub fn message_bytes(&self, message: &OutgoingMessage) -> Option<Vec<u8>> {
+        self.cache.read_body(&message.blob_cid).ok().flatten()
+    }
+
+    pub fn forget_message(&mut self, operation_id: &str) {
+        if let Err(error) = self.cache.forget_outgoing(operation_id) {
+            warn!(error = %error, "an outgoing message could not be forgotten");
+        }
     }
 
     /// Wake the worker to push what is queued. Before it is open, it pushes

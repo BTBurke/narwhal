@@ -12,7 +12,7 @@ design changes.
 | `crates/server` (`narwhal-server`) | the sign-in server (axum, SQLite) |
 | `crates/comail` | comail's mailbox records: keys, validation, reduction, snapshots, sync cursor |
 | `crates/spaces` | atproto spaces client: credentials, signed reads |
-| `crates/mailbody` | message bodies (MIME, HTML, Markdown) |
+| `crates/mailbody` | message bodies (MIME, HTML, Markdown), read and composed |
 | `crates/fixtures` | synthetic mailboxes and `.eml` import |
 
 ## Building and testing

@@ -114,7 +114,16 @@ fn write_body_in(tx: &Connection, cid: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn delete_body(conn: &Connection, cid: &str) -> Result<()> {
+/// Store the bytes of a message written on this device, which no record names
+/// yet.
+pub(crate) fn put(conn: &Connection, cid: &str, bytes: &[u8]) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    write_body_in(&tx, cid, bytes)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn delete_body(conn: &Connection, cid: &str) -> Result<()> {
     conn.execute("DELETE FROM blobs WHERE cid = ?1", [cid])?;
     Ok(())
 }

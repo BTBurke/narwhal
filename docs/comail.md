@@ -152,6 +152,11 @@ claimed 18 minutes after `notBefore`; delivery after the claim took 3 s. Latency
 Outgoing mail carries `X-Atmos-Member-Did` and a `Feedback-ID` containing the sender's DID, so
 recipients can link the address to the atproto identity.
 
+Narwhal sends this way (`docs/local-store.md`, "Sending"): the bytes go to the PDS with
+`com.atproto.repo.uploadBlob` as `message/rfc822`, then one `applyWrites` creates the Sent copy and a
+second one the `submissionIntent`. The bytes are delivered unchanged, so a Bcc header must never be
+in them.
+
 comail publishes no SMTP submission, IMAP or JMAP endpoint (no SRV records, no `/.well-known/jmap`).
 
 ## Writing safely

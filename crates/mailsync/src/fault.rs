@@ -64,6 +64,8 @@ impl Fault {
 pub mod kind {
     /// `applyWrites` answered 4xx with an XRPC error.
     pub const WRITE_REFUSED: &str = "write-refused";
+    /// The PDS refused an outgoing message, or it can't be built.
+    pub const SEND_REFUSED: &str = "send-refused";
     /// A batch `comail` refuses to build.
     pub const WRITE_UNBUILDABLE: &str = "write-unbuildable";
     /// The repo snapshot does not verify (MAC or LtHash).

@@ -19,6 +19,7 @@
 mod blobs;
 mod derive;
 mod error;
+mod outbox;
 mod owner;
 pub mod query;
 mod schema;
@@ -37,6 +38,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use tracing::debug;
 
 pub use error::{Error, Result};
+pub use outbox::{OutgoingMessage, OutgoingState, Settled};
 pub use owner::{AddressSource, OwnerAddress, OwnerInputs};
 pub use query::{Filters, ParsedQuery, Query, QueryWarning, TextField, TextTerm, parse_query};
 pub use search::{AddressSuggestion, MATCH_END, MATCH_START, SearchResults};
@@ -130,7 +132,8 @@ pub struct Counts {
     pub problems: u64,
     pub blobs: u64,
     pub queued: u64,
-    /// Intents queued or sent but not confirmed.
+    /// Intents queued or sent but not confirmed, and messages still to be
+    /// handed over for delivery.
     pub pending: u64,
 }
 
@@ -355,7 +358,11 @@ impl Cache {
             problems: count(&self.state, "SELECT COUNT(*) FROM problems")?,
             blobs: count(&self.blobs, "SELECT COUNT(*) FROM blobs")?,
             queued: count(&self.blobs, "SELECT COUNT(*) FROM queue")?,
-            pending: count(&self.state, "SELECT COUNT(*) FROM pending")?,
+            pending: count(
+                &self.state,
+                "SELECT (SELECT COUNT(*) FROM pending)
+                      + (SELECT COUNT(*) FROM outbox WHERE state = 'queued')",
+            )?,
         })
     }
 

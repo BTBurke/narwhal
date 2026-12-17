@@ -114,6 +114,8 @@ Built (issue 3, `crates/server/src/authz.rs`):
 - `POST /xrpc/com.atproto.space.applyWrites` (DPoP-authenticated, 1 MiB cap) proxies a batch to the
   user's PDS for their own mailbox space and repo, relaying the PDS's status and body
   ([Writing](#writing)).
+- `POST /xrpc/com.atproto.repo.uploadBlob` (DPoP-authenticated, `message/rfc822` only, 10 MiB cap)
+  passes an outgoing message's bytes to the user's PDS ([Writing](#writing)).
 - `POST /reports` (DPoP-authenticated with the device's grant, 1 MiB cap) stores a bug report the
   app made, under the grant's DID, idempotent by `report_id`, at most 50 per grant a day; answers
   `{ "id": <report_id> }`. Nothing from the body is logged. The files and how to read them are in
@@ -220,6 +222,12 @@ relays the PDS's status and body back. The route caps the body at 1 MiB (`Bytes`
 records, never a message body) and logs neither the batch nor the answer: only the usual line with
 method, path, status and time. It is `Upstream::xrpc_post` next to `xrpc_get`, with the same DPoP
 nonce retry.
+
+An outgoing message's bytes go to `POST /xrpc/com.atproto.repo.uploadBlob`, the one route that
+carries mail through our server: the upload needs the user's OAuth session too. The device is
+authenticated before the body is read; the bytes are held in memory while they are passed on, at most
+10 MiB (comail's own limit), and neither stored nor logged (only their size is). Both hops make a
+small `getSession` request first, so the upload carries a current DPoP nonce and is sent once.
 
 The device keeps its changes as pending intents and pushes them with this route
 (`docs/local-store.md`, "Writing"); a confirmation comes back through `listRepoOps` as the claim

@@ -40,6 +40,7 @@
 
 mod events;
 pub mod fault;
+mod outgoing;
 pub mod report;
 mod resolve;
 mod worker;

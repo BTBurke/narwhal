@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use crate::error::{Error, Result};
 
 /// Current schema version of both files.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 pub(crate) fn prepare(conn: &Connection) -> Result<()> {
     conn.execute_batch(
@@ -24,6 +24,7 @@ pub(crate) fn migrate_state(conn: &Connection, blobs: &Connection) -> Result<()>
         1 => v1_state(conn),
         2 => v2_state(conn),
         3 => v3_state(conn, blobs),
+        4 => v4_state(conn),
         other => Err(Error::Recovery(format!(
             "state.sqlite has no migration to schema {other}"
         ))),
@@ -37,6 +38,8 @@ pub(crate) fn migrate_blobs(conn: &Connection) -> Result<()> {
         2 => Ok(()),
         // 3 added the search index to state.sqlite only.
         3 => Ok(()),
+        // 4 added the outbox to state.sqlite only.
+        4 => Ok(()),
         other => Err(Error::Recovery(format!(
             "blobs.sqlite has no migration to schema {other}"
         ))),
@@ -209,6 +212,29 @@ fn v3_state(conn: &Connection, blobs: &Connection) -> Result<()> {
            ON message_addresses (address);",
     )?;
     crate::search::backfill(conn, blobs)?;
+    Ok(())
+}
+
+/// Messages on their way out (`outbox.rs`). `recipients` is a JSON array,
+/// `undelivered` one of `[recipient, reason]` pairs.
+fn v4_state(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS outbox (
+           id           INTEGER PRIMARY KEY AUTOINCREMENT,
+           operation_id TEXT NOT NULL UNIQUE,
+           state        TEXT NOT NULL CHECK (state IN ('queued', 'submitted', 'failed')),
+           sender       TEXT NOT NULL,
+           recipients   TEXT NOT NULL,
+           blob_cid     TEXT NOT NULL,
+           fingerprint  TEXT NOT NULL,
+           logical_id   TEXT NOT NULL,
+           created_at   TEXT NOT NULL,
+           not_before   TEXT NOT NULL,
+           attempts     INTEGER NOT NULL DEFAULT 0,
+           last_error   TEXT,
+           undelivered  TEXT NOT NULL
+         );",
+    )?;
     Ok(())
 }
 

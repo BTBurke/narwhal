@@ -90,6 +90,11 @@ define_commands! {
         PermanentDelete "permanent-delete" "Delete permanently";
         EmptyTrash "empty-trash" "Empty Trash…";
     }
+    "Compose" {
+        Compose "compose" "New message";
+        SendMessage "send-message" "Send message";
+        AttachFile "attach-file" "Attach files…";
+    }
     "Selection" {
         NextMessage "next-message" "Next message";
         PreviousMessage "previous-message" "Previous message";

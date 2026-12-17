@@ -43,6 +43,7 @@ pub const PLACES: &[Place] = &[
     place("compose", "Compose", Some("global")),
     place("compose.to", "ComposeTo", Some("compose")),
     place("compose.cc", "ComposeCc", Some("compose")),
+    place("compose.bcc", "ComposeBcc", Some("compose")),
     place("compose.subject", "ComposeSubject", Some("compose")),
     place("compose.body", "ComposeBody", Some("compose")),
 ];
@@ -356,6 +357,17 @@ impl Keymap {
                 .find(|b| b.place == place && normalize_pipeline(&b.pipeline) == want)
                 .map(|b| format_keys(&b.keys).into())
         })
+    }
+
+    /// What `keys` runs in a compose window, if anything: for a key its
+    /// fields take before our bindings see it.
+    pub fn in_compose(&self, keys: &str) -> Option<&str> {
+        let keys = normalize_keys(keys).ok()?;
+        let compose = Place::named("compose")?;
+        self.bindings
+            .iter()
+            .find(|b| b.place == compose && b.keys == keys)
+            .map(|b| b.pipeline.as_str())
     }
 
     /// Bind every key. `previous` is the map installed before a reload: its
