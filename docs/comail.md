@@ -156,6 +156,12 @@ first 2 s *before* that message's own `notBefore`) and accepted 1 to 3 s later. 
 good, and webmail activity is what made comail look. Whether it would ever have looked by itself is
 not known; the code that decides is in comail's private server.
 
+Reading webmail is not that activity. The same day the user signed in to webmail and opened a thread
+there while four of Narwhal's sends were waiting (the oldest since 07:33:44Z): at 08:10Z, minutes
+later, none had been claimed. A send from webmail (`notBefore` 08:16:30Z) then got all four claimed
+between 08:16:28Z and 08:16:38Z, before its own claim at 08:16:40Z, and all were accepted. The oldest
+had waited 43 minutes. So far only a send from webmail has been seen to wake the relay.
+
 Outgoing mail carries `X-Atmos-Member-Did` and a `Feedback-ID` containing the sender's DID, so
 recipients can link the address to the atproto identity.
 
