@@ -652,15 +652,19 @@ pub(crate) fn render_header(h: &HeaderData, cx: &App) -> AnyElement {
                                         .child(h.date.clone()),
                                 ),
                         )
-                        .child(
-                            h_flex()
-                                .id("to")
-                                .role(Role::Label)
-                                .aria_value(format!("To {}", h.to))
-                                .text_role(&ty.meta)
-                                .child(label("To"))
-                                .child(div().flex_1().min_w_0().truncate().child(h.to.clone())),
-                        )
+                        // Unknown until the body is here, and a message sent
+                        // only to Bcc names nobody.
+                        .when(!h.to.is_empty(), |list| {
+                            list.child(
+                                h_flex()
+                                    .id("to")
+                                    .role(Role::Label)
+                                    .aria_value(format!("To {}", h.to))
+                                    .text_role(&ty.meta)
+                                    .child(label("To"))
+                                    .child(div().flex_1().min_w_0().truncate().child(h.to.clone())),
+                            )
+                        })
                         .when_some(h.cc.clone(), |list, cc| {
                             list.child(
                                 h_flex()

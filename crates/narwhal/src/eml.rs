@@ -52,6 +52,7 @@ pub fn imported(raw: Vec<u8>, flags: Flags) -> ImportedMessage {
     ImportedMessage {
         from: message.from(),
         to: message.to(),
+        cc: message.cc(),
         subject: message.subject(),
         snippet: reader.snippet,
         received_at: message.date().unwrap_or_else(jiff::Timestamp::now),

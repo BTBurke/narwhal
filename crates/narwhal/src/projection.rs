@@ -16,7 +16,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use fixtures::{Attachment, Flags, ImportedMessage, MailStore, MailboxId, MailboxRole, MessageId};
+use fixtures::{
+    Attachment, ContactId, Flags, ImportedMessage, MailStore, MailboxId, MailboxRole, MessageId,
+};
 use jiff::Timestamp;
 use mailcache::{Cache, MessageSummary};
 
@@ -140,8 +142,8 @@ impl Projection {
                 continue;
             };
             let raw: Arc<[u8]> = Arc::from(bytes);
-            let attachments = attachments_of(&raw);
-            let message = imported(&summary, raw, attachments);
+            let parsed = Parsed::from_raw(&raw);
+            let message = imported(&summary, raw, parsed);
             let mailbox = store.message(id).mailbox;
             store.replace_message(id, mailbox, message);
             self.body_by_message.insert(id, summary.blob_cid);
@@ -192,22 +194,21 @@ impl Projection {
         let same_body =
             existing.is_some_and(|id| self.body_by_message.get(&id) == Some(&summary.blob_cid));
         let body_here = existing.is_some_and(|id| store.raw(id).is_some_and(|raw| !raw.is_empty()));
-        let (raw, attachments) = if same_body && body_here {
+        let (raw, parsed) = if same_body && body_here {
             let id = existing.expect("checked above");
             let raw = store.raw(id).unwrap_or_else(|| Arc::from(Vec::new()));
-            let attachments = store.message(id).attachments.clone();
-            (raw, attachments)
+            (raw, Parsed::already_in(store, id))
         } else {
             match cache.read_body(&summary.blob_cid)? {
                 Some(bytes) => {
                     let raw: Arc<[u8]> = Arc::from(bytes);
-                    let attachments = attachments_of(&raw);
-                    (raw, attachments)
+                    let parsed = Parsed::from_raw(&raw);
+                    (raw, parsed)
                 }
-                None => (Arc::from(Vec::new()), Vec::new()),
+                None => (Arc::from(Vec::new()), Parsed::default()),
             }
         };
-        let message = imported(summary, raw, attachments);
+        let message = imported(summary, raw, parsed);
         match existing {
             Some(id) => {
                 store.replace_message(id, mailbox, message);
@@ -240,11 +241,7 @@ fn role_of(role: Option<&str>) -> Option<MailboxRole> {
     }
 }
 
-fn imported(
-    summary: &MessageSummary,
-    raw: Arc<[u8]>,
-    attachments: Vec<Attachment>,
-) -> ImportedMessage {
+fn imported(summary: &MessageSummary, raw: Arc<[u8]>, parsed: Parsed) -> ImportedMessage {
     let received_at = summary
         .sent_at
         .as_deref()
@@ -256,13 +253,12 @@ fn imported(
             summary.from_name.clone(),
             summary.from_addr.clone().unwrap_or_default(),
         ),
-        // comail's records name a message's correspondents in its body, not
-        // in the summary columns.
-        to: Vec::new(),
+        to: parsed.to,
+        cc: parsed.cc,
         subject: summary.subject.clone().unwrap_or_default(),
         snippet: summary.snippet.clone().unwrap_or_default(),
         received_at,
-        attachments,
+        attachments: parsed.attachments,
         flags: Flags {
             seen: has_keyword(summary, "$seen"),
             flagged: has_keyword(summary, "$flagged"),
@@ -281,17 +277,50 @@ fn has_keyword(summary: &MessageSummary, keyword: &str) -> bool {
     summary.keywords.iter().any(|k| k == keyword)
 }
 
-fn attachments_of(raw: &[u8]) -> Vec<Attachment> {
-    let (message, _) = mailbody::reader_from_raw(raw);
-    message
-        .attachments()
-        .into_iter()
-        .map(|a| Attachment {
-            name: a.name,
-            mime_type: a.mime_type,
-            size: a.size,
-        })
-        .collect()
+/// What comes from a message's bytes rather than its records: comail's
+/// records don't name the recipients. Empty until the body is downloaded.
+#[derive(Default)]
+struct Parsed {
+    to: Vec<(Option<String>, String)>,
+    cc: Vec<(Option<String>, String)>,
+    attachments: Vec<Attachment>,
+}
+
+impl Parsed {
+    fn from_raw(raw: &[u8]) -> Self {
+        let message = mailbody::Message::parse(raw);
+        Self {
+            to: message.to(),
+            cc: message.cc(),
+            attachments: message
+                .attachments()
+                .into_iter()
+                .map(|a| Attachment {
+                    name: a.name,
+                    mime_type: a.mime_type,
+                    size: a.size,
+                })
+                .collect(),
+        }
+    }
+
+    /// As the store has them, parsed when the body came.
+    fn already_in(store: &MailStore, id: MessageId) -> Self {
+        let message = store.message(id);
+        let people = |ids: &[ContactId]| {
+            ids.iter()
+                .map(|id| {
+                    let contact = store.contact(*id);
+                    (Some(contact.name.clone()), contact.email.clone())
+                })
+                .collect()
+        };
+        Self {
+            to: people(&message.to),
+            cc: people(&message.cc),
+            attachments: message.attachments.clone(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -372,6 +401,7 @@ mod tests {
         format!(
             "From: Sender {seq} <s{seq}@example.com>\r\n\
              To: Me <me@example.com>\r\n\
+             Cc: Bob <bob@example.com>, carol@example.com\r\n\
              Subject: Subject {seq}\r\n\
              Date: Tue, {day:02} Dec 2026 14:0{seq}:00 +0000\r\n\
              Message-ID: <{seq}@example.com>\r\n\
@@ -597,6 +627,22 @@ mod tests {
             "s1@example.com"
         );
         assert_eq!(store.raw(id).map(|raw| raw.len()), Some(body.len()));
+
+        // The recipients come from the body, and outlast the next projection.
+        let emails = |store: &MailStore, ids: &[ContactId]| -> Vec<String> {
+            ids.iter()
+                .map(|c| store.contact(*c).email.clone())
+                .collect()
+        };
+        for _ in 0..2 {
+            let message = store.message(id);
+            assert_eq!(emails(&store, &message.to), ["me@example.com"]);
+            assert_eq!(
+                emails(&store, &message.cc),
+                ["bob@example.com", "carol@example.com"]
+            );
+            projection.project(&cache, &mut store).unwrap();
+        }
     }
 
     #[test]

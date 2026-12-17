@@ -271,8 +271,17 @@ impl Message {
 
     /// Recipients from `To` as display name (or address when unnamed).
     pub fn to(&self) -> Vec<(Option<String>, String)> {
+        self.addresses("to")
+    }
+
+    /// Recipients from `Cc`, as [`Self::to`].
+    pub fn cc(&self) -> Vec<(Option<String>, String)> {
+        self.addresses("cc")
+    }
+
+    fn addresses(&self, header: &str) -> Vec<(Option<String>, String)> {
         self.headers()
-            .text("to")
+            .text(header)
             .map(|v| {
                 split_addresses(&v)
                     .iter()

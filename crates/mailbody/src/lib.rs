@@ -366,4 +366,19 @@ mod tests {
         );
         assert_eq!(markdown::to_markdown(&blocks), "Body");
     }
+
+    #[test]
+    fn a_composed_message_reads_with_its_paragraphs() {
+        let html = compose::to_html(
+            "Another test.\n\nA list:\n- test 1\n- test 2\n\nA full paragraph.\n\nSincerely,\n\nMe",
+        );
+        let raw = format!("Content-Type: text/html; charset=utf-8\r\n\r\n{html}");
+        let ReaderBody::Markdown(md) = reader_from_raw(raw.as_bytes()).1.body else {
+            panic!("not HTML");
+        };
+        assert_eq!(
+            md,
+            "Another test.\n\nA list:\n\n- test 1\n- test 2\n\nA full paragraph.\n\nSincerely,\n\nMe"
+        );
+    }
 }

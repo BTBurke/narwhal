@@ -69,6 +69,7 @@ fn block(b: &Block) -> String {
             format!("{} {}", "#".repeat(usize::from(*level)), text)
         }
         Block::Paragraph(inlines) => inline(inlines, false),
+        Block::Gap => String::new(),
         Block::List { start, items } => items
             .iter()
             .enumerate()

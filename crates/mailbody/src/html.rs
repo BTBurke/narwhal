@@ -52,6 +52,9 @@ pub struct Image {
 pub enum Block {
     Heading(u8, Vec<Inline>),
     Paragraph(Vec<Inline>),
+    /// The sender left space between the paragraphs on either side: paragraph
+    /// margins or a blank line. Only [`group_short_lines`] reads it.
+    Gap,
     List {
         /// The first number of an ordered list.
         start: Option<u32>,
@@ -92,6 +95,8 @@ struct Ctx {
 struct Converter {
     para: Vec<Inline>,
     heading: Option<u8>,
+    /// Space was left since the last block.
+    gap: bool,
 }
 
 fn tag(node: &Handle) -> Option<&str> {
@@ -363,8 +368,14 @@ impl Converter {
             }
             _ if BLOCK.contains(&name.as_str()) => {
                 self.flush(out);
+                let spaced = name == "p" && has_margins(node, &decls);
+                self.gap |= spaced;
                 self.children(node, &ctx, out);
+                // `<p>&nbsp;</p>`, as Outlook writes a blank line. A table
+                // cell holding one is only padding.
+                let blank = matches!(name.as_str(), "p" | "div") && blank_line(&self.para);
                 self.flush(out);
+                self.gap |= spaced || blank;
             }
             _ => self.children(node, &ctx, out),
         }
@@ -372,8 +383,12 @@ impl Converter {
 
     /// End the paragraph being collected, if it has any content.
     fn flush(&mut self, out: &mut Vec<Block>) {
-        let inlines = normalize(std::mem::take(&mut self.para));
+        let para = std::mem::take(&mut self.para);
+        let broken = para.contains(&Inline::Break);
+        let inlines = normalize(para);
         let heading = self.heading.take();
+        // Line breaks with no text are a blank line: `<div><br></div>`.
+        self.gap |= broken && inlines.is_empty();
         // Icons (social links, arrows, bullets) say what they are in their
         // alt text; with images blocked, the words are better than a box.
         let inlines: Vec<Inline> = inlines
@@ -419,6 +434,10 @@ impl Converter {
             return;
         }
         let level = heading.or_else(|| styled_heading(&inlines));
+        let gap = std::mem::take(&mut self.gap);
+        if gap && level.is_none() && matches!(out.last(), Some(Block::Paragraph(_))) {
+            out.push(Block::Gap);
+        }
         out.push(match level {
             Some(level) => Block::Heading(
                 level,
@@ -482,6 +501,47 @@ fn styled_heading(inlines: &[Inline]) -> Option<u8> {
 
 /// Collapse whitespace HTML-style across runs, drop empty runs, and trim
 /// at the edges and around line breaks.
+/// Whether a `<p>` is set apart from its neighbours. Mail often zeroes the
+/// margins, and Outlook does for its `MsoNormal` class in a stylesheet we
+/// don't read: those paragraphs are single lines.
+fn has_margins(p: &Handle, decls: &[(String, String)]) -> bool {
+    let (mut top, mut bottom) = (true, true);
+    if attr(p, "class").is_some_and(|c| c.split_whitespace().any(|c| c.starts_with("Mso"))) {
+        (top, bottom) = (false, false);
+    }
+    let space = |v: &str| css_px(v).is_none_or(|px| px > 0.);
+    for (name, value) in decls {
+        match name.as_str() {
+            "margin" => {
+                let sides: Vec<&str> = value.split_whitespace().collect();
+                if let Some(first) = sides.first() {
+                    top = space(first);
+                    bottom = space(sides.get(2).unwrap_or(first));
+                }
+            }
+            "margin-top" => top = space(value),
+            "margin-bottom" => bottom = space(value),
+            _ => {}
+        }
+    }
+    top || bottom
+}
+
+/// Nothing but a no-break space, which holds an empty line open.
+fn blank_line(para: &[Inline]) -> bool {
+    let mut held = false;
+    for i in para {
+        match i {
+            Inline::Text { text, .. } if text.trim().is_empty() => {
+                held |= text.contains('\u{a0}');
+            }
+            Inline::Break => {}
+            _ => return false,
+        }
+    }
+    held
+}
+
 fn normalize(inlines: Vec<Inline>) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::new();
     // True when the last thing emitted ends in a space (or is the start).
@@ -796,9 +856,11 @@ fn short_line(inlines: &[Inline]) -> bool {
     chars <= SHORT_LINE
 }
 
-/// Runs of short one-line paragraphs (a list of social links, a date over
-/// a time, a label over its value) read as one group: join them into one
-/// paragraph with line breaks instead of a blank line between each.
+/// Runs of short one-line paragraphs with no space between them (a list of
+/// social links, a date over a time, a label over its value) read as one
+/// group: join them into one paragraph with line breaks instead of a blank
+/// line between each. Paragraphs the sender set apart stay apart. Takes the
+/// [`Block::Gap`]s out.
 pub fn group_short_lines(blocks: &mut Vec<Block>) {
     let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
     // Whether the last block in `out` is a group still open to more lines.
@@ -814,6 +876,7 @@ pub fn group_short_lines(blocks: &mut Vec<Block>) {
                 }
                 open = true;
             }
+            Block::Gap => open = false,
             mut other => {
                 match &mut other {
                     Block::Quote(inner) => group_short_lines(inner),
@@ -860,6 +923,7 @@ mod tests {
     fn text(blocks: &[Block]) -> Vec<String> {
         blocks
             .iter()
+            .filter(|b| **b != Block::Gap)
             .map(|b| match b {
                 Block::Paragraph(i) | Block::Heading(_, i) => i
                     .iter()
@@ -911,7 +975,7 @@ mod tests {
     #[test]
     fn short_lines_group() {
         let mut b = to_blocks(
-            "<p>Facebook</p><p>LinkedIn</p><h2>Next</h2><p>Dec 6</p><p>9:55 AM</p><p>A paragraph long enough that it would wrap onto a second line at the measure.</p><p>Alone</p>",
+            "<div>Facebook</div><div>LinkedIn</div><h2>Next</h2><p style='margin:0'>Dec 6</p><p style='margin:0 0 0 4px'>9:55 AM</p><p>A paragraph long enough that it would wrap onto a second line at the measure.</p><p>Alone</p>",
         );
         group_short_lines(&mut b);
         assert_eq!(
@@ -923,6 +987,48 @@ mod tests {
                 "A paragraph long enough that it would wrap onto a second line at the measure.",
                 "Alone"
             ]
+        );
+    }
+
+    fn grouped(html: &str) -> Vec<String> {
+        let mut b = to_blocks(html);
+        group_short_lines(&mut b);
+        assert!(!b.contains(&Block::Gap));
+        text(&b)
+    }
+
+    #[test]
+    fn short_paragraphs_stay_apart() {
+        assert_eq!(
+            grouped("<p>Another test.</p>\n<p>Sincerely,</p>\n<p>Bryan</p>"),
+            ["Another test.", "Sincerely,", "Bryan"]
+        );
+        assert_eq!(
+            grouped("<p style='margin:0 0 12px'>One</p><p style='margin:0 0 12px'>Two</p>"),
+            ["One", "Two"]
+        );
+    }
+
+    #[test]
+    fn blank_lines_keep_paragraphs_apart() {
+        // Gmail, then Outlook: lines, with an empty one between paragraphs.
+        assert_eq!(
+            grouped("<div>Hi,</div><div><br></div><div>One</div><div>Two</div>"),
+            ["Hi,", "One\nTwo"]
+        );
+        assert_eq!(
+            grouped(
+                "<p class=MsoNormal>Hi,</p><p class=MsoNormal><o:p>&nbsp;</o:p></p>\
+                 <p class=MsoNormal>One</p><p class=MsoNormal>Two</p>"
+            ),
+            ["Hi,", "One\nTwo"]
+        );
+        // Padding cells and whitespace in the source are not blank lines.
+        assert_eq!(
+            grouped(
+                "<table><tr><td><div>One</div></td><td>&nbsp;</td>\n<td><div>Two</div></td></tr></table>"
+            ),
+            ["One\nTwo"]
         );
     }
 

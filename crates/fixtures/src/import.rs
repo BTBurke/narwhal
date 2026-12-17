@@ -13,6 +13,7 @@ use crate::model::*;
 pub struct ImportedMessage {
     pub from: (Option<String>, String),
     pub to: Vec<(Option<String>, String)>,
+    pub cc: Vec<(Option<String>, String)>,
     pub subject: String,
     pub snippet: String,
     pub received_at: Timestamp,
@@ -94,6 +95,7 @@ impl MailStore {
         let ImportedMessage {
             from,
             to,
+            cc,
             subject,
             snippet,
             received_at,
@@ -102,10 +104,8 @@ impl MailStore {
             raw,
         } = message;
         let from = self.contact_for(&from, ContactKind::Automated);
-        let to = to
-            .iter()
-            .map(|addr| self.contact_for(addr, ContactKind::Person))
-            .collect();
+        let to = self.recipients(&to);
+        let cc = self.recipients(&cc);
         let id = MessageId(self.messages.len() as u32);
         let thread = ThreadId(self.threads.len() as u32);
         self.threads.push(Thread {
@@ -119,7 +119,7 @@ impl MailStore {
             mailbox,
             from,
             to,
-            cc: Vec::new(),
+            cc,
             subject,
             snippet,
             received_at,
@@ -145,6 +145,7 @@ impl MailStore {
         let ImportedMessage {
             from,
             to,
+            cc,
             subject,
             snippet,
             received_at,
@@ -153,17 +154,15 @@ impl MailStore {
             raw,
         } = message;
         let from = self.contact_for(&from, ContactKind::Automated);
-        let to = to
-            .iter()
-            .map(|addr| self.contact_for(addr, ContactKind::Person))
-            .collect();
+        let to = self.recipients(&to);
+        let cc = self.recipients(&cc);
         let thread = self.messages[id.index()].thread;
         self.threads[thread.index()].subject = subject.clone();
         let message = &mut self.messages[id.index()];
         message.mailbox = mailbox;
         message.from = from;
         message.to = to;
-        message.cc = Vec::new();
+        message.cc = cc;
         message.subject = subject;
         message.snippet = snippet;
         message.received_at = received_at;
@@ -180,14 +179,28 @@ impl MailStore {
         self.raw.get(&id).map(|r| r.0.clone())
     }
 
+    fn recipients(&mut self, addresses: &[(Option<String>, String)]) -> Vec<ContactId> {
+        addresses
+            .iter()
+            .map(|address| self.contact_for(address, ContactKind::Person))
+            .collect()
+    }
+
     fn contact_for(
         &mut self,
         (name, email): &(Option<String>, String),
         kind: ContactKind,
     ) -> ContactId {
-        if let Some(c) = self.contacts.iter().find(|c| {
+        if let Some(c) = self.contacts.iter_mut().find(|c| {
             c.email.eq_ignore_ascii_case(email) && !(email.is_empty() && c.kind == ContactKind::Me)
         }) {
+            // First seen as a bare address (someone we wrote to), and now
+            // with a name.
+            if let Some(name) = name
+                && c.name == c.email
+            {
+                c.name = name.clone();
+            }
             return c.id;
         }
         let id = ContactId(self.contacts.len() as u32);
