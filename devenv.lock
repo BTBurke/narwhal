@@ -24,11 +24,11 @@
         "nixpkgs-jj": "nixpkgs-jj"
       },
       "locked": {
-        "lastModified": 1795420341,
-        "narHash": "sha256-fgJsPdzmKhQ/eda9ZVyxjw0JaMjYc7dlEZ5T2njTlFo=",
+        "lastModified": 1797745515,
+        "narHash": "sha256-3gOJNW6wXPUW2zDZujLWLHZ04U3u9KJsMgQOEC7V4uA=",
         "ref": "refs/heads/main",
-        "rev": "f12ce809f10fe4e4036cbb29987c9e4695d6317d",
-        "revCount": 107,
+        "rev": "220bc600849c8509c84f96b99f411d402f4e7c62",
+        "revCount": 108,
         "type": "git",
         "url": "https://knot.rtw.run/rtw.run/devkit"
       },
