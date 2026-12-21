@@ -53,6 +53,8 @@ in
     # the vault (GH_TOKEN, CLOUDFLARE_API_TOKEN), never a stored login.
     gh
     wrangler
+    # JSON from wrangler in the deploy scripts (`just clients-deploy`).
+    jq
   ] ++ lib.optionals stdenv.isLinux [
     # `just deploy-alpha`: zig is the C compiler and linker for the musl
     # build (ring and the bundled SQLite have C parts).

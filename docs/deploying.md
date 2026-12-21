@@ -73,6 +73,44 @@ comes from `just deploy-alpha`.
 - `MAIL_SERVER_PUBLIC_URL` names the OAuth client: changing the hostname signs everyone out too.
 - The unit never sets `MAIL_SERVER_DEV`.
 
+## The install service
+
+The Worker `narwhal-clients` (`cloudflare/clients`, `docs/signing-in.md` "The install service") on
+the route `*.narwhal.at/*`, with the D1 database `narwhal-clients`. It never sees the apex (the site
+Worker's route is `narwhal.at/*`), and DNS-only records such as `mail.narwhal.at` bypass Workers.
+
+`just clients-deploy` runs the tests, then under `secrets exec` (`scripts/clients-deploy.sh`): applies
+new migrations in `cloudflare/clients/migrations` to the remote database, deploys, and checks for up
+to a minute that `clients.narwhal.at` and an unregistered install host answer as the Worker does and
+that `narwhal.at/install.sh` is still the site's. It registers nothing.
+
+### First time
+
+1. The API token (`narwhal/cloudflare-api-token`) needs **D1 Edit** on the account, besides what the
+   site uses (Workers Scripts Edit, Workers Routes Edit on `narwhal.at`).
+2. DNS in `narwhal.at`: a proxied **wildcard** `*` record (`AAAA 100::`: the Worker answers, there is
+   no origin) and a proxied `clients` record (the same), so registration doesn't depend on the
+   wildcard. Explicit records still win over the wildcard.
+3. **No challenges for these hosts**: PDSes fetch the metadata from datacenters. Bot Fight Mode off
+   (as for the site), no managed-challenge rules on `*.narwhal.at`.
+4. `just clients-deploy`. The first run creates the database and writes its id into
+   `cloudflare/clients/wrangler.jsonc`: commit that.
+5. Fetch a real log line from the dashboard (Workers Logs) and check it holds method, path, status and
+   time, and no URL: invocation logs are off and query strings redacted, but Cloudflare doesn't
+   document what it attaches to a Worker's own lines.
+
+### Operating
+
+- Logs: the Worker's own lines only (`observability` in `wrangler.jsonc`). Don't `wrangler tail` it:
+  tail shows each request's full URL, with sign-in codes in its query string.
+- State: D1, one row per install (hostname, public key, machine name, OS, when). No backups yet;
+  losing it ends every install's sessions within ten minutes, and each install must register and sign
+  in again.
+- Registration is rate-limited per client IP (10 a minute per Cloudflare location, `ratelimits`).
+- Removing an install by hand (abuse, a lost device): clear its key, keep the row so the hostname
+  isn't reused:
+  `wrangler d1 execute narwhal-clients --remote --command "UPDATE installs SET kid = NULL, jwk = NULL, removed_at = unixepoch() WHERE hostname = '…'"`.
+
 ## The app
 
 Release builds compile in `NARWHAL_DEFAULT_SERVER=https://mail.narwhal.at` and

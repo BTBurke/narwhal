@@ -1,0 +1,5 @@
+# workerd and esbuild ship their binaries as platform packages; their install
+# scripts only check them.
+allowBuilds:
+  esbuild: true
+  workerd: true

@@ -74,6 +74,14 @@ site-deploy: site-build
 site-dev: site-build
     {{in_shell}} sh -c 'cd cloudflare/site && WRANGLER_SEND_METRICS=false wrangler dev --local --persist-to ../../target/wrangler-state'
 
+# Test the install service Worker (cloudflare/clients) in workerd, with D1
+clients-test:
+    {{in_shell}} sh -c 'cd cloudflare/clients && pnpm install --frozen-lockfile && pnpm test'
+
+# Deploy the install service (cloudflare/clients) and check what it serves
+clients-deploy: clients-test
+    {{in_shell}} secrets exec -- scripts/clients-deploy.sh
+
 # One-time: copy the releases the VPS serves into R2 (before the cut-over)
 r2-import *TAGS:
     {{in_shell}} secrets exec -- scripts/r2-import.sh {{TAGS}}

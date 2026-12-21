@@ -1,6 +1,7 @@
 # Signing in
 
-Status: design, agreed 2026-12-20 after a spike against the reference PDS; not built. It replaces
+Status: design, agreed 2026-12-20 after a spike against the reference PDS. The install service is
+built (`cloudflare/clients`, 2026-12-21); the app's side is not. It replaces
 the earlier design, in which our server held each user's OAuth session and made their writes. That
 design is what `crates/server` and `crates/signin` implement today; [Moving from the current
 server](#moving-from-the-current-server) says what goes. Spaces are in beta, so details below may
@@ -137,7 +138,8 @@ key and nothing else:
 ```
 
 `client_name` keeps the machine's name as the user typed it (before cleaning), so the Apps page reads
-naturally. `client_uri` must share the client id's origin (the provider checks).
+naturally, less control and format characters (a bidi override could make it read as something
+else) and cut to 64 characters. A name with nothing left is `Narwhal (macOS)`. `client_uri` must share the client id's origin (the provider checks).
 
 ## The install service
 
@@ -152,8 +154,36 @@ the display name, when it registered. No DIDs, no tokens, no mail.
 | `GET /oauth/callback` | the PDS's redirect; forwards the code to the app's loopback port |
 | `DELETE /installs/self` | removes the install (signed by its key); every session it holds ends |
 
-Requests that change an install are signed by that install's key (a short-lived JWT with the method,
-path and a nonce), so only the device can change or remove its own entry.
+Built in `cloudflare/clients` (Worker, D1, tests: `just clients-test`). Every request that names an
+install is a compact JWS signed by the install key, ES256, so only the device can start its sign-ins
+or remove its entry. Each carries `aud` (the full URL it is for), `iat` and `exp`; it may live 10
+minutes at most (`exp - iat`) and both times may be off from the service's clock by 5 minutes,
+since the app runs on people's computers. No nonce: each request is harmless to repeat in that
+window.
+
+| Request | How the JWS is sent | Its header | Its payload besides `aud`, `iat`, `exp` |
+|---|---|---|---|
+| register | the POST body (`application/jwt`), `aud` `https://clients.narwhal.at/` | `jwk`: the public key | `machine` (≤ 256 characters, may be empty), `os` (`linux`, `macos`, `windows`) |
+| start | `?request=` | `kid` (optional) | `authorization_url`, `state` (16-128 of `[A-Za-z0-9_-]`), `port` (1024-65535) |
+| remove | `Authorization: Bearer` | `kid` (optional) | `htm`: `DELETE` |
+
+- **Registering** answers `{hostname, client_id}`: 201 for a new install, 200 with the existing one
+  when the key is already registered (so an app that lost the answer can ask again). Signing the
+  request proves the device holds the key; without it anyone could claim a public key (they are
+  public, in the metadata) under a name of their choosing. A JWK with any private member is refused.
+- **The `kid`** in the metadata is the key's `did:key`, because that is what `atproto-oauth` puts in
+  the client assertions it signs, and the PDS looks the key up by it.
+- **A removed install keeps its row** with the key cleared, so its hostname is never given out again:
+  the PDS may remember consent for a client id.
+- **`authorization_url` must be exactly** `https://<PDS's endpoint>?client_id=<this install's client
+  id>&request_uri=urn:ietf:params:oauth:request_uri:...`, as the app builds it. Anyone can register an
+  install and sign a start URL, so the signature alone doesn't stop `/oauth/start` from being an open
+  redirect; this shape, and the URL's ten-minute life, keep it to an authorization request for that
+  install's own client.
+- The callback forwards only `code`, `state`, `iss`, `error`, `error_description` and `error_uri`,
+  and an `error` (the user refused at the PDS) goes to the app like a code does. A callback whose
+  `state` doesn't match the cookie leaves the cookie alone, so a stray link can't cancel a sign-in the
+  browser began.
 
 Anyone can register. What they get is a client named after a machine on a narwhal.at hostname whose
 code goes to the loopback port of whoever opened the sign-in, which is no more than they could get by
@@ -374,11 +404,17 @@ atproto-crates (ngerakines, MIT, crates.io), the same family the comail model us
 
 ## Development
 
-The PDS fetches the metadata, so a development install service needs a public HTTPS hostname. The
-spike (2026-12-20) ran two stand-in installs as `narwhal-server` instances behind one cloudflared
-named tunnel, each with its own hostname and data directory, and an ingress rule per hostname.
-`cloudflared tunnel route dns` adds the record in the zone of the `cert.pem` it finds, whatever domain
-the hostname names, so log in to the right zone first.
+The PDS fetches the metadata, so trying a sign-in needs the install service on a public HTTPS
+hostname. `wrangler dev` can't stand in for it: it rewrites every request's URL and `Host` to the
+route's zone (`narwhal.at`), so it can't tell installs apart, behind a tunnel or not. The service's
+own behaviour is covered by `just clients-test` (workerd, with D1 and the rate limiter); for a live
+sign-in, use the deployed service. That is safe while the app is being built against it: it only
+adds hostnames, and a development install is an install like any other, removable with
+`DELETE /installs/self`.
+
+The spike (2026-12-20) ran two stand-in installs as `narwhal-server` instances behind one cloudflared
+named tunnel, each with its own hostname. `cloudflared tunnel route dns` adds the record in the zone
+of the `cert.pem` it finds, whatever domain the hostname names, so log in to the right zone first.
 
 Until it is replaced, the current server runs as before: `just server` on `127.0.0.1:$MAIL_SERVER_PORT`,
 data in `.server-data/`, configured by `MAIL_SERVER_PUBLIC_URL`, `MAIL_SERVER_BIND`,
