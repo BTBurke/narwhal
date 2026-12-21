@@ -1,6 +1,6 @@
 ---
 title: Where your mail lives
-description: What Narwhal keeps on your computer, what stays on your PDS, and what our server sees.
+description: What Narwhal keeps on your computer, what stays on your PDS, and what our service sees.
 ---
 
 Narwhal is an Atmosphere app, which means it uses your Atmosphere account to store your settings, and for Atmosphere-native email services like comail.at, to receive and send your email.
@@ -33,21 +33,30 @@ encrypt the files itself, so turn on your computer's disk encryption if it isn't
 **Signing out deletes the account's folder**, including changes that haven't been sent yet. The mail on
 your PDS doesn't change. Signing in with a different account doesn't delete other account data on your computer.
 
-## What our server sees
+## What our service sees
 
-Narwhal signs in through a small server we run, `mail.narwhal.at`
-([why](/docs/atmosphere/#why-theres-a-server)). It never stores your mail.
+Narwhal has no server in the middle. It signs in to your PDS itself, and reads and writes your mail there
+directly. What we run is a small service at `narwhal.at` that gives each copy of Narwhal its own name, so your
+PDS knows which computer is asking ([why](/docs/atmosphere/#what-we-run)).
 
-| | Goes through our server? |
+| | Goes through our service? |
 |---|---|
 | Reading and downloading mail | No. It comes straight from your PDS |
 | Search | No. It happens on your computer |
-| Notices of new mail | Yes: only that something changed, not what |
-| Moving, starring, marking read, deleting | Yes: which message and what changed, not its content |
-| Mail you send | Yes: passed on to your PDS, not stored or logged |
-| Your sign-in | Yes: the server keeps the access your PDS granted, encrypted |
+| Checking for new mail | No. Narwhal asks your PDS every minute |
+| Moving, starring, marking read, deleting | No. Straight to your PDS |
+| Mail you send | No. Narwhal puts it on your PDS, and comail delivers it |
+| Your sign-in | No. It stays on your computer, in your keychain or keyring |
+| Error reports and feedback | Yes, when you choose to send one |
 
-Its log has the kind of each request, when it came through, and whether it worked, but nothing about the content of your emails or who they are going to.
+What the service knows about each computer: the random name it gave it (such as
+`client-k7f2x9qdm3ha.narwhal.at`), the computer's name and system (your PDS shows them on its list of apps),
+a public key, and when it signed up. It doesn't know which account signs in on it. When you approve Narwhal,
+your browser passes through the service on its way back to the app, carrying a one-time code that is useless
+without the key on your computer. The service's log has the kind of each request, when it came through, and
+whether it worked, but never those codes. It runs on Cloudflare, which sees the network address of each request.
+
+Reports you send are kept with the handle Narwhal sent them from, so we can reply, and only we read them.
 
 ## Deleting mail
 

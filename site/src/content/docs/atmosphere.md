@@ -25,18 +25,30 @@ stays where it is.
 
 You sign in on your account host's own page in your browser, and Narwhal never sees your password. When you sign in, you approve what Narwhal may do: sync your mailbox to your computer and make changes to it.
 
+That page names the computer you're signing in on with a random name such as `client-k7f2x9qdm3ha.narwhal.at`.
+Each computer you use Narwhal on gets its own, and your account host's list of apps shows each one as
+**Narwhal · Bob's MacBook Pro (macOS)**, so you can see where you're signed in and remove one on its own, for
+example because you lost that computer.
+
 Narwhal keeps your sign-in in your system's keychain or keyring, or in a private file on Linux without a
-keyring. **Sign out** removes it, and your
-downloaded mail, from the computer. To end Narwhal's access altogether, for example because you lost the
-computer, remove Narwhal on your PDS's account page.
+keyring. It renews itself while you use Narwhal. If you don't open Narwhal for three months, or remove it on
+your account host's page, Narwhal asks you to sign in again: it already knows your account, so it's one click
+in the browser. Even in steady use, you sign in again every two years.
 
-## Why there's a server
+**Sign out** removes the sign-in, and your downloaded mail, from the computer. After signing out, **Forget this
+computer** also removes the computer's name from our service, so nothing can sign in with it again.
 
-The server exists to maintain the connection with your personal data server which hosts your email data.  Without it, you'd have to sign in often and wouldn't be able to get notifications of new mail.
+## What we run
 
-If our server is down, the mail you've downloaded is still there, and changes wait on your computer until
-it's back. [Where your mail lives](/docs/where-mail-lives/#what-our-server-sees) lists what goes
-through it.
+Each copy of Narwhal is its own app as far as your account host is concerned. Our service, at `narwhal.at`,
+publishes the name and public key of each one, which is what your account host checks when Narwhal signs in or
+renews its sign-in. That's what lets you stay signed in for months instead of two weeks, and lets you remove
+one computer without the others. It never handles your mail or holds your sign-in
+([what it sees](/docs/where-mail-lives/#what-our-service-sees)).
+
+If our service is down, the mail you've downloaded is still there, and reading, searching and writing keep
+working for a while. Narwhal renews its sign-in every hour, and that needs the service, so in a longer outage
+syncing pauses and your changes wait on your computer until it's back. Signing in needs it too.
 
 ## Private data
 

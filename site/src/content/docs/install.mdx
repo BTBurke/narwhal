@@ -83,7 +83,8 @@ installs anything. You should [read it](https://narwhal.at/install.sh) first.
 
 1. Open Narwhal and type your Atmosphere handle, such as `alice.bsky.social`.
 
-2. Your browser opens at your account host's own sign-in page. Approve Narwhal there. We never see your
+2. Your browser opens at your account host's own sign-in page. It names this computer with a random name such
+   as `client-k7f2x9qdm3ha.narwhal.at`, which Narwhal set up for it. Approve Narwhal there. We never see your
    password.
 
 3. Back in Narwhal, we will look for your comail.at email account data. You can enter your email address here; if you leave it
@@ -92,6 +93,10 @@ installs anything. You should [read it](https://narwhal.at/install.sh) first.
 </Steps>
 
 Your folders and messages are stored locally on your computer and any changes are synced with your Atmosphere account.
+
+Your account host's list of apps shows each computer you've signed in on, such as **Narwhal · Bob's MacBook Pro
+(macOS)**, and you can remove one there. If you do, or don't open Narwhal for three months, Narwhal asks you to
+sign in again, with no typing. [Narwhal and the Atmosphere](/docs/atmosphere/#signing-in) has more.
 
 ## Update
 
@@ -131,4 +136,4 @@ curl -fsSL https://narwhal.at/install.sh | bash -s -- --uninstall
 On Windows, delete `narwhal.exe`. With Nix, run `nix profile remove narwhal`.
 
 This leaves your downloaded mail and your sign-in on the computer. To remove those too, run
-**Sign out** in Narwhal before you uninstall.
+**Sign out** in Narwhal before you uninstall, then **Forget this computer** to remove its name from our service.
