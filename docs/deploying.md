@@ -104,9 +104,14 @@ published; checking and tagging can be redone.
   it copies step 1's packages into a **draft** GitHub release with `SHA256SUMS`, so what ships is
   exactly what was checked. Drafts aren't public. `just release-untag 0.1.0-alpha.2` deletes the draft
   and the tag (refused once the version is published), to fix something and tag again.
-- **3. Publishing** (signing, narwhal.at, `LATEST`) moves to `just release-publish` with Cloudflare
-  (issue 4698db8). Until it exists, a draft can't be published: `scripts/sync-release.sh` reads public
-  GitHub releases only.
+- **3. `just release-publish 0.1.0-alpha.2`** is the manual gate, and the only step that spends the
+  version. It downloads the draft, checks `SHA256SUMS` and that this checkout's `releases/` and
+  public key are the tagged commit's, shows what will ship and asks you to type the version. Then it
+  signs (`scripts/sign-release.sh`, key from the vault), uploads to the R2 bucket `narwhal-releases`
+  as `download/v0.1.0-alpha.2/` (packages first, `release.json` last), moves `download/LATEST`
+  (`--no-latest` leaves it) and checks what narwhal.at serves against the app's public key. Refused
+  for a version already in R2. The GitHub release stays a draft: testers only ever download from
+  narwhal.at.
 - Before step 2, put the release's changelog page in `releases/changelogs`, if it has one, and check
   `releases/minimum` (`releases/README.md`).
 

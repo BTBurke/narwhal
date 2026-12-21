@@ -58,6 +58,26 @@ release-tag VERSION:
 release-untag VERSION:
     {{in_shell}} secrets exec -- scripts/release-untag.sh {{VERSION}}
 
+# Release step 3, the manual gate: sign the draft and publish it on narwhal.at (spends the version)
+release-publish VERSION *ARGS:
+    {{in_shell}} secrets exec -- scripts/release-publish.sh {{VERSION}} {{ARGS}}
+
+# Build the docs and assemble the site Worker's static files in target/site-www
+site-build: docs
+    scripts/site-build.sh
+
+# Deploy the narwhal.at site Worker (cloudflare/site) and check what it serves
+site-deploy: site-build
+    {{in_shell}} secrets exec -- scripts/site-deploy.sh
+
+# Serve the site Worker locally (local R2 in target/wrangler-state)
+site-dev: site-build
+    {{in_shell}} sh -c 'cd cloudflare/site && WRANGLER_SEND_METRICS=false wrangler dev --local --persist-to ../../target/wrangler-state'
+
+# One-time: copy the releases the VPS serves into R2 (before the cut-over)
+r2-import *TAGS:
+    {{in_shell}} secrets exec -- scripts/r2-import.sh {{TAGS}}
+
 # Copy a built release (vX) from the GitHub mirror to narwhal.at/download
 sync-release TAG *ARGS:
     scripts/sync-release.sh {{TAG}} {{ARGS}}

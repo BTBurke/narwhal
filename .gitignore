@@ -27,3 +27,6 @@ __pycache__/
 # The docs site's build output
 /site/dist/
 /site/.astro/
+
+# Wrangler (cloudflare/*): build cache and local dev state
+.wrangler/

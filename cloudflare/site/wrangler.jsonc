@@ -1,0 +1,30 @@
+// The site Worker for narwhal.at (docs/deploying.md): `just site-build`, then
+// `just site-deploy`. Credentials come from the vault (narwhal/cloudflare-api-token,
+// cloudflare/account_id), never `wrangler login`.
+{
+  "name": "narwhal-site",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-30",
+  "assets": {
+    // Assembled by scripts/site-build.sh: docs/ (site/dist), install.sh,
+    // robots.txt, og.png.
+    "directory": "../../target/site-www",
+    "binding": "ASSETS",
+    // The Worker sets every cache header and handles 404s (src/index.js).
+    "run_worker_first": true,
+    "not_found_handling": "none",
+    "html_handling": "auto-trailing-slash"
+  },
+  "r2_buckets": [
+    // download/vX/<files>, download/LATEST: written by scripts/release-publish.sh.
+    { "binding": "RELEASES", "bucket_name": "narwhal-releases" }
+  ],
+  // Until the cut-over, the Worker answers only on its workers.dev address, for
+  // checking; the narwhal.at route is added then (issue 4698db8). It is the
+  // apex only: install hosts (*.narwhal.at) belong to the install service.
+  "workers_dev": true,
+  "preview_urls": false,
+  "routes": [],
+  // No request logs: query strings can carry codes and tokens.
+  "observability": { "enabled": false }
+}
