@@ -43,13 +43,17 @@ mkdir "$dir"
 gh release download "$tag" -R "$gh_repo" -D "$dir" --pattern 'narwhal-*' --pattern SHA256SUMS
 (cd "$dir" && sha256sum --quiet -c SHA256SUMS) \
     || { echo "release-publish: the draft's files don't match its SHA256SUMS" >&2; exit 1; }
-commit=$(gh api "repos/$gh_repo/git/ref/tags/$tag" --jq .object.sha)
-commit=$(gh api "repos/$gh_repo/git/tags/$commit" --jq .object.sha 2>/dev/null || echo "$commit")
-# sign-release.sh reads releases/ and the public key from this checkout: they
+# The tag on GitHub: lightweight (jj) names the commit, annotated names a tag object.
+read -r kind commit < <(gh api "repos/$gh_repo/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha')
+[ "$kind" = tag ] && commit=$(gh api "repos/$gh_repo/git/tags/$commit" --jq .object.sha)
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] \
+    || { echo "release-publish: could not find the commit $tag names on GitHub" >&2; exit 1; }
+# sign-release.sh reads releases/minimum, releases/changelogs and the public
+# key from this checkout: they
 # must be the tagged commit's.
 git cat-file -e "$commit^{commit}" 2>/dev/null || jj git fetch --remote origin >/dev/null 2>&1 || true
-git diff --quiet "$commit" -- releases/ crates/update/release.pub.pem \
-    || { echo "release-publish: this checkout's releases/ or release.pub.pem differ from $tag's commit (${commit:0:12}); check out main as tagged" >&2; exit 1; }
+git diff --quiet "$commit" -- releases/minimum releases/changelogs crates/update/release.pub.pem \
+    || { echo "release-publish: this checkout's releases/minimum, releases/changelogs or release.pub.pem differ from $tag's commit (${commit:0:12}); check out main as tagged" >&2; exit 1; }
 
 echo
 echo "Publishing $tag from ${commit:0:12} to $site/download/$tag/"
