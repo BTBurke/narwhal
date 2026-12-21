@@ -66,10 +66,9 @@ fn main() {
     }
     let started = Instant::now();
     let is_debug = debug_enabled();
-    let data_dir = dirs::data_dir().map(|dir| dir.join("narwhal"));
-    let log_file = data_dir
-        .as_ref()
-        .map(|dir| dir.join("logs").join("narwhal.log"));
+    let home = places::home();
+    let data_dir = home.map(|home| home.data().to_path_buf());
+    let log_file = home.map(|home| home.logs().join("narwhal.log"));
     if let Some(path) = &log_file {
         eprintln!("narwhal: logging to {}", path.display());
     }
@@ -91,13 +90,14 @@ fn main() {
         .unwrap_or_default();
     tracing::info!(
         version = build_info::version(),
+        home = ?home.map(places::Home::kind),
         server = %server,
         data_dir = %data_dir_text,
         log = %log_text,
         debug_on = is_debug,
         "narwhal starting"
     );
-    let updates = updates::Updates::at_launch(data_dir.as_deref());
+    let updates = updates::Updates::at_launch();
     let too_old = updates.as_ref().is_some_and(updates::Updates::too_old);
     // With a sign-in server (MAIL_SERVER_URL, or the build's default) the app
     // shows comail mail: the stored account's warm cache is projected before

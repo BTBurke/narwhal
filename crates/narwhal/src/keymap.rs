@@ -107,7 +107,7 @@ pub struct Keymap {
 impl Keymap {
     /// The user's file, if the platform has a config directory.
     pub fn user_path() -> Option<PathBuf> {
-        Some(dirs::config_dir()?.join("narwhal").join("config.toml"))
+        Some(places::home()?.config().join("config.toml"))
     }
 
     /// The defaults with the user's file on top.

@@ -31,8 +31,8 @@ Per account, two SQLite files:
 | `state.sqlite` | every record of the mailbox repo, the sync cursor, and what the records reduce to (folders, messages, header summaries) | ~25-30 MB per 10,000 messages (history included, see below) |
 | `blobs.sqlite` | message bodies (RFC 5322 bytes) by CID, and the download queue | the mail itself |
 
-Both live in `<data dir>/narwhal/accounts/<did>/` (`dirs::data_dir()`: `~/.local/share` on Linux,
-`~/Library/Application Support` on macOS), created `0700`. Signing out deletes the account's
+Both live in `<data dir>/accounts/<did>/` (`places::home()`, see [Development builds](#development-builds):
+`~/.local/share/narwhal` on Linux, `~/Library/Application Support/narwhal` on macOS), created `0700`. Signing out deletes the account's
 directory. Signing in as another account while one is signed in only switches which directory the
 app reads and writes: both stay on the device (say, a personal and a work account) until one is
 signed out. One account at a time for now; several signed in at once comes later.
@@ -253,6 +253,24 @@ to copy them first.
 **Raise `DERIVED_VERSION` when a reducer or header-parsing change makes existing rows wrong.** The
 next open then rebuilds them from the records, offline. A rebuild that fails is logged and tried
 again at the next open; the old rows stay.
+
+### Development builds
+
+A dev build migrates the store as soon as it opens it, so it must never open the installed app's.
+Every path the app and `mailsync` write to comes from one function, `places::home()`
+(`crates/places`):
+
+| Run | Config | Data (accounts, logs, reports, updates) | Secrets |
+|---|---|---|---|
+| `NARWHAL_HOME=DIR`, any build | `DIR/config` | `DIR/data` | files under `DIR/data/accounts` |
+| debug build (`just dev`, `cargo run`) | `.dev-home/config` in its checkout | `.dev-home/data` | files, likewise |
+| release build | `~/.config/narwhal` (platform) | `~/.local/share/narwhal` (platform) | the OS keyring |
+
+Each jj workspace has its own `.dev-home`; `just dev-reset` wipes it. `just release` runs an
+optimised build with the checkout's `.dev-home` too. `mailsync --home DIR` is `NARWHAL_HOME`.
+
+Someone whose installed app already met a store a dev build migrated gets the "newer" dialog above;
+moving `~/.local/share/narwhal/accounts/<did>` aside (or signing out) lets it start fresh.
 
 ## Reducing incrementally
 

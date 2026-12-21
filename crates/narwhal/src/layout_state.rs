@@ -70,7 +70,7 @@ impl Default for LayoutState {
 
 impl LayoutState {
     fn path() -> Option<PathBuf> {
-        Some(dirs::config_dir()?.join("narwhal").join("layout.json"))
+        Some(places::home()?.config().join("layout.json"))
     }
 
     pub fn load() -> Self {

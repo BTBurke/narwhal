@@ -16,7 +16,7 @@ applog.workspace = true
 atproto-identity = "0.15"
 atproto-space = "0.15"
 comail.workspace = true
-dirs.workspace = true
+places.workspace = true
 futures-util = "0.3"
 jiff.workspace = true
 mailcache = { path = "../mailcache" }

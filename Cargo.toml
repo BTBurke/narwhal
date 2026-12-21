@@ -16,6 +16,7 @@ gpui-kit = "0.12"
 applog = { path = "crates/applog" }
 fixtures = { path = "crates/fixtures" }
 mailbody = { path = "crates/mailbody" }
+places = { path = "crates/places" }
 comail = { path = "crates/comail" }
 spaces = { path = "crates/spaces" }
 anyhow = "1"

@@ -59,7 +59,7 @@ enum Progress {
 impl Updates {
     /// `None` in a build that isn't a release. Ask at launch, while the
     /// running binary still has its path.
-    pub fn at_launch(data_dir: Option<&Path>) -> Option<Self> {
+    pub fn at_launch() -> Option<Self> {
         let current = crate::build_info::release()?;
         let downloads = std::env::var("NARWHAL_DOWNLOADS").unwrap_or_else(|_| DOWNLOADS.into());
         let source = Source::new(
@@ -77,7 +77,7 @@ impl Updates {
             Ok(place) => place.tidy(),
             Err(error) => info!(reason = %error, "this copy can't update itself"),
         }
-        let kept_in = data_dir.map(|dir| dir.join("update"));
+        let kept_in = places::home().map(places::Home::updates);
         let latest = kept_in
             .as_deref()
             .and_then(|dir| Release::load(dir, &PublicKey::built_in()));

@@ -4876,11 +4876,11 @@ dependencies = [
  "atproto-space",
  "axum",
  "comail",
- "dirs 6.0.0",
  "futures-util",
  "jiff",
  "mailcache",
  "narwhal-server",
+ "places",
  "reqwest",
  "rusqlite",
  "serde_json",
@@ -5180,7 +5180,6 @@ dependencies = [
  "atproto-dasl",
  "atproto-space",
  "comail",
- "dirs 6.0.0",
  "fixtures",
  "gpui-kit",
  "image",
@@ -5189,6 +5188,7 @@ dependencies = [
  "mailcache",
  "mailsync",
  "mime_guess",
+ "places",
  "reqwest",
  "rusqlite",
  "rustls",
@@ -6209,6 +6209,13 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "places"
+version = "0.1.0"
+dependencies = [
+ "dirs 6.0.0",
+]
 
 [[package]]
 name = "png"

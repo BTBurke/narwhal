@@ -1,0 +1,10 @@
+[package]
+name = "places"
+description = "Where Narwhal keeps its state: the one function for its config and data directories"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dirs.workspace = true

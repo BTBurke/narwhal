@@ -149,14 +149,14 @@ pub struct ReportData {
     pub counts: Counts,
 }
 
-/// `<data dir>/narwhal/reports`.
+/// Reports not sent yet ([`places::Home::reports`]).
 pub fn reports_dir() -> Option<PathBuf> {
-    Some(dirs::data_dir()?.join("narwhal").join("reports"))
+    Some(places::home()?.reports())
 }
 
 /// The app's log files, oldest first: `narwhal.log.1` then `narwhal.log`.
 pub fn log_paths() -> Vec<PathBuf> {
-    let Some(dir) = dirs::data_dir().map(|dir| dir.join("narwhal").join("logs")) else {
+    let Some(dir) = places::home().map(places::Home::logs) else {
         return Vec::new();
     };
     let current = dir.join("narwhal.log");

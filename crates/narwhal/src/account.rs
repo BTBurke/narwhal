@@ -102,6 +102,11 @@ impl Config {
                 warn!("MAIL_SIGNIN_STORE must be `keyring` or `file`");
                 return None;
             }
+            // A home of its own (a dev build, NARWHAL_HOME) never shares the
+            // keyring with the installed app.
+            Err(_) if places::home().is_some_and(places::Home::secrets_in_files) => {
+                Arc::new(FileStorage::new(&accounts_dir))
+            }
             Err(_) => default_storage(&accounts_dir),
         };
         match SignIn::new(server, storage) {
@@ -1041,7 +1046,7 @@ async fn worker(
 }
 
 fn accounts_dir() -> Option<PathBuf> {
-    Some(dirs::data_dir()?.join("narwhal").join("accounts"))
+    Some(places::home()?.accounts())
 }
 
 fn change_kind(change: &comail::intent::Change) -> &'static str {

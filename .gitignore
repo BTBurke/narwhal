@@ -21,6 +21,9 @@ testdata/
 # The sign-in server's dev data (SQLite, its secret)
 /.server-data/
 
+# A debug build's own config, accounts, logs and secrets (crates/places)
+/.dev-home/
+
 # Python
 __pycache__/
 

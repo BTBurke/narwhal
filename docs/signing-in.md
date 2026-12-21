@@ -300,7 +300,8 @@ All of it happens on one screen that takes the whole window (`crates/narwhal/src
 drawn by `sign_in_scene.rs`): the handle, the wait for the browser, the lookup, the question and
 what went wrong. Nothing of the mailbox shows until an account opens, or the user picks "Not now".
 Debug builds open at a given step with `NARWHAL_SIGN_IN_PREVIEW=looking|found|missing|failed|error`;
-the buttons are real, so give it a throwaway `XDG_DATA_HOME` and `MAIL_SIGNIN_STORE=file`.
+the buttons are real, but a debug build keeps everything in its checkout's `.dev-home/` already
+(`docs/local-store.md`, "Development builds").
 
 Signing in proves who the user is; it doesn't add a mailbox. Narwhal is meant to read more than
 comail (JMAP, IMAP later), so a sign-in with no comail mailbox is a normal state, not an error.

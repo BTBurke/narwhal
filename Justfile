@@ -94,9 +94,14 @@ r2-import *TAGS:
 sync-release TAG *ARGS:
     scripts/sync-release.sh {{TAG}} {{ARGS}}
 
-# Build and run an optimised build (MAIL_LIST_TIMING=1 logs scroll timing)
+# Build and run an optimised build (MAIL_LIST_TIMING=1 logs scroll timing),
+# with the dev build's state, not the installed app's
 release *ARGS:
-    {{in_shell}} cargo run --release -p narwhal -- {{ARGS}}
+    NARWHAL_HOME="${NARWHAL_HOME:-{{justfile_directory()}}/.dev-home}" {{in_shell}} cargo run --release -p narwhal -- {{ARGS}}
+
+# Wipe this checkout's dev state (.dev-home): config, accounts, logs, secrets
+dev-reset:
+    rm -rf "{{justfile_directory()}}/.dev-home"
 
 # Print the synthetic mailbox: folder tree, newest messages, one body
 fixtures FOLDER="Inbox" SEED="24301":

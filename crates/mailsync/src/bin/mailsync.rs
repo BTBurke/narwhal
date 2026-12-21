@@ -19,7 +19,7 @@
 //! ```
 //!
 //! Common options: `--server URL` (or `MAIL_SERVER_URL`), `--store keyring|file`
-//! (or `MAIL_SIGNIN_STORE`), `--data-dir DIR`, `--account NAME`.
+//! (or `MAIL_SIGNIN_STORE`), `--home DIR` (or `NARWHAL_HOME`), `--account NAME`.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -80,8 +80,8 @@ async fn run() -> anyhow::Result<()> {
 #[derive(Debug, Clone)]
 struct Args {
     server: Option<String>,
-    store: StoreKind,
-    data_dir: Option<PathBuf>,
+    store: Option<StoreKind>,
+    home: Option<places::Home>,
     account: String,
     print_url: bool,
     debug: bool,
@@ -131,10 +131,11 @@ Usage:
 Options:
   --server URL              The sign-in server (or MAIL_SERVER_URL)
   --store keyring|file      Where the session lives (or MAIL_SIGNIN_STORE).
-                            `file` is for headless development machines with
-                            no OS keyring: it writes a 0600 JSON file under the
-                            accounts directory and is not for real mail.
-  --data-dir DIR            The data directory (default: dirs::data_dir())
+                            `file` writes a 0600 JSON file under the accounts
+                            directory: the default for a home of its own
+                            (--home, NARWHAL_HOME, a debug build), else keyring
+  --home DIR                Keep all state under DIR (or NARWHAL_HOME; a debug
+                            build defaults to the checkout's .dev-home)
   --account NAME            The stored account key (default: `default`)
   --print-url               For sign-in: print the URL instead of opening it
   --debug                   Log our crates at debug to stderr (or MAIL_DEBUG=1)
@@ -145,14 +146,13 @@ Options:
 fn parse<I: Iterator<Item = String>>(mut args: I) -> anyhow::Result<Args> {
     let mut server = std::env::var("MAIL_SERVER_URL").ok();
     let mut store = match std::env::var("MAIL_SIGNIN_STORE") {
-        Ok(value) if value.eq_ignore_ascii_case("file") => StoreKind::File,
-        Ok(value) if value.is_empty() || value.eq_ignore_ascii_case("keyring") => {
-            StoreKind::Keyring
-        }
+        Ok(value) if value.eq_ignore_ascii_case("file") => Some(StoreKind::File),
+        Ok(value) if value.eq_ignore_ascii_case("keyring") => Some(StoreKind::Keyring),
+        Ok(value) if value.is_empty() => None,
         Ok(_) => return Err(anyhow!("MAIL_SIGNIN_STORE must be `keyring` or `file`")),
-        Err(_) => StoreKind::Keyring,
+        Err(_) => None,
     };
-    let mut data_dir = None;
+    let mut home = None;
     let mut account = std::env::var("MAIL_ACCOUNT").unwrap_or_else(|_| DEFAULT_ACCOUNT.into());
     let mut print_url = false;
     let mut debug = debug_from_env();
@@ -167,13 +167,14 @@ fn parse<I: Iterator<Item = String>>(mut args: I) -> anyhow::Result<Args> {
             "--store" => {
                 let value = next_value(&mut args, "--store")?;
                 store = match value.to_ascii_lowercase().as_str() {
-                    "file" => StoreKind::File,
-                    "keyring" => StoreKind::Keyring,
+                    "file" => Some(StoreKind::File),
+                    "keyring" => Some(StoreKind::Keyring),
                     _ => return Err(anyhow!("--store must be `keyring` or `file`")),
                 };
             }
-            "--data-dir" => {
-                data_dir = Some(PathBuf::from(next_value(&mut args, "--data-dir")?));
+            "--home" => {
+                let dir = std::path::absolute(next_value(&mut args, "--home")?)?;
+                home = Some(places::Home::under(dir, places::Kind::Override));
             }
             "--account" => account = next_value(&mut args, "--account")?,
             "--print-url" => print_url = true,
@@ -183,7 +184,7 @@ fn parse<I: Iterator<Item = String>>(mut args: I) -> anyhow::Result<Args> {
                 return Ok(Args {
                     server,
                     store,
-                    data_dir,
+                    home,
                     account,
                     print_url,
                     debug,
@@ -240,7 +241,7 @@ fn parse<I: Iterator<Item = String>>(mut args: I) -> anyhow::Result<Args> {
     Ok(Args {
         server,
         store,
-        data_dir,
+        home,
         account,
         print_url,
         debug,
@@ -259,13 +260,11 @@ fn next_value<I: Iterator<Item = String>>(args: &mut I, option: &str) -> anyhow:
     args.next().ok_or_else(|| anyhow!("{option} needs a value"))
 }
 
-fn accounts_dir(args: &Args) -> anyhow::Result<PathBuf> {
-    match &args.data_dir {
-        Some(dir) => Ok(dir.join("narwhal").join("accounts")),
-        None => Ok(dirs::data_dir()
-            .ok_or_else(|| anyhow!("no data directory; pass --data-dir"))?
-            .join("narwhal")
-            .join("accounts")),
+/// `--home`, else [`places::home`].
+fn home(args: &Args) -> anyhow::Result<&places::Home> {
+    match &args.home {
+        Some(home) => Ok(home),
+        None => places::home().ok_or_else(|| anyhow!("no data directory; pass --home")),
     }
 }
 
@@ -274,8 +273,14 @@ fn setup(args: &Args) -> anyhow::Result<(SignIn, Arc<dyn Storage>, PathBuf)> {
         .server
         .clone()
         .ok_or_else(|| anyhow!("set --server or MAIL_SERVER_URL"))?;
-    let accounts = accounts_dir(args)?;
-    let storage: Arc<dyn Storage> = match args.store {
+    let home = home(args)?;
+    let accounts = home.accounts();
+    let store = args.store.unwrap_or(if home.secrets_in_files() {
+        StoreKind::File
+    } else {
+        StoreKind::Keyring
+    });
+    let storage: Arc<dyn Storage> = match store {
         StoreKind::Keyring => Arc::new(KeyringStorage::new()),
         StoreKind::File => Arc::new(FileStorage::new(&accounts)),
     };
