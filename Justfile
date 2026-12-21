@@ -44,7 +44,7 @@ deploy-docs: docs
 
 # Push main to the GitHub mirror (BTBurke/narwhal), where releases are built
 mirror:
-    {{in_shell}} sh -c 'jj bookmark track main --remote github >/dev/null 2>&1; jj git push --remote github --bookmark main'
+    {{in_shell}} secrets exec -- scripts/mirror.sh
 
 # Tag main as vVERSION (e.g. 0.1.0-alpha.1), build it on GitHub, serve it from narwhal.at
 publish VERSION: mirror
