@@ -32,7 +32,7 @@ pub use client::{Authorize, Progress, REFRESH_SKEW_SECS, Response, SignIn, Signe
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use error::{Error, Result};
 pub use install::{machine_name, os};
-pub use notices::{Notice, NoticeSender, Notices};
+pub use notices::{Notice, NoticeOptions, NoticeSender, Notices, Watcher};
 pub use storage::{
     AccountSummary, FileStorage, InstallRecord, KEYRING_SERVICE, KeyringStorage, MemoryStorage,
     Session, Storage, Summary, Vault,

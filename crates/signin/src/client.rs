@@ -683,6 +683,20 @@ impl SignIn {
         Ok(())
     }
 
+    /// The install key and hostname, once this computer is registered.
+    pub(crate) fn install_identity(&self) -> Result<Option<(KeyData, String)>> {
+        Ok(self
+            .vault()?
+            .as_ref()
+            .and_then(Client::of)
+            .map(|client| (client.key, client.hostname)))
+    }
+
+    /// Now, by this client's clock (unix seconds).
+    pub(crate) fn now(&self) -> i64 {
+        self.clock.now()
+    }
+
     /// Send a report (`docs/reports.md`) to the install service, signed with
     /// the install key: it works signed out, as long as this computer was
     /// registered once. Answers the id it was stored under.

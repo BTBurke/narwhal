@@ -16,14 +16,23 @@
 // be matched with this line), never query strings (codes), other headers or
 // bodies.
 //
-// The default export is the only export: workerd takes every named export of
-// the main module for an entrypoint and won't start with any other kind.
+// Live updates go through here too (docs/signing-in.md, "Live updates"): the
+// app's websocket (GET /notices) and the space host's webhooks
+// (/xrpc/com.atproto.space.*) are routed by Host to the install's Durable
+// Object (notices.js).
+//
+// workerd takes every named export of the main module for an entrypoint and
+// won't start with any other kind: the only named export is the Durable
+// Object class, which is one.
 
 import { LABEL, MACHINE_MAX, OSES, clientName, displayName, makeLabel, randomSuffix } from "./label.js";
 import { Refused, b64urlDecode, b64urlEncode, checkClaims, checkSignature, decodeJws, didKey, publicJwk, verifier } from "./jose.js";
 import { COOKIE, SCOPE, authorizationUrl } from "./oauth.js";
 import { page } from "./page.js";
 import { notify } from "./notify.js";
+import { Notices, SPACE, TOKEN } from "./notices.js";
+
+export { Notices };
 
 // How long a sign-in may take in the browser (logging in at the PDS, maybe
 // with a second factor), from /oauth/start to /oauth/callback.
@@ -88,6 +97,15 @@ async function route(request, env, ctx) {
     case "/reports":
       if (!allow(request, "POST")) return methodNotAllowed("POST");
       return report(request, env, ctx, host);
+    case "/notices":
+      if (!allow(request, "GET")) return methodNotAllowed("GET");
+      return socket(request, env, host);
+    case "/xrpc/com.atproto.space.confirmRegistration":
+      if (!allow(request, "POST")) return methodNotAllowed("POST");
+      return webhook(request, env, host, "confirm");
+    case "/xrpc/com.atproto.space.notifySpaceUpdate":
+      if (!allow(request, "POST")) return methodNotAllowed("POST");
+      return webhook(request, env, host, "notify");
     case "/installs/self":
       if (!allow(request, "DELETE")) return methodNotAllowed("DELETE");
       return remove(request, env, host);
@@ -273,6 +291,59 @@ async function remove(request, env, host) {
     .bind(Math.floor(Date.now() / 1000), host)
     .run();
   return new Response(null, { status: 204, headers: NO_STORE });
+}
+
+// --- Live updates ---------------------------------------------------------------
+
+function noticesOf(env, host) {
+  return env.NOTICES.get(env.NOTICES.idFromName(host));
+}
+
+// GET /notices, a websocket upgrade, with `Authorization: Bearer <JWT>` signed
+// by the install key, {aud: "https://<host>/notices", htm: "GET", iat, exp}.
+// Handed to the install's Durable Object, which holds it.
+async function socket(request, env, host) {
+  const install = await find(env, host);
+  if (!install) return text("Not found\n", 404);
+  const auth = request.headers.get("authorization") ?? "";
+  if (!auth.startsWith("Bearer ")) throw new Refused("signed request required", 401);
+  const claims = await signed(install, auth.slice("Bearer ".length), `https://${host}/notices`);
+  if (claims.htm !== "GET") throw new Refused("the token is for another method", 401);
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+    return text("Expected a websocket\n", 426, { upgrade: "websocket" });
+  }
+  return noticesOf(env, host).fetch(request);
+}
+
+// The space host's webhooks on the install's own hostname (the `notify.endpoint`
+// the app gave authorizeSpaceSync is https://<host>; the host appends
+// /xrpc/<method>). Only a well-formed token for a registered install wakes
+// its Durable Object.
+async function webhook(request, env, host, method) {
+  const install = await find(env, host);
+  if (!install) return xrpcError(404, "NotFound", "no such install");
+  let value;
+  try {
+    value = JSON.parse(await body(request));
+  } catch (e) {
+    if (e instanceof Refused) throw e;
+    return xrpcError(400, "InvalidRequest", "the body must be JSON");
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return xrpcError(400, "InvalidRequest", "the body must be an object");
+  }
+  if (typeof value.token !== "string" || !TOKEN.test(value.token)) {
+    return xrpcError(401, "InvalidToken", "unknown notify token");
+  }
+  if (typeof value.space !== "string" || !SPACE.test(value.space)) {
+    return xrpcError(400, "InvalidRequest", "a space is required");
+  }
+  const { status, body: answer } = await noticesOf(env, host)[method](value);
+  return json(answer, status);
+}
+
+function xrpcError(status, error, message) {
+  return json({ error, message }, status);
 }
 
 // --- Reports ----------------------------------------------------------------

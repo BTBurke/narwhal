@@ -43,7 +43,7 @@ PDS knows which computer is asking ([why](/docs/atmosphere/#what-we-run)).
 |---|---|
 | Reading and downloading mail | No. It comes straight from your PDS |
 | Search | No. It happens on your computer |
-| Checking for new mail | No. Narwhal asks your PDS every minute |
+| Notices of new mail | Yes: only that your mailbox changed, not what. Narwhal then fetches the change from your PDS |
 | Moving, starring, marking read, deleting | No. Straight to your PDS |
 | Mail you send | No. Narwhal puts it on your PDS, and comail delivers it |
 | Your sign-in | No. It stays on your computer, in your keychain or keyring |
@@ -51,7 +51,9 @@ PDS knows which computer is asking ([why](/docs/atmosphere/#what-we-run)).
 
 What the service knows about each computer: the random name it gave it (such as
 `client-k7f2x9qdm3ha.narwhal.at`), the computer's name and system (your PDS shows them on its list of apps),
-a public key, and when it signed up. It doesn't know which account signs in on it. When you approve Narwhal,
+a public key, and when it signed up. While Narwhal is open, the service also passes on notices of new mail, and
+for that it knows your mailbox's ID (which includes your account ID), a random token, and the latest revision
+number. When you approve Narwhal,
 your browser passes through the service on its way back to the app, carrying a one-time code that is useless
 without the key on your computer. The service's log has the kind of each request, when it came through, and
 whether it worked, but never those codes. It runs on Cloudflare, which sees the network address of each request.

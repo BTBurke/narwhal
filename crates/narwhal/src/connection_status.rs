@@ -41,9 +41,9 @@ impl AccountState {
 /// How the worker is reaching the server.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ConnectionState {
-    /// The live-update websocket is connected.
+    /// Notices of new mail arrive as they happen.
     Live,
-    /// The websocket is down; the safety-net poll and reconnect are running.
+    /// No notices: the worker polls, and reconnects to the relay.
     #[default]
     Polling,
     /// Transport is failing; the worker retries after a backoff.
@@ -349,10 +349,8 @@ impl ConnectionStatus {
             return format!("{} pending", self.pending);
         }
         match self.connection() {
-            ConnectionState::Live => match self.last_synced {
-                Some(at) => format!("Live · {}", ago(now, at)),
-                None => "Live".to_owned(),
-            },
+            // Live mail is current: when it last changed says nothing.
+            ConnectionState::Live => "Live".to_owned(),
             ConnectionState::Polling => match self.last_synced {
                 Some(at) => format!("Polling · {}", ago(now, at)),
                 None => "Polling".to_owned(),
@@ -366,7 +364,7 @@ impl ConnectionStatus {
         let connection = match self.connection() {
             ConnectionState::Live => ConnectionState::Live.label().to_owned(),
             ConnectionState::Polling => {
-                format!("{} (websocket down)", ConnectionState::Polling.label())
+                format!("{} (no live updates)", ConnectionState::Polling.label())
             }
             ConnectionState::Offline => match &self.offline {
                 Some(offline) => offline_label(now, offline.retry_at),
@@ -550,11 +548,7 @@ mod tests {
         assert!(!status.is_syncing());
         assert_eq!(status.last_synced(), Some(t + Duration::from_secs(5)));
         assert_eq!(status.last_rev(), Some("rev-42"));
-        assert_eq!(status.label(t + Duration::from_secs(5)), "Live · just now");
-        assert_eq!(
-            status.label(t + Duration::from_secs(65)),
-            "Live · 1 min ago"
-        );
+        assert_eq!(status.label(t + Duration::from_secs(65)), "Live");
         let details = status.details(t + Duration::from_secs(65), Some("https://mail.example"));
         let sync = details.iter().find(|d| d.label == "Sync").unwrap();
         assert_eq!(sync.value, "Last synced 1 min ago");

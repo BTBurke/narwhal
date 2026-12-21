@@ -592,8 +592,8 @@ fn resolve_folder(cache: &mailcache::Cache, wanted: &str) -> anyhow::Result<mail
 
 fn describe(event: &Event) -> Option<String> {
     match event {
-        Event::Connected => Some("websocket connected".to_owned()),
-        Event::Disconnected => Some("websocket disconnected; polling".to_owned()),
+        Event::Connected => Some("live: notices registered".to_owned()),
+        Event::Disconnected => Some("notices stopped; polling".to_owned()),
         Event::SyncStarted => Some("sync started".to_owned()),
         Event::TransportFailed { reason, retry_in } => Some(format!(
             "transport failed: {reason} (retry in {} s)",

@@ -46,8 +46,11 @@ renews its sign-in. That's what lets you stay signed in for months instead of tw
 one computer without the others. It never handles your mail or holds your sign-in
 ([what it sees](/docs/where-mail-lives/#what-our-service-sees)).
 
+It also passes on notices of new mail: your account host tells it that your mailbox changed, and it tells
+Narwhal, which fetches the change itself.
+
 If our service is down, the mail you've downloaded is still there, and reading, searching and writing keep
-working for a while. Narwhal renews its sign-in every hour, and that needs the service, so in a longer outage
+working for a while. New mail shows up a minute or so later than usual, since Narwhal checks for it itself. Narwhal renews its sign-in every hour, and that needs the service, so in a longer outage
 syncing pauses and your changes wait on your computer until it's back. Signing in needs it too.
 
 ## Private data

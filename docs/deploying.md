@@ -81,7 +81,9 @@ Worker's route is `narwhal.at/*`), and DNS-only records such as `mail.narwhal.at
 
 `just clients-deploy` runs the tests, then under `secrets exec` (`scripts/clients-deploy.sh`): applies
 new migrations in `cloudflare/clients/migrations` to the remote database, creates the reports
-bucket `narwhal-reports` (R2) if it is missing, deploys, sets the report DMs' app password
+bucket `narwhal-reports` (R2) if it is missing, deploys (the live-update Durable Object class
+`Notices` comes with the deploy, by the `migrations` in `wrangler.jsonc`; a deploy closes every open
+socket, and the apps reconnect), sets the report DMs' app password
 (`narwhal/app-password` in the vault, as the secret `NOTIFY_APP_PASSWORD`; `docs/reports.md`, "Being
 told"), and checks for up to a minute that `clients.narwhal.at` and an unregistered install host answer as the Worker does and
 that `narwhal.at/install.sh` is still the site's. It registers nothing.

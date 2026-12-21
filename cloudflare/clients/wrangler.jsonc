@@ -16,6 +16,10 @@
 		"NOTIFY_ACCOUNT": "narwhal.at",
 		"NOTIFY_TO": "did:plc:zpqnooj2vuoju6ssulbpdwxp"
 	},
+	// Live updates: one Durable Object per install, named by its hostname
+	// (src/notices.js). SQLite-backed, as the free plan requires.
+	"durable_objects": { "bindings": [{ "name": "NOTICES", "class_name": "Notices" }] },
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Notices"] }],
 	// Reports, one JSON object each (`<report_id>.json`). Created by
 	// `just clients-deploy` when missing.
 	"r2_buckets": [{ "binding": "REPORTS", "bucket_name": "narwhal-reports" }],

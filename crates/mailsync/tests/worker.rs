@@ -309,6 +309,11 @@ struct RepoState {
     /// Answer `authorizeSpaceSync` with `SpaceDeleted`; reads with a
     /// credential already issued keep working.
     space_deleted: bool,
+    /// The webhook of each `authorizeSpaceSync`, as (endpoint, token).
+    notifies: Vec<Option<(String, String)>>,
+    /// Refuse an `authorizeSpaceSync` with a webhook (the host couldn't
+    /// confirm it).
+    refuse_notify: bool,
 }
 
 impl Mock {
@@ -339,6 +344,8 @@ impl Mock {
             bad_head: false,
             bad_snapshot: false,
             space_deleted: false,
+            notifies: Vec::new(),
+            refuse_notify: false,
         })))
     }
 
@@ -468,6 +475,21 @@ async fn start_mock(mock: Mock) -> Url {
 }
 
 async fn authorize(State(mock): State<Mock>, Json(body): Json<Value>) -> Response {
+    let notify = body.get("notify").map(|notify| {
+        (
+            notify["endpoint"].as_str().unwrap_or_default().to_owned(),
+            notify["token"].as_str().unwrap_or_default().to_owned(),
+        )
+    });
+    let refuse = notify.is_some() && mock.state().refuse_notify;
+    mock.set(|state| state.notifies.push(notify));
+    if refuse {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "InvalidRequest", "message": "the endpoint didn't confirm" })),
+        )
+            .into_response();
+    }
     if mock.state().space_deleted {
         return (
             StatusCode::BAD_REQUEST,
@@ -1063,7 +1085,7 @@ async fn sync_start_and_pending_events_are_emitted() {
 }
 
 #[tokio::test]
-async fn run_emits_connected_sync_started_and_transport_failure() {
+async fn run_emits_sync_started_and_transport_failure() {
     with_timeout(async {
         use std::time::Instant;
         let fixture = fixture();
@@ -1079,11 +1101,10 @@ async fn run_emits_connected_sync_started_and_transport_failure() {
         notify.send(Ok(Notice::Connected)).unwrap();
         let task = tokio::spawn(worker.run(notices));
 
-        let mut saw_connected = false;
         let mut saw_started = false;
         let mut saw_failed = false;
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !(saw_connected && saw_started && saw_failed) {
+        while !(saw_started && saw_failed) {
             let left = deadline.saturating_duration_since(Instant::now());
             assert!(!left.is_zero(), "the run events arrived in time");
             let event = tokio::time::timeout(left, events.recv())
@@ -1091,7 +1112,8 @@ async fn run_emits_connected_sync_started_and_transport_failure() {
                 .expect("the run events arrived in time")
                 .expect("the event channel stayed open");
             match event {
-                Event::Connected => saw_connected = true,
+                // No relay here, so never Live.
+                Event::Connected => panic!("live without a webhook"),
                 Event::SyncStarted => saw_started = true,
                 Event::TransportFailed { reason, retry_in } => {
                     assert!(!reason.is_empty());
@@ -1101,6 +1123,72 @@ async fn run_emits_connected_sync_started_and_transport_failure() {
                 _ => {}
             }
         }
+        task.abort();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_webhook_is_registered_renewed_and_dropped_when_refused() {
+    with_timeout(async {
+        use std::time::Instant;
+        const ENDPOINT: &str = "https://client-abcdabcdabcd.narwhal.at";
+        let fixture = fixture();
+        let mock = Mock::new(&fixture);
+        let (pds_url, _pds) = start_pds(mock.clone()).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&pds_url);
+        let base = start_mock(mock.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (worker, mut events, _requests) =
+            worker(Arc::clone(&sign_in), &mock, base, dir.path(), 1);
+        let (notify, notices) = Notices::manual_relay(ENDPOINT);
+        let task = tokio::spawn(worker.run(notices));
+        let space = comail::mailbox_space(DID);
+
+        let mut synced = 0;
+        let mut live = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while synced < 2 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the syncs came in time");
+            let event = tokio::time::timeout(left, events.recv())
+                .await
+                .expect("the syncs came in time")
+                .expect("the event channel stayed open");
+            match event {
+                Event::Connected => live.push(true),
+                Event::Disconnected => live.push(false),
+                _ => {}
+            }
+            if let Event::Synced { .. } = event {
+                synced += 1;
+                if synced == 1 {
+                    // The first authorize carried the webhook. Then the host
+                    // drops it and won't take it back: the worker registers
+                    // again, and syncs without one when that's refused.
+                    let notifies = mock.state().notifies.clone();
+                    assert_eq!(notifies.len(), 1);
+                    let (endpoint, token) = notifies[0].clone().expect("a webhook");
+                    assert_eq!(endpoint, ENDPOINT);
+                    assert!(token.len() >= 32);
+                    mock.set(|state| state.refuse_notify = true);
+                    notify
+                        .send(Ok(Notice::RegistrationExpired {
+                            space: space.clone(),
+                        }))
+                        .unwrap();
+                }
+            }
+        }
+        let notifies = mock.state().notifies.clone();
+        assert_eq!(notifies.len(), 3, "{notifies:?}");
+        assert_eq!(notifies[1], notifies[0], "the same token again");
+        assert_eq!(notifies[2], None, "then without the webhook");
+        assert_eq!(
+            live,
+            [true, false],
+            "live with the webhook, polling without"
+        );
         task.abort();
     })
     .await;

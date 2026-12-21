@@ -22,7 +22,7 @@ use comail::intent::Change;
 use comail::reduce::MessageState;
 use mailcache::{Cache, Counts, Op as CacheOp, Pending};
 use signin::{Error as SignInError, Notice, Notices, SignIn};
-use spaces::{Authorize, Client, Credential};
+use spaces::{Authorize, Client, Credential, Notify};
 use tokio::sync::mpsc;
 use tokio::time::{Instant as TokioInstant, MissedTickBehavior, interval};
 use tracing::{Instrument, debug, error, info, info_span, warn};
@@ -35,6 +35,9 @@ use crate::report::change_kind;
 
 /// How long between safety-net polls when nothing else triggers a sync.
 const DEFAULT_POLL: Duration = Duration::from_secs(60);
+/// With the webhook registered and the relay connected, a poll this often
+/// still, in case a notice was lost on the way.
+const LIVE_POLL: Duration = Duration::from_secs(10 * 60);
 /// How many body downloads run at once.
 const DEFAULT_PARALLEL: usize = 6;
 const INITIAL_BACKOFF: Duration = Duration::from_secs(5);
@@ -98,6 +101,12 @@ pub struct Worker {
     client: Client,
     pub(crate) cache: Cache,
     credential: Option<Arc<Credential>>,
+    /// Registers the live-update webhook with the relay, while connected
+    /// ([`Worker::run`] takes it from the notices).
+    watcher: Option<signin::Watcher>,
+    /// Whether the current credential's authorize registered the webhook and
+    /// the relay is still connected: then polls are rare ([`LIVE_POLL`]).
+    live: bool,
     pub(crate) events: mpsc::UnboundedSender<Event>,
     requests: mpsc::UnboundedSender<String>,
     requests_rx: mpsc::UnboundedReceiver<String>,
@@ -322,6 +331,8 @@ impl Worker {
             client: Client::new(http),
             cache,
             credential: None,
+            watcher: None,
+            live: false,
             events,
             requests,
             requests_rx,
@@ -831,6 +842,7 @@ impl Worker {
     /// session ends it.
     pub async fn run(mut self, mut notices: Notices) {
         let _running = WorkerRunning(self.did.clone());
+        self.watcher = notices.watcher();
         info!(did = %self.did, space = %self.space, host = %self.host, "worker thread started");
         let mut retry_at: Option<TokioInstant> = None;
         let mut backoff = INITIAL_BACKOFF;
@@ -845,6 +857,7 @@ impl Worker {
         let mut poll = interval(self.poll_interval.max(Duration::from_millis(1)));
         poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
         poll.tick().await;
+        let mut last_poll = TokioInstant::now();
 
         loop {
             enum Trigger {
@@ -886,18 +899,20 @@ impl Worker {
                     debug!(error = %error, "notice connection error");
                 }
                 Trigger::Notice(Some(Ok(Notice::Connected))) => {
-                    info!("websocket connected; syncing");
-                    let _ = self.events.send(Event::Connected);
+                    info!("notices connected; syncing");
+                    // Live once the webhook is registered, below. Authorize again, with the webhook: while the socket was
+                    // down the host may have dropped it, or it was never made.
+                    self.credential = None;
                     if self
-                        .scheduled_sync("websocket connected", &mut retry_at, &mut backoff)
+                        .scheduled_sync("notices connected", &mut retry_at, &mut backoff)
                         .await
                     {
                         break;
                     }
                 }
                 Trigger::Notice(Some(Ok(Notice::Disconnected))) => {
-                    info!("websocket disconnected; polling");
-                    let _ = self.events.send(Event::Disconnected);
+                    info!("notices disconnected; polling");
+                    self.set_live(false);
                 }
                 Trigger::Notice(Some(Ok(Notice::Space { space, rev }))) => {
                     let newer = self.rev_is_newer(&rev);
@@ -909,6 +924,18 @@ impl Worker {
                             .await
                     {
                         break;
+                    }
+                }
+                Trigger::Notice(Some(Ok(Notice::RegistrationExpired { space }))) => {
+                    info!(space = %space, "the webhook registration expired; registering again");
+                    if space == self.space {
+                        self.credential = None;
+                        if self
+                            .scheduled_sync("notice", &mut retry_at, &mut backoff)
+                            .await
+                        {
+                            break;
+                        }
                     }
                 }
                 Trigger::Notice(Some(Ok(Notice::SpaceDeleted { space }))) => {
@@ -927,6 +954,12 @@ impl Worker {
                     }
                 }
                 Trigger::Poll => {
+                    // Live: notices bring changes, so most polls are
+                    // skipped; a retry after a failure still rides on them.
+                    if self.live && retry_at.is_none() && last_poll.elapsed() < LIVE_POLL {
+                        continue;
+                    }
+                    last_poll = TokioInstant::now();
                     debug!("poll trigger");
                     if self
                         .scheduled_sync("poll", &mut retry_at, &mut backoff)
@@ -1169,6 +1202,19 @@ impl Worker {
         }
     }
 
+    /// Notices arrive through the webhook (or stop): the status bar shows
+    /// Live or Polling from the events this sends when that changes.
+    fn set_live(&mut self, live: bool) {
+        if self.live != live {
+            self.live = live;
+            let _ = self.events.send(if live {
+                Event::Connected
+            } else {
+                Event::Disconnected
+            });
+        }
+    }
+
     /// The current space credential, renewed before it expires. It lives in
     /// memory only.
     async fn credential(&mut self) -> Result<Arc<Credential>, Failure> {
@@ -1187,8 +1233,48 @@ impl Worker {
     }
 
     async fn authorize(&mut self) -> Result<Arc<Credential>, Failure> {
-        let credential =
-            authorize_space(&self.sign_in, &self.client, &self.host, &self.space).await?;
+        // With the relay connected, register the webhook on the way.
+        let notify = match &self.watcher {
+            Some(watcher) => watcher.notify(&self.space).await,
+            None => None,
+        };
+        let credential = match notify {
+            Some((endpoint, token)) => {
+                let webhook = Notify {
+                    endpoint: &endpoint,
+                    token: &token,
+                };
+                match authorize_space(
+                    &self.sign_in,
+                    &self.client,
+                    &self.host,
+                    &self.space,
+                    Some(webhook),
+                )
+                .await
+                {
+                    Ok(credential) => {
+                        debug!("authorized with the live-update webhook");
+                        self.set_live(true);
+                        credential
+                    }
+                    // The host couldn't confirm the webhook, or refused it:
+                    // sync without one (and poll) rather than not at all. A
+                    // delegation token is single use, so this asks again.
+                    Err(Failure::Transport(_) | Failure::Bug(_)) => {
+                        warn!("authorizing with the webhook failed; authorizing without it");
+                        self.set_live(false);
+                        authorize_space(&self.sign_in, &self.client, &self.host, &self.space, None)
+                            .await?
+                    }
+                    Err(other) => return Err(other),
+                }
+            }
+            None => {
+                self.set_live(false);
+                authorize_space(&self.sign_in, &self.client, &self.host, &self.space, None).await?
+            }
+        };
         let credential = Arc::new(credential);
         debug!(
             expires_at = %credential.expires_at(),
@@ -1439,6 +1525,7 @@ async fn authorize_space(
     client: &Client,
     host: &Url,
     space: &str,
+    notify: Option<Notify<'_>>,
 ) -> Result<Credential, Failure> {
     let mut url = Url::parse(&format!(
         "{}/xrpc/com.atproto.space.getDelegationToken",
@@ -1514,7 +1601,7 @@ async fn authorize_space(
             Authorize {
                 space,
                 delegation_token: token,
-                notify: None,
+                notify,
             },
         )
         .await
@@ -1565,7 +1652,7 @@ pub async fn probe_mailbox(
         .map_err(|error| Failure::Transport(format!("{error:#}")))?;
     let space = comail::ids::mailbox_space(did);
     let client = Client::new(http.clone());
-    match authorize_space(sign_in, &client, &host.url, &space).await {
+    match authorize_space(sign_in, &client, &host.url, &space, None).await {
         Ok(_) => {
             info!("probe: comail mailbox found");
             Ok(Probe::Found { space })

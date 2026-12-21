@@ -78,6 +78,8 @@ check() {
     expect 400 "registration refuses a malformed request" -X POST --data 'x.y.z' https://clients.narwhal.at/
     expect 404 "an unregistered install has no metadata" https://linux-aaaa.narwhal.at/oauth-client-metadata.json
     expect 404 "a name that isn't an install's is not found" https://www.narwhal.at/
+    expect 404 "an unregistered install has no live updates" -X POST --data '{}' \
+        https://client-aaaaaaaaaaaa.narwhal.at/xrpc/com.atproto.space.notifySpaceUpdate
     # The apex is the site Worker's, untouched by this one.
     if cmp -s <(curl -fsS --max-time 20 https://narwhal.at/install.sh 2>/dev/null) scripts/install.sh; then
         report+=("ok: narwhal.at/install.sh is still the site's")

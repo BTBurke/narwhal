@@ -4,7 +4,7 @@ Status: agreed 2026-12-20 after a spike against the reference PDS. The install s
 (`cloudflare/clients`, 2026-12-21), and so is the app's side of signing in (`crates/signin`,
 2026-12-21: registration, sign-in, refresh, sign-out, "Forget this computer"); reads and writes
 already go to the PDS with that session. Reports go to the install service too (2026-12-21,
-`docs/reports.md`). Not built yet: the live-update relay (the worker polls meanwhile). It replaces the earlier design,
+`docs/reports.md`), and so do live updates (2026-12-21, [Live updates](#live-updates)). It replaces the earlier design,
 in which our server held each user's OAuth session and made their writes; `crates/server` still
 holds that and goes in issue 3303055 ([Moving from the current
 server](#moving-from-the-current-server)). Spaces are in beta, so details below may
@@ -335,14 +335,37 @@ receives every request and passes it on, so no third service is needed:
 4. On `notifySpaceUpdate`, routed the same way, the Durable Object sends "space X is at revision R"
    down the socket, and the app fetches the change itself from the repo host with `listRepoOps`.
 
-The relay knows tokens, space ids and revisions: no content, no credentials. A registration lives as
+The relay knows tokens, space ids and revisions: no content, no credentials. A space id names its
+owner's DID, so the relay can tell which account an install watches while it is connected. A registration lives as
 long as the credential of the call that made it (60 minutes at most), and the app renews it with its
 credential, so registrations end by themselves once the app closes. A delivery for an install with no
 socket open is answered 401 and dropped; the app catches up from its cursor when it next opens.
 `#registrationExpired` and `#spaceDeleted` are passed on to the app, which renews or re-checks.
 
-Without the relay the app polls `listRepoOps` while it is open; that is the fallback when the relay
-can't be reached.
+Built 2026-12-21 (`cloudflare/clients/src/notices.js`, `crates/signin/src/notices.rs`, the worker's
+`authorize`):
+
+- **The socket.** `GET /notices` with `Authorization: Bearer <JWT>` signed by the install key (`aud`
+  the `https://` URL, `htm` GET), as the install's other requests. The Durable Object takes it with
+  the hibernation API (`acceptWebSocket`), so an idle socket costs no duration.
+- **Frames.** JSON text: the app sends `{"type":"watch","space","token"}` and the relay answers
+  `{"type":"watching","space"}`; the relay sends `{"type":"space","space","rev"}`,
+  `{"type":"spaceDeleted","space"}` and `{"type":"registrationExpired","space","rev"}`.
+- **Tokens.** One random token per space for as long as the app runs. The app sends `watch` before
+  every `authorizeSpaceSync` and waits for `watching` (5 seconds at most) before giving the webhook,
+  since the host confirms it with the relay before storing it; after a reconnect it sends its tokens
+  again. The Durable Object keeps each in its storage for 2 hours after the last `watch`, at most 16
+  per install, so they outlive hibernation and a dropped socket.
+- **Keepalive.** The app sends the text `ping` every 30 seconds; the runtime answers `pong` from the
+  object's auto-response without waking it. That keeps NAT routers and Cloudflare's 100-second idle
+  timer from closing the socket. A socket that says nothing for 95 seconds is taken for dead.
+- **Reconnects.** Jittered exponential backoff from 1 second to 60, so a deploy, which closes every
+  socket, doesn't bring them all back at the same instant. Each reconnect re-authorizes (with the
+  webhook) and syncs from the cursor.
+- **Falling back.** No relay, or a host that refuses the webhook (authorize with it fails): the
+  worker authorizes again without one (a delegation token is single use) and polls every minute.
+  While the webhook is registered and the socket is up it still polls every 10 minutes, for a notice
+  lost on the way.
 
 What was learnt about registrations live (pds.rip, 2026-12-12, still in `crates/server/src/register.rs`):
 `notify.endpoint` is a base URL (the host appends `/xrpc/<method>`); the host confirms before storing;

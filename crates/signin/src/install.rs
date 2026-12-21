@@ -169,6 +169,14 @@ pub(crate) fn removal(key: &KeyData, hostname: &str, now: i64) -> Result<(String
     Ok((url, jws(key, json!({}), &claims)?))
 }
 
+/// The bearer token for the live-update socket, `GET https://<hostname>/notices`
+/// (opened as `wss://`).
+pub(crate) fn notices_request(key: &KeyData, hostname: &str, now: i64) -> Result<String> {
+    let mut claims = timed(&format!("https://{hostname}/notices"), now);
+    claims["htm"] = json!("GET");
+    jws(key, json!({}), &claims)
+}
+
 /// The bearer token for `POST https://<hostname>/reports` with `body`: it
 /// carries the body's SHA-256 (`bh`), so it can't carry another report.
 pub(crate) fn report_request(
@@ -399,6 +407,18 @@ mod tests {
         let (_, claims, _, _) = parts(&token);
         assert_eq!(claims["htm"], "DELETE");
         assert_eq!(claims["aud"], url);
+    }
+
+    #[test]
+    fn the_notices_token_names_its_url_and_method() {
+        let key = generate_key(KeyType::P256Private).unwrap();
+        let token = notices_request(&key, "client-abcdabcdabcd.narwhal.at", 5).unwrap();
+        let (_, claims, _, _) = parts(&token);
+        assert_eq!(
+            claims["aud"],
+            "https://client-abcdabcdabcd.narwhal.at/notices"
+        );
+        assert_eq!(claims["htm"], "GET");
     }
 
     #[test]

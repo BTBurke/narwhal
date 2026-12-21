@@ -316,8 +316,9 @@ heals by recovery.
 
 A device that already had a state keeps showing it until the new snapshot's transaction commits.
 
-**Incremental sync** (at launch, on a server notice, every minute while disconnected from the server,
-and after our own writes):
+**Incremental sync** (at launch, on a notice from the relay, after the relay connects, every minute
+while the live-update webhook isn't registered, every 10 minutes while it is, and after our own
+writes):
 
 1. `listRepoOps` since our `rev`, asking for a commit MAC, following `cursor` to the last page (the
    one without a cursor). Every page carries the host's current commit; an empty listing is how
@@ -377,11 +378,11 @@ at a glance:
 | Aspect | States |
 |---|---|
 | Account | signed in / not signed in / signing in / sign in needed |
-| Connection | live (websocket connected) / polling (websocket down, safety-net poll and reconnect running) / offline (transport failing, "retry in N s" counting down) |
+| Connection | live (the relay is connected and the space host took the webhook) / polling (no live updates: a poll every minute, and the relay reconnecting) / offline (transport failing, "retry in N s" counting down) |
 | Sync | syncing now / last synced N ago (relative, refreshed every 30 s; the retry countdown every 1 s while offline, never per frame) |
 | Writes | N pending / warning on a refused write or a fault |
 
-The compact label is one short phrase with a coloured dot (`Live`, `Syncing…`, `Offline · retry in
+The compact label is one short phrase with a coloured dot (`Live`, `Polling · 2 min ago`, `Syncing…`, `Offline · retry in
 12 s`, `3 pending`, `Sign in needed`, `Write refused`, `Sync problem`), coloured from the theme's
 `statusBar` `ok` / `busy` / `warning` / `error` tokens. Clicking the widget, or the palette command
 "Connection details…", opens a small popover anchored to the status bar showing the state, this
