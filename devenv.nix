@@ -48,6 +48,11 @@ in
     # `just docs`: the docs site (site/).
     nodejs
     pnpm
+    # Releases (docs/deploying.md): `gh` starts and fetches GitHub Actions
+    # builds, `wrangler` uploads to Cloudflare. Both take their tokens from
+    # the vault (GH_TOKEN, CLOUDFLARE_API_TOKEN), never a stored login.
+    gh
+    wrangler
   ] ++ lib.optionals stdenv.isLinux [
     # `just deploy-alpha`: zig is the C compiler and linker for the musl
     # build (ring and the bundled SQLite have C parts).
@@ -86,6 +91,10 @@ in
     # Recorded data from real accounts: gitignored, so only the main checkout
     # has it. Workspaces (../narwhal-NAME, delegate tasks) read it from there.
     MAIL_TESTDATA = "${dirOf config.devenv.root}/narwhal/testdata";
+    # Releases run on the machine with the YubiKey, under `secrets exec`: one
+    # PIN and touch unlocks this plain age identity (a recipient of the whole
+    # vault) for the step, so the step's other decrypts don't ask again.
+    SECRETS_SESSION_IDENTITY = "ci/age-identity";
   } // lib.optionalAttrs pkgs.stdenv.isLinux {
     LD_LIBRARY_PATH = lib.makeLibraryPath linuxRuntimeLibs;
     # Lets scripts/a11y-tree.py load Atspi through GObject introspection.

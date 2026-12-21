@@ -9,18 +9,29 @@
 #   release.json.sig, SHA256SUMS.sig   ECDSA P-256 over SHA-256, DER
 #
 # The minimum and changelog come from releases/ (see its README). The private key
-# never leaves the sprite; crates/update/release.pub.pem is its public half, built
-# into the app and copied into install.sh.
+# is in the vault (devkit's `secrets`, narwhal/release.key.pem), decrypted for
+# the run into a private temporary file that is removed on exit; run under
+# `secrets exec` (or after `secrets push HOST`) so it unlocks once.
+# crates/update/release.pub.pem is its public half, built into the app and
+# copied into install.sh.
 #
-#   NARWHAL_RELEASE_KEY   default ~/.config/narwhal-signing/release.key.pem
+#   NARWHAL_RELEASE_KEY   a key file to use instead of the vault's
 set -euo pipefail
 
 tag=${1:?usage: sign-release.sh vX DIR} dir=$(cd "${2:?usage: sign-release.sh vX DIR}" && pwd)
 cd "$(dirname "$0")/.."
 version=${tag#v}
-key=${NARWHAL_RELEASE_KEY:-$HOME/.config/narwhal-signing/release.key.pem}
 pub=crates/update/release.pub.pem
-[ -f "$key" ] || { echo "sign-release: no signing key at $key" >&2; exit 1; }
+if [ -n "${NARWHAL_RELEASE_KEY:-}" ]; then
+    key=$NARWHAL_RELEASE_KEY
+    [ -f "$key" ] || { echo "sign-release: no signing key at $key" >&2; exit 1; }
+else
+    keydir=$(umask 077 && mktemp -d)
+    trap 'rm -rf "$keydir"' EXIT
+    key=$keydir/release.key.pem
+    (umask 077 && secrets decrypt narwhal/release.key.pem > "$key") && [ -s "$key" ] \
+        || { echo "sign-release: could not decrypt narwhal/release.key.pem from the vault" >&2; exit 1; }
+fi
 # The wrong key would publish a release that no installed app accepts.
 [ "$(openssl pkey -in "$key" -pubout)" = "$(cat "$pub")" ] \
     || { echo "sign-release: $key is not the key in $pub" >&2; exit 1; }
