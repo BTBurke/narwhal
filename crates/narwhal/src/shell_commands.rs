@@ -365,8 +365,12 @@ impl Shell {
                 self.switch_account(arg.unwrap_or_default(), cx)?;
                 Ok(Flow::Continue)
             }
-            SendReport => {
-                self.open_problem_dialog(cx);
+            SendErrorReport => {
+                self.open_problem_dialog(mailsync::ReportType::Error, cx);
+                Ok(Flow::Continue)
+            }
+            SendFeedback => {
+                self.open_problem_dialog(mailsync::ReportType::Feedback, cx);
                 Ok(Flow::Continue)
             }
 

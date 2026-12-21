@@ -30,7 +30,7 @@ pub enum Error {
     Install {
         /// The HTTP status.
         status: u16,
-        /// Which request: `registration` or `removal`.
+        /// Which request: `registration`, `removal` or `report`.
         what: &'static str,
     },
     /// The handle or DID could not be resolved to an account and its PDS.

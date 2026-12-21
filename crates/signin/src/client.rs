@@ -683,6 +683,26 @@ impl SignIn {
         Ok(())
     }
 
+    /// Send a report (`docs/reports.md`) to the install service, signed with
+    /// the install key: it works signed out, as long as this computer was
+    /// registered once. Answers the id it was stored under.
+    /// [`Error::NotSignedIn`] when there is no install yet.
+    pub async fn send_report(&self, body: Vec<u8>) -> Result<String> {
+        let client = self
+            .vault()?
+            .as_ref()
+            .and_then(Client::of)
+            .ok_or(Error::NotSignedIn)?;
+        install::send_report(
+            &self.http,
+            &client.key,
+            &client.hostname,
+            body,
+            self.clock.now(),
+        )
+        .await
+    }
+
     /// Make an authenticated request to the PDS: `Authorization: DPoP
     /// <access>` and a proof over `method` and `url`.
     ///

@@ -274,7 +274,8 @@ pub(crate) fn is_app_command(cmd: Cmd) -> bool {
             | ForgetComputer
             | SignInAgain
             | SwitchAccount
-            | SendReport
+            | SendFeedback
+            | SendErrorReport
             | ReloadConfig
             | CheckForUpdates
             | Quit

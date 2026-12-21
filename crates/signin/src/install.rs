@@ -169,6 +169,65 @@ pub(crate) fn removal(key: &KeyData, hostname: &str, now: i64) -> Result<(String
     Ok((url, jws(key, json!({}), &claims)?))
 }
 
+/// The bearer token for `POST https://<hostname>/reports` with `body`: it
+/// carries the body's SHA-256 (`bh`), so it can't carry another report.
+pub(crate) fn report_request(
+    key: &KeyData,
+    hostname: &str,
+    body: &[u8],
+    now: i64,
+) -> Result<(String, String)> {
+    use sha2::Digest as _;
+    let url = format!("https://{hostname}/reports");
+    let mut claims = timed(&url, now);
+    claims["htm"] = json!("POST");
+    claims["bh"] = json!(URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(body)));
+    Ok((url, jws(key, json!({}), &claims)?))
+}
+
+#[derive(Deserialize)]
+struct Stored {
+    id: String,
+}
+
+/// Send a report (`docs/reports.md`). Answers the id the service stored it
+/// under. Nothing of the report is logged.
+pub(crate) async fn send_report(
+    http: &reqwest::Client,
+    key: &KeyData,
+    hostname: &str,
+    body: Vec<u8>,
+    now: i64,
+) -> Result<String> {
+    let (url, token) = report_request(key, hostname, &body, now)?;
+    let response = http
+        .post(&url)
+        .bearer_auth(token)
+        .header("Content-Type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .map_err(|error| {
+            warn!(error = %error, install = %hostname, "report upload failed");
+            Error::Network("the report service could not be reached".into())
+        })?;
+    let status = response.status().as_u16();
+    let ray = ray(&response);
+    if !response.status().is_success() {
+        warn!(status, ray = %ray, install = %hostname, "report refused");
+        return Err(Error::Install {
+            status,
+            what: "report",
+        });
+    }
+    let stored: Stored = response
+        .json()
+        .await
+        .map_err(|_| Error::Protocol("the report service's answer was not its own"))?;
+    info!(status, ray = %ray, report = %stored.id, "report stored");
+    Ok(stored.id)
+}
+
 #[derive(Deserialize)]
 struct Registered {
     hostname: String,
@@ -340,6 +399,22 @@ mod tests {
         let (_, claims, _, _) = parts(&token);
         assert_eq!(claims["htm"], "DELETE");
         assert_eq!(claims["aud"], url);
+    }
+
+    #[test]
+    fn a_report_token_is_bound_to_its_body() {
+        use sha2::Digest as _;
+        let key = generate_key(KeyType::P256Private).unwrap();
+        let body = br#"{"report_id":"x"}"#;
+        let (url, token) = report_request(&key, "client-abcdabcdabcd.narwhal.at", body, 5).unwrap();
+        assert_eq!(url, "https://client-abcdabcdabcd.narwhal.at/reports");
+        let (_, claims, _, _) = parts(&token);
+        assert_eq!(claims["htm"], "POST");
+        assert_eq!(claims["aud"], url);
+        assert_eq!(
+            claims["bh"],
+            URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(body))
+        );
     }
 
     #[test]

@@ -21,6 +21,8 @@ gethostname = "1"
 keyring = "4.2"
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls-no-provider"] }
 serde.workspace = true
+# The body hash a report's token carries.
+sha2 = "0.10"
 serde_json.workspace = true
 tracing.workspace = true
 tokio = { version = "1", default-features = false, features = ["io-util", "net", "rt", "sync", "time"] }

@@ -159,13 +159,14 @@ define_commands! {
         SignOut "sign-out" "Sign out";
         ForgetComputer "forget-computer" "Forget this computer";
         SwitchAccount "switch-account" "Switch mail account…" arg Account;
-        SendReport "send-report" "Send a report…";
     }
     "App" {
         CommandPalette "command-palette" "Command palette";
         Dismiss "dismiss" "Close menu or palette";
         ReloadConfig "reload-config" "Reload settings";
         CheckForUpdates "check-for-updates" "Check for updates…";
+        SendFeedback "send-feedback" "Send feedback…";
+        SendErrorReport "send-error-report" "Send an error report…";
         Quit "quit" "Quit";
     }
 }

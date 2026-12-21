@@ -3,8 +3,8 @@
 Status: agreed 2026-12-20 after a spike against the reference PDS. The install service is built
 (`cloudflare/clients`, 2026-12-21), and so is the app's side of signing in (`crates/signin`,
 2026-12-21: registration, sign-in, refresh, sign-out, "Forget this computer"); reads and writes
-already go to the PDS with that session. Not built yet: the live-update relay (the worker polls
-meanwhile) and the new reports route (reports stay queued on disk). It replaces the earlier design,
+already go to the PDS with that session. Reports go to the install service too (2026-12-21,
+`docs/reports.md`). Not built yet: the live-update relay (the worker polls meanwhile). It replaces the earlier design,
 in which our server held each user's OAuth session and made their writes; `crates/server` still
 holds that and goes in issue 3303055 ([Moving from the current
 server](#moving-from-the-current-server)). Spaces are in beta, so details below may
@@ -398,11 +398,13 @@ once. The lookup is used for ten minutes; the pushed request is not made ahead, 
 
 ## Reports
 
-Bug reports (`docs/reports.md`) need to say which account sent them without a session of ours. The app
-asks its PDS for a service-auth token (`com.atproto.server.getServiceAuth`, audience our service's
-DID, `lxm` the reports method) and sends it with the report; our service checks it against the user's
-DID document. Same limits as today: 1 MiB, 50 a day per DID, idempotent by `report_id`, nothing from
-the body logged.
+Reports (`docs/reports.md`) go to `POST https://<hostname>/reports` on the install service, signed
+with the install key like the install's other requests, plus a hash of the body (`bh`) so a token
+can't carry another report. They need no session, so a user whose sign-in fails can still send one,
+and each is tied to its install's hostname, the key into the service's logs. The account they name is
+claimed, not proven (decided 2026-12-21): service auth from the PDS would prove the DID, but needs a
+session and a DID-document fetch per report, and the alpha's testers are known. It can be added later
+without changing the report.
 
 ## Hosting
 
@@ -418,7 +420,7 @@ That suits an edge platform better than one VPS. On Cloudflare:
 | metadata, `/oauth/start`, `/oauth/callback`, registration | a Worker on `*.narwhal.at` | stateless reads served near every PDS; no single machine to lose |
 | install records | D1 | consistent: the PDS fetches the metadata seconds after registration, too soon for KV's propagation |
 | notification relay | the same Worker, routing webhooks and the app's websocket to a Durable Object per install (hibernating websockets) | holds the connection and its tokens; idle sockets cost nothing |
-| reports | R2 | files, as today |
+| reports | R2, indexed in D1 | one JSON object each; the index is what `just reports` lists |
 
 - **Certificates:** Universal SSL covers `narwhal.at` and `*.narwhal.at` at no cost, which is why
   installs sit directly under `narwhal.at` ([The hostname](#the-hostname)). A second level such as
@@ -449,8 +451,8 @@ Goes:
 - the server's own `authorizeSpaceSync` registrations (`register.rs`), replaced by the app's own with
   the relay as endpoint.
 
-Changes: the notices websocket (`notices.rs`) becomes the relay; `POST /reports` takes service auth
-instead of a grant.
+Changes: the notices websocket (`notices.rs`) becomes the relay; `POST /reports` moved to the
+install service (`cloudflare/clients`).
 
 Existing sign-ins (the alpha) can't be carried over: their sessions are the server's, bound to its
 key. Users sign in once more; the old "Atmosphere Mail" entries on their PDS's Apps page are revoked

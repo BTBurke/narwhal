@@ -167,6 +167,11 @@ pub struct Shell {
     pub(crate) problems: Problems,
     /// The dialog holds focus while it is open.
     pub(crate) problem_focus: FocusHandle,
+    /// The report dialog's text box, and the type it was made for.
+    pub(crate) problem_message: Option<(
+        mailsync::ReportType,
+        Entity<gpui_kit::component::input::TextareaState>,
+    )>,
     /// The empty-trash dialog: how many messages Trash held when it opened,
     /// while the dialog is open.
     pub(crate) empty_trash: Option<usize>,
@@ -377,6 +382,7 @@ impl Shell {
             welcome_error: None,
             welcome_dismissed: false,
             problem_focus: cx.focus_handle(),
+            problem_message: None,
             empty_trash: None,
             empty_trash_focus: cx.focus_handle(),
             empty_trash_cancel_focus: cx.focus_handle().tab_stop(true),
@@ -1581,8 +1587,8 @@ impl Render for Shell {
             self.list_focus.focus(window, cx);
         }
         // The problem dialog holds the keys while it is open.
-        if self.problems.is_open() && !self.problem_focus.contains_focused(window, cx) {
-            self.problem_focus.focus(window, cx);
+        if self.problems.is_open() {
+            self.hold_problem_focus(window, cx);
         } else if self.empty_trash.is_some()
             && self.palette_mode.is_none()
             && !self.empty_trash_focus.contains_focused(window, cx)

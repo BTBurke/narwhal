@@ -7,8 +7,18 @@
 	"compatibility_date": "2026-10-30",
 	"vars": {
 		"INSTALL_DOMAIN": "narwhal.at",
-		"REGISTRATION_HOST": "clients.narwhal.at"
+		"REGISTRATION_HOST": "clients.narwhal.at",
+		// Who hears about a new report (docs/reports.md, "Being told"): a DM
+		// from NOTIFY_ACCOUNT, logging in at NOTIFY_PDS with the secret
+		// NOTIFY_APP_PASSWORD (an app password allowed DMs; from the vault,
+		// set by `just clients-deploy`), to NOTIFY_TO (@rtw.run).
+		"NOTIFY_PDS": "https://selfhosted.social",
+		"NOTIFY_ACCOUNT": "narwhal.at",
+		"NOTIFY_TO": "did:plc:zpqnooj2vuoju6ssulbpdwxp"
 	},
+	// Reports, one JSON object each (`<report_id>.json`). Created by
+	// `just clients-deploy` when missing.
+	"r2_buckets": [{ "binding": "REPORTS", "bucket_name": "narwhal-reports" }],
 	"d1_databases": [
 		{
 			"binding": "DB",
@@ -23,6 +33,12 @@
 		{
 			"name": "REGISTER_LIMIT",
 			"namespace_id": "1001",
+			"simple": { "limit": 10, "period": 60 }
+		},
+		// Reports per client IP, and per install once its signature checks.
+		{
+			"name": "REPORT_LIMIT",
+			"namespace_id": "1002",
 			"simple": { "limit": 10, "period": 60 }
 		}
 	],

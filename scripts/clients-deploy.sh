@@ -33,8 +33,26 @@ if grep -q "\"database_id\": \"$placeholder\"" "$config"; then
 fi
 
 wc d1 migrations apply "$db" --remote
+
+# The reports bucket (docs/reports.md), made once.
+reports_bucket=narwhal-reports
+if ! wc r2 bucket info "$reports_bucket" >/dev/null 2>&1; then
+    wc r2 bucket create "$reports_bucket" >/dev/null
+    echo "clients-deploy: created R2 bucket $reports_bucket"
+fi
 out=$(wc deploy 2>&1) || { echo "$out" >&2; exit 1; }
 echo "$out" | grep -E "Uploaded|Deployed|narwhal.at|Current Version" || true
+
+# The app password the report DMs log in with (docs/reports.md, "Being
+# told"), when the vault has it; without it, reports are stored but nobody is
+# told. Piped, so it is never on a command line.
+if password=$(secrets decrypt narwhal/app-password 2>/dev/null) && [ -n "$password" ]; then
+    printf '%s' "$password" | wc secret put NOTIFY_APP_PASSWORD >/dev/null
+    echo "clients-deploy: set NOTIFY_APP_PASSWORD"
+else
+    echo "clients-deploy: no narwhal/app-password in the vault; report DMs are off" >&2
+fi
+unset password
 
 # A new route takes a moment to be served everywhere: check for up to a minute.
 # Nothing here registers an install: these are the answers anyone gets.

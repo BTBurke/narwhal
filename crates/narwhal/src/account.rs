@@ -150,6 +150,60 @@ impl Config {
         self.sign_in.install_host()
     }
 
+    /// Send one report to the install service, signed with the install key
+    /// (so it goes signed out too), off the UI thread. The result is the
+    /// service's report id, or a short safe reason.
+    pub fn send_report(&self, json: String) -> oneshot::Receiver<Result<String, String>> {
+        let (done, result) = oneshot::channel();
+        let sign_in = Arc::clone(&self.sign_in);
+        let spawned = std::thread::Builder::new()
+            .name("report".into())
+            .spawn(move || {
+                let outcome = match runtime() {
+                    Some(runtime) => runtime.block_on(upload_report(&sign_in, json)),
+                    None => Err("the report could not be sent".to_owned()),
+                };
+                match &outcome {
+                    Ok(id) => info!(report = %id, "report sent"),
+                    Err(reason) => warn!(reason = %reason, "report could not be sent"),
+                }
+                let _ = done.send(outcome);
+            });
+        if spawned.is_err() {
+            error!("the report thread could not start");
+        }
+        result
+    }
+
+    /// Send the reports a failed send left on disk, quietly. The result is how
+    /// many went, or the first reason one could not.
+    pub fn flush_reports(&self) -> oneshot::Receiver<Result<usize, String>> {
+        let (done, result) = oneshot::channel();
+        let sign_in = Arc::clone(&self.sign_in);
+        let Some(dir) = crate::problems::reports_dir() else {
+            let _ = done.send(Ok(0));
+            return result;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("reports".into())
+            .spawn(move || {
+                let outcome = match runtime() {
+                    Some(runtime) => runtime.block_on(upload_queued(&sign_in, &dir)),
+                    None => Err("the reports could not be sent".to_owned()),
+                };
+                if let Ok(sent) = &outcome
+                    && *sent > 0
+                {
+                    info!(sent, "queued reports sent");
+                }
+                let _ = done.send(outcome);
+            });
+        if spawned.is_err() {
+            error!("the report thread could not start");
+        }
+        result
+    }
+
     /// The stored sign-in, if there is one, without opening its store or the
     /// keyring. No network I/O.
     pub fn restore_signed(&self) -> Option<SignedIn> {
@@ -604,7 +658,6 @@ impl Account {
         let thread_events = events.clone();
         let did = signed.did.clone();
         let signed_did = did.clone();
-        let report_sign_in = Arc::clone(&sign_in);
         info!(did = %did, sync, "sync worker thread starting");
         let spawned = std::thread::Builder::new()
             .name("mailsync".into())
@@ -646,7 +699,6 @@ impl Account {
             }
         };
         Session {
-            sign_in: report_sign_in,
             did: signed_did,
             cache,
             projection,
@@ -662,9 +714,6 @@ impl Account {
 
 /// The app's read side of a running account.
 pub struct Session {
-    /// The same client the worker uses: a report goes with this device's
-    /// session.
-    sign_in: Arc<SignIn>,
     did: String,
     cache: Cache,
     projection: Projection,
@@ -695,6 +744,19 @@ impl Session {
             .and_then(|identity| identity.profile.handle.clone())
             .filter(|handle| !handle.is_empty())
             .unwrap_or_else(|| self.did.clone())
+    }
+
+    /// Who a report is from: the DID, and the handle once known
+    /// (`docs/reports.md`; the service stores them as claimed).
+    pub fn report_sender(&self) -> mailsync::Sender {
+        mailsync::Sender {
+            did: Some(self.did.clone()),
+            handle: self
+                .identity
+                .as_ref()
+                .and_then(|identity| identity.profile.handle.clone())
+                .filter(|handle| !handle.is_empty()),
+        }
     }
 
     /// The account's handle, name and avatar, once known.
@@ -910,70 +972,12 @@ impl Session {
         }
     }
 
-    /// Send one report with this device's session, off the UI thread. The
-    /// result is the server's report id, or a short safe reason.
-    pub fn send_report(&self, json: String) -> oneshot::Receiver<Result<String, String>> {
-        let (done, result) = oneshot::channel();
-        let sign_in = Arc::clone(&self.sign_in);
-        let spawned = std::thread::Builder::new()
-            .name("report".into())
-            .spawn(move || {
-                let outcome = match runtime() {
-                    Some(runtime) => runtime.block_on(upload_report(&sign_in, &json)),
-                    None => Err("the report could not be sent".to_owned()),
-                };
-                match &outcome {
-                    Ok(id) => info!(report = %id, "report sent"),
-                    Err(reason) => warn!(reason = %reason, "report could not be sent"),
-                }
-                let _ = done.send(outcome);
-            });
-        if spawned.is_err() {
-            error!("the report thread could not start");
-        }
-        result
-    }
-
-    /// Send the reports a failed send left on disk, quietly. The result is how
-    /// many went, or the first reason one could not.
-    pub fn flush_reports(&self) -> oneshot::Receiver<Result<usize, String>> {
-        let (done, result) = oneshot::channel();
-        let sign_in = Arc::clone(&self.sign_in);
-        let Some(dir) = crate::problems::reports_dir() else {
-            let _ = done.send(Ok(0));
-            return result;
-        };
-        let spawned = std::thread::Builder::new()
-            .name("reports".into())
-            .spawn(move || {
-                let outcome = match runtime() {
-                    Some(runtime) => runtime.block_on(upload_queued(&sign_in, &dir)),
-                    None => Err("the reports could not be sent".to_owned()),
-                };
-                match &outcome {
-                    Ok(sent) if *sent > 0 => info!(sent, "queued reports sent"),
-                    _ => {}
-                }
-                let _ = done.send(outcome);
-            });
-        if spawned.is_err() {
-            error!("the report thread could not start");
-        }
-        result
-    }
-
     /// A session over `cache` for tests that drive a write path without a
     /// sync worker.
     #[cfg(test)]
     pub(crate) fn for_test(cache: Cache) -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let sign_in = Arc::new(
-            SignIn::new("narwhal.at", Arc::new(signin::MemoryStorage::new()))
-                .expect("test sign-in"),
-        );
         let (stop, _stopped) = oneshot::channel();
         Self {
-            sign_in,
             did: "did:plc:test".into(),
             cache,
             projection: Projection::new(),
@@ -994,17 +998,20 @@ fn runtime() -> Option<tokio::runtime::Runtime> {
         .ok()
 }
 
-/// Send one report (`docs/signing-in.md`, "Reports"). Returns the service's
-/// id.
-///
-/// Not yet: reports went to the old sign-in server with its session, and
-/// their new route (service auth or the install key, issue 795d8ff) isn't
-/// built. Until it is, reports stay queued on disk and go with the first
-/// sync after it ships.
-async fn upload_report(_sign_in: &SignIn, json: &str) -> Result<String, String> {
-    let _: serde_json::Value =
-        serde_json::from_str(json).map_err(|_| "the report is not JSON".to_owned())?;
-    Err("reports can't be sent yet; it is kept and sent later".to_owned())
+/// Send one report (`docs/reports.md`). Returns the service's id.
+async fn upload_report(sign_in: &SignIn, json: String) -> Result<String, String> {
+    if serde_json::from_str::<serde_json::Value>(&json).is_err() {
+        return Err("the report is not JSON".to_owned());
+    }
+    sign_in
+        .send_report(json.into_bytes())
+        .await
+        .map_err(|error| match error {
+            signin::Error::NotSignedIn => {
+                "this computer isn't registered yet; it goes after the first sign-in".to_owned()
+            }
+            other => other.to_string(),
+        })
 }
 
 /// Send every report in `dir`; a sent report's file is deleted, and the first
@@ -1014,7 +1021,7 @@ async fn upload_queued(sign_in: &SignIn, dir: &std::path::Path) -> Result<usize,
     for path in mailsync::report::queued_reports(dir) {
         let json = std::fs::read_to_string(&path)
             .map_err(|_| "a saved report could not be read".to_owned())?;
-        upload_report(sign_in, &json).await?;
+        upload_report(sign_in, json).await?;
         let _ = std::fs::remove_file(&path);
         sent += 1;
     }

@@ -24,6 +24,9 @@ testdata/
 # A debug build's own config, accounts, logs and secrets (crates/places)
 /.dev-home/
 
+# Reports downloaded by `just report` (scripts/reports.sh): people's own words
+/reports/
+
 # Python
 __pycache__/
 

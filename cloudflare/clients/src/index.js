@@ -3,10 +3,14 @@
 // under narwhal.at. This Worker, on *.narwhal.at, registers installs (at
 // clients.narwhal.at), serves each one's client metadata by Host, and runs the
 // browser half of its sign-in: /oauth/start sets a cookie, /oauth/callback
-// checks it and forwards the code to the app's loopback port.
+// checks it and forwards the code to the app's loopback port. Installs also
+// send their reports here (POST /reports, docs/reports.md): stored in R2,
+// indexed in D1, and announced to the developers by a Bluesky DM.
 //
 // It holds per install only the hostname, the public key, the machine name and
-// OS, and when it registered: no DIDs, no tokens, no mail. It fetches nothing a
+// OS, and when it registered: no DIDs, no tokens, no mail. Reports are the
+// exception: each carries the account the app says sent it (claimed, not
+// proven), and what the user chose to send. It fetches nothing a
 // request names. It logs method, path, status, time and Cloudflare's ray id
 // (the request id Cloudflare assigns, which the app logs too, so a report can
 // be matched with this line), never query strings (codes), other headers or
@@ -19,6 +23,7 @@ import { LABEL, MACHINE_MAX, OSES, clientName, displayName, makeLabel, randomSuf
 import { Refused, b64urlDecode, b64urlEncode, checkClaims, checkSignature, decodeJws, didKey, publicJwk, verifier } from "./jose.js";
 import { COOKIE, SCOPE, authorizationUrl } from "./oauth.js";
 import { page } from "./page.js";
+import { notify } from "./notify.js";
 
 // How long a sign-in may take in the browser (logging in at the PDS, maybe
 // with a second factor), from /oauth/start to /oauth/callback.
@@ -26,11 +31,14 @@ const COOKIE_LIFETIME = 900;
 // The longest a signed request may live (iat to exp).
 const TOKEN_LIFETIME = 600;
 const MAX_BODY = 8192;
+// A report: its log tail is capped at 512 KiB by the app.
+const MAX_REPORT = 1024 * 1024;
+const REPORTS_A_DAY = 50;
 // The parameters an authorization response may carry (RFC 6749 4.1.2, 9207).
 const CALLBACK_PARAMS = ["code", "state", "iss", "error", "error_description", "error_uri"];
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const started = Date.now();
     const path = new URL(request.url).pathname;
     // Cloudflare's id for this request: not user data. Bounded, since in
@@ -38,7 +46,7 @@ export default {
     const ray = (request.headers.get("cf-ray") ?? "").slice(0, 64) || undefined;
     let response;
     try {
-      response = await route(request, env);
+      response = await route(request, env, ctx);
     } catch (e) {
       if (e instanceof Refused) {
         response = text(`${e.message}\n`, e.status);
@@ -55,7 +63,7 @@ export default {
   },
 };
 
-async function route(request, env) {
+async function route(request, env, ctx) {
   const url = new URL(request.url);
   const host = url.hostname.toLowerCase();
   if (host === env.REGISTRATION_HOST) return registration(request, env, url);
@@ -77,6 +85,9 @@ async function route(request, env) {
     case "/oauth/callback":
       if (!allow(request, "GET")) return methodNotAllowed("GET");
       return browser(() => callback(request, env, url, host));
+    case "/reports":
+      if (!allow(request, "POST")) return methodNotAllowed("POST");
+      return report(request, env, ctx, host);
     case "/installs/self":
       if (!allow(request, "DELETE")) return methodNotAllowed("DELETE");
       return remove(request, env, host);
@@ -264,6 +275,115 @@ async function remove(request, env, host) {
   return new Response(null, { status: 204, headers: NO_STORE });
 }
 
+// --- Reports ----------------------------------------------------------------
+
+// POST /reports (docs/reports.md): the report's JSON as the body, and
+// `Authorization: Bearer <JWT>` signed by the install key with {aud:
+// "https://<host>/reports", htm: "POST", bh, iat, exp}, where `bh` is the
+// base64url SHA-256 of the body, so a token can't carry another report. The
+// JSON goes to R2 as `<report_id>.json` with `install` and `received_at`
+// added; its index row goes to D1. Answers {id}: 201 when stored, 200 when
+// this install already sent it. Nothing from the body is logged.
+async function report(request, env, ctx, host) {
+  const install = await find(env, host);
+  if (!install) return text("Not found\n", 404);
+  const auth = request.headers.get("authorization") ?? "";
+  if (!auth.startsWith("Bearer ")) throw new Refused("signed request required", 401);
+
+  // Per address before the signature is checked; per install only after, so
+  // nobody else can use up an install's allowance.
+  const tooMany = () => text("Too many reports; try again in a minute\n", 429, { "retry-after": "60" });
+  const ip = request.headers.get("cf-connecting-ip") ?? "";
+  if (!(await env.REPORT_LIMIT.limit({ key: `ip:${ip}` })).success) return tooMany();
+  const bytes = await bodyBytes(request, MAX_REPORT);
+  const claims = await signed(install, auth.slice("Bearer ".length), `https://${host}/reports`);
+  if (claims.htm !== "POST") throw new Refused("the token is for another method", 401);
+  if (!(await env.REPORT_LIMIT.limit({ key: `host:${host}` })).success) return tooMany();
+  const hash = b64urlEncode(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+  if (claims.bh !== hash) throw new Refused("the token is for another report", 401);
+
+  const fields = reportFields(bytes);
+  const id = fields.report_id;
+  const seen = await env.DB.prepare("SELECT hostname FROM reports WHERE report_id = ?").bind(id).first("hostname");
+  if (seen === host) return json({ id }, 200);
+  if (seen) throw new Refused("that report id is taken", 409);
+
+  const received = Math.floor(Date.now() / 1000);
+  const today = await env.DB.prepare("SELECT count(*) AS n FROM reports WHERE hostname = ? AND received_at > ?")
+    .bind(host, received - 86400)
+    .first("n");
+  if (today >= REPORTS_A_DAY) return text("Too many reports today\n", 429, { "retry-after": "3600" });
+
+  const stored = new TextEncoder().encode(
+    JSON.stringify({ ...fields.value, install: host, received_at: new Date(received * 1000).toISOString() }),
+  );
+  await env.REPORTS.put(`${id}.json`, stored, { httpMetadata: { contentType: "application/json" } });
+  const row = { report_id: id, type: fields.type, did: fields.did, handle: fields.handle, version: fields.version, os: fields.os };
+  await env.DB.prepare(
+    `INSERT INTO reports (report_id, hostname, type, did, handle, version, os, bytes, received_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+  )
+    .bind(id, host, row.type, row.did, row.handle, row.version, row.os, stored.byteLength, received)
+    .run();
+  console.log(JSON.stringify({ msg: "report stored", report: id, type: row.type, bytes: stored.byteLength }));
+
+  ctx?.waitUntil(tell(env, { ...row, fault: fields.fault }));
+  return json({ id }, 201);
+}
+
+// The DM, after the answer; how it went goes in the index.
+async function tell(env, row) {
+  let notified;
+  try {
+    notified = await notify(env, row);
+  } catch (e) {
+    notified = "failed";
+    // Our own message: statuses and XRPC error names, nothing of the report.
+    console.error(JSON.stringify({ msg: "report notify failed", report: row.report_id, error: String(e?.message ?? e) }));
+  }
+  await env.DB.prepare("UPDATE reports SET notified = ? WHERE report_id = ?").bind(notified, row.report_id).run();
+}
+
+const REPORT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const DID = /^did:[a-z]+:[A-Za-z0-9._:%-]{1,2000}$/;
+const HANDLE = /^[A-Za-z0-9.-]{1,253}$/;
+const SHORT = /^[A-Za-z0-9._+-]{1,64}$/;
+const FAULT_KIND = /^[a-z-]{1,40}$/;
+
+// What the index needs, checked; the rest of the report is kept as sent.
+function reportFields(bytes) {
+  let value;
+  try {
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw new Refused("the report must be JSON");
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Refused("the report must be an object");
+  const optional = (name, pattern) => {
+    const v = value[name];
+    if (v === undefined || v === null) return null;
+    if (typeof v !== "string" || !pattern.test(v)) throw new Refused(`bad ${name}`);
+    return v;
+  };
+  if (typeof value.report_id !== "string" || !REPORT_ID.test(value.report_id)) throw new Refused("bad report_id");
+  const type = value.type ?? "error";
+  if (type !== "error" && type !== "feedback") throw new Refused("type must be error or feedback");
+  const message = value.message ?? "";
+  if (typeof message !== "string") throw new Refused("bad message");
+  if (type === "feedback" && !message.trim()) throw new Refused("feedback needs a message");
+  const first = Array.isArray(value.faults) ? value.faults[0]?.kind : undefined;
+  return {
+    value,
+    report_id: value.report_id,
+    type,
+    did: optional("did", DID),
+    handle: optional("handle", HANDLE),
+    version: optional("version", SHORT),
+    os: optional("os", SHORT),
+    fault: typeof first === "string" && FAULT_KIND.test(first) ? first : null,
+  };
+}
+
 // --- Responses ---------------------------------------------------------------
 
 const NO_STORE = {
@@ -301,10 +421,15 @@ function json(value, status) {
   });
 }
 
-async function body(request) {
-  if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY) throw new Refused("too large", 413);
+async function bodyBytes(request, max) {
+  if (Number(request.headers.get("content-length") ?? 0) > max) throw new Refused("too large", 413);
   const bytes = await request.arrayBuffer();
-  if (bytes.byteLength > MAX_BODY) throw new Refused("too large", 413);
+  if (bytes.byteLength > max) throw new Refused("too large", 413);
+  return bytes;
+}
+
+async function body(request) {
+  const bytes = await bodyBytes(request, MAX_BODY);
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {

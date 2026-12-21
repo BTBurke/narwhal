@@ -71,5 +71,8 @@ Narwhal supports a **reader view** of rich text emails, similar to using the rea
 Narwhal keeps a log in the `logs` folder beside `accounts` on your computer. It has your account ID, but no addresses,
 subjects, or message text.
 
-When something goes wrong, Narwhal may ask you to send an error report, which includes the recent log. Nothing
-is sent unless you agree, and **Show report** lets you read it first.
+When something goes wrong, Narwhal may ask you to send an error report. You can add a note on what you were
+doing, and it includes the recent log unless you uncheck **Include Narwhal's log**. Nothing is sent unless you
+agree, and **Preview report** lets you read it first. Any time, **Send an error report…** and **Send feedback…** in
+the command palette do the same: feedback is for what you'd like Narwhal to do, and leaves the log out unless you
+check it. Both go to Narwhal's developers with your handle, so we can reply.

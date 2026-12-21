@@ -1820,23 +1820,28 @@ async fn a_debug_log_carries_no_secrets() {
         // the log's tail. It must carry none of the secrets either.
         let report = mailsync::Report {
             report_id: mailsync::report::new_report_id(),
+            report_type: mailsync::ReportType::Error,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             os: std::env::consts::OS.to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
             created_at: mailsync::report::now(),
+            from: mailsync::report::Sender::default(),
+            message: String::new(),
             faults: faults
                 .iter()
                 .map(|fault| mailsync::FaultNote::new(fault, "2026-12-13T10:00:00Z"))
                 .collect(),
-            pending: worker
-                .cache()
-                .pending()
-                .unwrap()
-                .iter()
-                .map(mailsync::PendingNote::from)
-                .collect(),
-            counts: worker.counts().unwrap(),
-            log: log.clone(),
+            details: Some(mailsync::Details {
+                pending: worker
+                    .cache()
+                    .pending()
+                    .unwrap()
+                    .iter()
+                    .map(mailsync::PendingNote::from)
+                    .collect(),
+                counts: worker.counts().unwrap(),
+                log: log.clone(),
+            }),
         }
         .json();
         assert!(report.contains("write-refused"), "{report}");

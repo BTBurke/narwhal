@@ -80,14 +80,16 @@ the route `*.narwhal.at/*`, with the D1 database `narwhal-clients`. It never see
 Worker's route is `narwhal.at/*`), and DNS-only records such as `mail.narwhal.at` bypass Workers.
 
 `just clients-deploy` runs the tests, then under `secrets exec` (`scripts/clients-deploy.sh`): applies
-new migrations in `cloudflare/clients/migrations` to the remote database, deploys, and checks for up
-to a minute that `clients.narwhal.at` and an unregistered install host answer as the Worker does and
+new migrations in `cloudflare/clients/migrations` to the remote database, creates the reports
+bucket `narwhal-reports` (R2) if it is missing, deploys, sets the report DMs' app password
+(`narwhal/app-password` in the vault, as the secret `NOTIFY_APP_PASSWORD`; `docs/reports.md`, "Being
+told"), and checks for up to a minute that `clients.narwhal.at` and an unregistered install host answer as the Worker does and
 that `narwhal.at/install.sh` is still the site's. It registers nothing.
 
 ### First time
 
 1. The API token (`narwhal/cloudflare-api-token`) needs **D1 Edit** on the account, besides what the
-   site uses (Workers Scripts Edit, Workers Routes Edit on `narwhal.at`).
+   site uses (Workers Scripts Edit, Workers Routes Edit on `narwhal.at`, R2 Edit).
 2. DNS in `narwhal.at`: a proxied **wildcard** `*` record (`AAAA 100::`: the Worker answers, there is
    no origin) and a proxied `clients` record (the same), so registration doesn't depend on the
    wildcard. Explicit records still win over the wildcard.

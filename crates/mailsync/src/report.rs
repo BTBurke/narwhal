@@ -1,15 +1,18 @@
 //! The report a fault offers to send (`docs/reports.md`).
 //!
-//! A report is JSON: a client-made id, the app's version, OS and arch, when it
-//! was made, the faults that led to it, the pending writes, the store's
-//! counts and the tail of `narwhal.log`. It is written to
+//! A report is JSON: a client-made id, its type (an error report or
+//! feedback), the app's version, OS and arch, when it was made, the account
+//! it is from, what the user typed, the faults that led to it, and, when the
+//! user leaves the log in, the pending writes, the store's counts and the
+//! tail of `narwhal.log`. It is written to
 //! `<data dir>/narwhal/reports/<id>.json` before it is sent, so a send that
 //! cannot reach the server is kept and tried again later.
 //!
 //! Nothing secret goes in one: no token, refresh token, DPoP key or proof,
 //! nonce, delegation token, credential, MAC key, record value, message body,
 //! subject or address (`AGENTS.md`, "Secrets and logs"). What this module
-//! adds is counts, ids, kinds and the log, which already follows that rule.
+//! adds is counts, ids, kinds and the log, which already follows that rule,
+//! and the user's own text, which they see before it goes.
 //!
 //! No gpui here: the report's contents are built from plain values, and the
 //! app's dialog calls this.
@@ -73,57 +76,115 @@ impl From<&mailcache::Pending> for PendingNote {
     }
 }
 
-/// A report, before it is JSON.
-#[derive(Debug, Clone)]
-pub struct Report {
-    pub report_id: String,
-    pub version: String,
-    pub os: String,
-    pub arch: String,
-    /// RFC 3339 UTC.
-    pub created_at: String,
-    pub faults: Vec<FaultNote>,
+/// What a report is: an error report (from a fault, or the palette's "Send
+/// an error report…") or feedback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportType {
+    Error,
+    Feedback,
+}
+
+impl ReportType {
+    /// The JSON's `type`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReportType::Error => "error",
+            ReportType::Feedback => "feedback",
+        }
+    }
+}
+
+/// The account a report is from, as the app knows it. The service stores it
+/// as claimed: nothing proves it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sender {
+    pub did: Option<String>,
+    pub handle: Option<String>,
+}
+
+/// What a report carries when the user leaves "Include Narwhal's log" on:
+/// the pending writes, the store's counts and the log's tail.
+#[derive(Debug, Clone, Default)]
+pub struct Details {
     pub pending: Vec<PendingNote>,
     pub counts: Counts,
     /// The tail of the app's log, already capped.
     pub log: String,
 }
 
+/// A report, before it is JSON.
+#[derive(Debug, Clone)]
+pub struct Report {
+    pub report_id: String,
+    pub report_type: ReportType,
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    /// RFC 3339 UTC.
+    pub created_at: String,
+    pub from: Sender,
+    /// What the user typed (Markdown), as typed. Never logged.
+    pub message: String,
+    /// The faults that opened the dialog; empty for feedback.
+    pub faults: Vec<FaultNote>,
+    /// `None` when the user left the log out.
+    pub details: Option<Details>,
+}
+
 impl Report {
     /// JSON, pretty-printed so a person can read it.
     pub fn json(&self) -> String {
-        let value = serde_json::json!({
+        let mut value = serde_json::json!({
             "report_id": self.report_id,
+            "type": self.report_type.as_str(),
             "version": self.version,
             "os": self.os,
             "arch": self.arch,
             "created_at": self.created_at,
+            "did": self.from.did,
+            "handle": self.from.handle,
+            "message": self.message,
             "faults": self.faults.iter().map(|fault| serde_json::json!({
                 "kind": fault.kind,
                 "detail": fault.detail,
                 "op": fault.op,
                 "at": fault.at,
             })).collect::<Vec<_>>(),
-            "pending": self.pending.iter().map(|pending| serde_json::json!({
-                "op": pending.op,
-                "logical": pending.logical,
-                "change": pending.change,
-                "attempts": pending.attempts,
-                "state": pending.state,
-                "last_error": pending.last_error,
-            })).collect::<Vec<_>>(),
-            "counts": {
-                "records": self.counts.records,
-                "folders": self.counts.folders,
-                "messages": self.counts.messages,
-                "live_messages": self.counts.live_messages,
-                "problems": self.counts.problems,
-                "blobs": self.counts.blobs,
-                "queued": self.counts.queued,
-                "pending": self.counts.pending,
-            },
-            "log": self.log,
         });
+        if let (Some(details), Some(object)) = (&self.details, value.as_object_mut()) {
+            object.insert(
+                "pending".into(),
+                details
+                    .pending
+                    .iter()
+                    .map(|pending| {
+                        serde_json::json!({
+                            "op": pending.op,
+                            "logical": pending.logical,
+                            "change": pending.change,
+                            "attempts": pending.attempts,
+                            "state": pending.state,
+                            "last_error": pending.last_error,
+                        })
+                    })
+                    .collect(),
+            );
+            let counts = &details.counts;
+            object.insert(
+                "counts".into(),
+                serde_json::json!({
+                    "records": counts.records,
+                    "folders": counts.folders,
+                    "messages": counts.messages,
+                    "live_messages": counts.live_messages,
+                    "problems": counts.problems,
+                    "blobs": counts.blobs,
+                    "queued": counts.queued,
+                    "pending": counts.pending,
+                }),
+            );
+            object.insert("log".into(), details.log.clone().into());
+        }
         serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_owned())
     }
 }
@@ -281,37 +342,44 @@ mod tests {
     fn report() -> Report {
         Report {
             report_id: "0f8fad5b-d9cb-469f-a165-70867728950e".into(),
+            report_type: ReportType::Error,
             version: "0.1.0".into(),
             os: "linux".into(),
             arch: "x86_64".into(),
             created_at: "2026-12-13T10:00:00Z".into(),
+            from: Sender {
+                did: Some("did:plc:abcdefghijklmnopqrstuvwx".into()),
+                handle: Some("alice.example.com".into()),
+            },
+            message: "I moved a message and it **came back**.".into(),
             faults: vec![FaultNote {
                 kind: crate::fault::kind::WRITE_REFUSED,
                 detail: "HTTP 400 InvalidRequest".into(),
                 op: Some("11111111-2222-4333-8444-555555555555".into()),
                 at: "2026-12-13T10:00:00Z".into(),
             }],
-            pending: vec![PendingNote {
-                op: "11111111-2222-4333-8444-555555555555".into(),
-                logical: "3mwcj3b6vak22".into(),
-                change: "move",
-                attempts: 1,
-                state: "sent".into(),
-                last_error: Some("HTTP 500".into()),
-            }],
-            counts: Counts {
-                records: 10,
-                folders: 7,
-                messages: 3,
-                live_messages: 3,
-                problems: 0,
-                blobs: 2,
-                queued: 1,
-                pending: 1,
-            },
-            log:
-                "ts=2026-12-13T10:00:00.000Z level=info target=mailsync::worker msg=\"sync done\"\n"
+            details: Some(Details {
+                pending: vec![PendingNote {
+                    op: "11111111-2222-4333-8444-555555555555".into(),
+                    logical: "3mwcj3b6vak22".into(),
+                    change: "move",
+                    attempts: 1,
+                    state: "sent".into(),
+                    last_error: Some("HTTP 500".into()),
+                }],
+                counts: Counts {
+                    records: 10,
+                    folders: 7,
+                    messages: 3,
+                    live_messages: 3,
+                    problems: 0,
+                    blobs: 2,
+                    queued: 1,
+                    pending: 1,
+                },
+                log: "ts=2026-12-13T10:00:00.000Z level=info target=mailsync::worker msg=\"sync done\"\n"
                     .into(),
+            }),
         }
     }
 
@@ -319,6 +387,10 @@ mod tests {
     fn a_report_has_the_fields_a_reader_needs() {
         let value: serde_json::Value = serde_json::from_str(&report().json()).unwrap();
         assert_eq!(value["report_id"], "0f8fad5b-d9cb-469f-a165-70867728950e");
+        assert_eq!(value["type"], "error");
+        assert_eq!(value["did"], "did:plc:abcdefghijklmnopqrstuvwx");
+        assert_eq!(value["handle"], "alice.example.com");
+        assert_eq!(value["message"], "I moved a message and it **came back**.");
         assert_eq!(value["version"], "0.1.0");
         assert_eq!(value["os"], "linux");
         assert_eq!(value["arch"], "x86_64");
@@ -362,10 +434,14 @@ mod tests {
             keys,
             [
                 "report_id",
+                "type",
                 "version",
                 "os",
                 "arch",
                 "created_at",
+                "did",
+                "handle",
+                "message",
                 "faults",
                 "pending",
                 "counts",
@@ -389,6 +465,23 @@ mod tests {
             pending_keys,
             ["op", "logical", "change", "attempts", "state", "last_error"]
         );
+    }
+
+    #[test]
+    fn without_the_log_a_report_has_no_details() {
+        let report = Report {
+            report_type: ReportType::Feedback,
+            faults: Vec::new(),
+            from: Sender::default(),
+            details: None,
+            ..report()
+        };
+        let value: serde_json::Value = serde_json::from_str(&report.json()).unwrap();
+        assert_eq!(value["type"], "feedback");
+        assert!(value["did"].is_null() && value["handle"].is_null());
+        for gone in ["pending", "counts", "log"] {
+            assert!(value.get(gone).is_none(), "{gone} is there");
+        }
     }
 
     #[test]

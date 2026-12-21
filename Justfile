@@ -82,6 +82,14 @@ clients-test:
 clients-logs HOURS="1":
     {{in_shell}} secrets exec -- scripts/clients-logs.sh {{HOURS}}
 
+# List the reports installs sent in the last DAYS days (docs/reports.md)
+reports DAYS="14":
+    {{in_shell}} secrets exec -- scripts/reports.sh list {{DAYS}}
+
+# Download one report into reports/ and summarize it (ID or its start)
+report ID:
+    {{in_shell}} secrets exec -- scripts/reports.sh get {{ID}}
+
 # Deploy the install service (cloudflare/clients) and check what it serves
 clients-deploy: clients-test
     {{in_shell}} secrets exec -- scripts/clients-deploy.sh
