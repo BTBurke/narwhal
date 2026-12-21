@@ -46,6 +46,10 @@ deploy-docs: docs
 mirror:
     {{in_shell}} secrets exec -- scripts/mirror.sh
 
+# Release step 1: build tangled's main on GitHub as VERSION, no tag (docs/deploying.md)
+release-check VERSION:
+    {{in_shell}} secrets exec -- scripts/release-check.sh {{VERSION}}
+
 # Tag main as vVERSION (e.g. 0.1.0-alpha.1), build it on GitHub, serve it from narwhal.at
 publish VERSION: mirror
     #!/usr/bin/env bash

@@ -2,15 +2,28 @@
 #
 # A `v*` tag (pushed by `just publish`) builds Linux, macOS and Windows and
 # publishes a GitHub prerelease with SHA256SUMS. Running the workflow by hand
-# builds the same packages as workflow artifacts without a release.
+# builds the same packages as workflow artifacts without a release; with a
+# `version` input (`just release-check VERSION`) they are named and versioned
+# as that release would be, so a later step can ship exactly these files.
 #
 # This repository is a mirror: the source of truth is tangled.org/rtw.run/narwhal.
 name: release
+# "0.1.0-alpha.2 @ <commit>" for a release check, so the run for a given
+# version and commit can be found again; the tag or "dev @ <commit>" otherwise.
+run-name: >-
+  ${{ inputs.version && format('{0} @ {1}', inputs.version, github.sha)
+   || (startsWith(github.ref, 'refs/tags/') && github.ref_name)
+   || format('dev @ {0}', github.sha) }}
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version to build as, e.g. 0.1.0-alpha.2 (no v); empty for a dev build"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -30,10 +43,17 @@ jobs:
     steps:
       - id: v
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           sha=${GITHUB_SHA::8}
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             name=${GITHUB_REF_NAME#v}
+          elif [ -n "${INPUT_VERSION:-}" ]; then
+            if ! [[ "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+              echo "::error::version '$INPUT_VERSION' is not like 0.1.0-alpha.2"; exit 1
+            fi
+            name=$INPUT_VERSION
           else
             name=dev-$sha
           fi

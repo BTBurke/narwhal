@@ -27,6 +27,7 @@ fi
 
 GH_TOKEN=$(secrets decrypt narwhal/github-token)
 export GH_TOKEN
+# shellcheck disable=SC2016  # $1 and $GH_TOKEN are for git's helper shell, not here
 helper='!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
 git_gh() { git -c credential.helper= -c "credential.helper=$helper" -c credential.useHttpPath=false "$@"; }
 
