@@ -210,7 +210,9 @@ pub(crate) fn answer(
 ) -> Result<Answer, Failure> {
     let response = match response {
         Ok(response) => response,
-        Err(SignInError::SignInAgain) => return Err(Failure::SignInAgain),
+        Err(error) if fault::sign_in_error(&error) != Verdict::Retry => {
+            return Err(sign_in_failure(error));
+        }
         Err(error) => {
             warn!(error = %error, "{what} could not be sent; will retry");
             return Ok(Answer::Retry {
@@ -231,8 +233,17 @@ pub(crate) fn answer(
     };
     let (name, message) = (field("error"), field("message"));
     let reason = format!("HTTP {status} {name} {message}");
-    if let Verdict::Bug(kind) = fault::write_refusal(status, (!name.is_empty()).then_some(name)) {
-        return Ok(Answer::Refused { kind, reason });
+    match fault::write_refusal(status, (!name.is_empty()).then_some(name)) {
+        Verdict::Bug(kind) => return Ok(Answer::Refused { kind, reason }),
+        Verdict::SignInAgain => {
+            warn!(
+                status,
+                xrpc_error = name,
+                "{what} needs a scope the sign-in lacks"
+            );
+            return Err(Failure::SignInAgain);
+        }
+        _ => {}
     }
     warn!(
         status,
@@ -1453,6 +1464,13 @@ async fn authorize_space(
         let verdict = fault::delegation_refusal(status, error.as_deref());
         let detail = format!("HTTP {status} {}", error.as_deref().unwrap_or("-"));
         match verdict {
+            Verdict::SignInAgain => {
+                warn!(
+                    status,
+                    "the delegation token needs a scope the sign-in lacks"
+                );
+                return Err(Failure::SignInAgain);
+            }
             Verdict::Bug(kind) => {
                 warn!(status, "the delegation token request was refused");
                 return Err(Failure::Bug(Fault::new(kind, detail)));

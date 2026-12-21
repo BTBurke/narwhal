@@ -170,13 +170,26 @@ fn named_refusal(status: u16, xrpc_error: Option<&str>) -> bool {
         && xrpc_error.is_some_and(|name| !name.is_empty())
 }
 
-/// An `applyWrites` answer. A 4xx the PDS names with an XRPC error is a
-/// refusal it decided: a bug in the batch, or in the PDS, and retrying sends
-/// the same thing again. A 4xx with no XRPC error came from something in
-/// between (pds.rip's Caddy answers empty 400s), so the PDS never decided and
-/// the write is retried like a network failure.
+/// The PDS's answer when the session's grant lacks a scope the request needs
+/// (`403 ScopeMissingError`). The grant is the user's consent, and a new
+/// sign-in asks for today's scope, so it needs the user, not a report: an
+/// update that needs more permissions, say.
+fn scope_missing(status: u16, xrpc_error: Option<&str>) -> bool {
+    status == 403 && xrpc_error == Some("ScopeMissingError")
+}
+
+/// An `applyWrites` or `uploadBlob` answer. A missing scope needs a new
+/// sign-in. Another 4xx the PDS names with an XRPC error is a refusal it
+/// decided: a bug in the batch, or in the PDS, and retrying sends the same
+/// thing again. A 4xx with no XRPC error came from something in between
+/// (pds.rip's Caddy answers empty 400s), so the PDS never decided and the
+/// write is retried like a network failure. A refused or expired access
+/// token never gets here: the sign-in client refreshes once and retries, and
+/// a refused refresh is `SignInAgain`.
 pub fn write_refusal(status: u16, xrpc_error: Option<&str>) -> Verdict {
-    if named_refusal(status, xrpc_error) {
+    if scope_missing(status, xrpc_error) {
+        Verdict::SignInAgain
+    } else if named_refusal(status, xrpc_error) {
         Verdict::Bug(kind::WRITE_REFUSED)
     } else {
         Verdict::Retry
@@ -204,10 +217,13 @@ pub fn snapshot_verified(verified: bool) -> Verdict {
     }
 }
 
-/// A delegation token request to our server: the status and the XRPC error
-/// name it answered with, if any.
+/// A delegation token request to the PDS: the status and the XRPC error
+/// name it answered with, if any. A missing scope needs a new sign-in, as
+/// for a write.
 pub fn delegation_refusal(status: u16, xrpc_error: Option<&str>) -> Verdict {
-    if named_refusal(status, xrpc_error) {
+    if scope_missing(status, xrpc_error) {
+        Verdict::SignInAgain
+    } else if named_refusal(status, xrpc_error) {
         Verdict::Bug(kind::DELEGATION_REFUSED)
     } else {
         Verdict::Retry
@@ -266,7 +282,11 @@ pub fn space_read(status: Option<u16>) -> SpaceRead {
 /// An error from the sign-in client making a request.
 pub fn sign_in_error(error: &SignInError) -> Verdict {
     match error {
-        SignInError::SignInAgain => Verdict::SignInAgain,
+        // A stored session the client can't use (an unreadable DPoP key):
+        // a new sign-in replaces it.
+        SignInError::SignInAgain | SignInError::Corrupt(_) | SignInError::BadKey => {
+            Verdict::SignInAgain
+        }
         SignInError::WrongServer | SignInError::Config(_) => Verdict::Bug(kind::CONFIG),
         _ => Verdict::Retry,
     }
@@ -338,6 +358,16 @@ mod tests {
             write_refusal(429, Some("RateLimitExceeded")),
             Verdict::Retry
         );
+        // A grant without a scope the write needs: sign in again for it.
+        assert_eq!(
+            write_refusal(403, Some("ScopeMissingError")),
+            Verdict::SignInAgain
+        );
+        // Too big for the PDS: the same bytes will never fit.
+        assert_eq!(
+            write_refusal(413, Some("PayloadTooLarge")),
+            Verdict::Bug(kind::WRITE_REFUSED)
+        );
 
         // A batch comail won't build.
         assert_eq!(write_build(), Verdict::Bug(kind::WRITE_UNBUILDABLE));
@@ -358,6 +388,10 @@ mod tests {
             Verdict::Bug(kind::DELEGATION_REFUSED)
         );
         assert_eq!(delegation_refusal(400, None), Verdict::Retry);
+        assert_eq!(
+            delegation_refusal(403, Some("ScopeMissingError")),
+            Verdict::SignInAgain
+        );
         assert_eq!(delegation_refusal(502, None), Verdict::Retry);
         assert_eq!(
             delegation_answer(false, false),
@@ -419,6 +453,11 @@ mod tests {
             sign_in_error(&SignInError::SignInAgain),
             Verdict::SignInAgain
         );
+        assert_eq!(
+            sign_in_error(&SignInError::Corrupt("a stored DPoP key is unreadable")),
+            Verdict::SignInAgain
+        );
+        assert_eq!(sign_in_error(&SignInError::BadKey), Verdict::SignInAgain);
         assert_eq!(
             sign_in_error(&SignInError::WrongServer),
             Verdict::Bug(kind::CONFIG)

@@ -617,7 +617,7 @@ Every error the worker meets is put in one of five bins, decided in one place
 | Bin | Meaning | What happens |
 |---|---|---|
 | **Retryable** | the trouble clears itself | retried quietly with the worker's backoff (5 s doubling to 5 min); no UI |
-| **Needs the user** | the session lapsed (`SignInAgain`) | the app's "sign in again" notice; nothing else asks the user to act |
+| **Needs the user** | the session lapsed or lacks a scope (`SignInAgain`) | the app's **Sign in again** dialog (`docs/signing-in.md`); nothing else asks the user to act |
 | **Conflict** | a newer write, or a change that is moot or already satisfied | settled by the write path's correction/moot logic, silently |
 | **Not retryable** | a bug (ours, the PDS's or another client's) that will never fix itself | a write is dropped at once; the app shows a dialog asking the user to send a report |
 | **Unavailable** | the mailbox can't be reached, for a reason that is the PDS's or the account's state, not a bug | the worker stops; the app says why and offers to remove the account (`docs/signing-in.md`, "Adding an account"); no report |
@@ -629,9 +629,11 @@ The table:
 | transport (connect, timeout, request, body), 5xx, 408, 429 | retryable |
 | 4xx with no XRPC error in the body (a proxy answered; pds.rip's Caddy sends empty 400s) | retryable |
 | space credential refused (401/403): renew once, as before; still refused | retryable |
-| DPoP nonce challenges | handled inside signin, as before |
-| our server says sign in again (`SignInAgain`) | needs the user |
-| applyWrites 4xx with an XRPC error (`InvalidRequest`, …) | bug: drop the intent at once, `write-refused` |
+| DPoP nonce challenges | handled inside signin |
+| the PDS refuses the access token (401 `InvalidToken`/`ExpiredToken`, DPoP `invalid_token`) | handled inside signin: one refresh, then the request again |
+| the refresh is refused (`invalid_grant`, `invalid_client`), the stored session is unreadable (`SignInAgain`, `Corrupt`, `BadKey`) | needs the user |
+| applyWrites, uploadBlob or getDelegationToken 403 `ScopeMissingError` (the grant predates a scope the app now asks for) | needs the user: a new sign-in asks for today's scope; the intent stays pending |
+| applyWrites or uploadBlob 4xx with another XRPC error (`InvalidRequest`, `PayloadTooLarge`, …) | bug: drop the intent at once, `write-refused` |
 | a batch `comail` refuses to build | bug: drop, `write-unbuildable` |
 | an outgoing message refused in either way above, at the upload or a write | bug: the message is kept as `failed`, `send-refused` |
 | the message is gone / the change is moot or satisfied | conflict: silent, as before |

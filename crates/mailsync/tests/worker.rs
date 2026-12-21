@@ -111,6 +111,16 @@ async fn pds_apply_writes(State(pds): State<Pds>, body: Bytes) -> Response {
     if pds.mock.take_bare_refusal() {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    if std::mem::take(&mut pds.mock.0.lock().unwrap().scope_missing) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "ScopeMissingError",
+                "message": "Missing required scope \"space:email.atmos.mailbox\""
+            })),
+        )
+            .into_response();
+    }
     match pds.mock.apply_batch(&input) {
         Ok(()) => {
             if pds.mock.take_drop_response() {
@@ -284,6 +294,8 @@ struct RepoState {
     /// Answer the next `applyWrites` calls with a bare 400 (no body, as a
     /// proxy in front of the PDS does), this many times.
     bare_refusals: u32,
+    /// Answer the next applyWrites with 403 `ScopeMissingError`.
+    scope_missing: bool,
     /// Drop the connection after the next batch lands.
     drop_response: bool,
     /// Before the next batch lands, another writer's move of the same message
@@ -320,6 +332,7 @@ impl Mock {
             uploads: 0,
             apply_status: None,
             bare_refusals: 0,
+            scope_missing: false,
             drop_response: false,
             overwrite_next: None,
             fail_status: None,
@@ -1621,6 +1634,44 @@ async fn bare_400s_keep_the_change_queued() {
                 .any(|event| matches!(event, Event::WriteRejected { .. })),
             "{events:?}"
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_missing_scope_asks_for_a_sign_in_and_keeps_the_change() {
+    with_timeout(async {
+        let mut live = live().await;
+        live.worker.sync_records().await.expect("the first sync");
+        let logical = live.fixture.messages[0].0.clone();
+        live.worker
+            .submit(&logical, &comail::Change::move_to(trash()))
+            .expect("submit");
+        live.mock.set(|state| state.scope_missing = true);
+
+        // The grant predates a scope the write needs: the user signs in
+        // again; nothing is reported and the change waits.
+        assert!(matches!(
+            live.worker.push_pending().await,
+            Err(Failure::SignInAgain)
+        ));
+        assert_eq!(live.worker.counts().unwrap().pending, 1);
+        assert!(listed(&live.worker, &trash(), &logical));
+        let events = drain(&mut live.events);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::WriteRejected { .. } | Event::Fault(_))),
+            "{events:?}"
+        );
+
+        // Signed in again, it lands.
+        live.worker
+            .push_pending()
+            .await
+            .expect("it lands after the sign-in");
+        assert_eq!(live.worker.counts().unwrap().pending, 0);
+        assert!(listed(&live.worker, &trash(), &logical));
     })
     .await;
 }
