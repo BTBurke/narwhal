@@ -18,19 +18,20 @@
 set -euo pipefail
 
 version=${1:?usage: release-check.sh VERSION (e.g. 0.1.0-alpha.2, no v)}
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
-    || { echo "release-check: $version is not like 0.1.0-alpha.2 (no v)" >&2; exit 2; }
 cd "$(dirname "$0")/.."
-repo=BTBurke/narwhal
+# shellcheck source=scripts/lib/github.sh
+source scripts/lib/github.sh
+[[ "$version" =~ $version_pattern ]] \
+    || { echo "release-check: $version is not like 0.1.0-alpha.2 (no v)" >&2; exit 2; }
+repo=$gh_repo
 max_wait=${RELEASE_MAX_WAIT:-18000}
 
 # A published or tagged version is spent.
-if curl -fsS -o /dev/null --max-time 20 "https://narwhal.at/download/v$version/release.json" 2>/dev/null; then
+if version_published "$version"; then
     echo "release-check: v$version is already published; pick a new version" >&2; exit 1
 fi
 
-GH_TOKEN=$(secrets decrypt narwhal/github-token)
-export GH_TOKEN
+gh_login
 if gh api "repos/$repo/git/ref/tags/v$version" >/dev/null 2>&1; then
     echo "release-check: v$version is already tagged on GitHub; untag it first (just release-untag $version)" >&2; exit 1
 fi

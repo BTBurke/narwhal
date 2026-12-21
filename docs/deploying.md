@@ -81,26 +81,33 @@ Release builds compile in `NARWHAL_DEFAULT_SERVER=https://mail.narwhal.at` and
 mail.
 
 The repository lives on tangled; **nothing for testers points at GitHub**. GitHub is only a build
-farm: Actions in a public mirror, `github.com/BTBurke/narwhal` (issues off). The sprite pushes to
-both remotes (`github` uses a deploy key for that one repo, SSH alias `github-narwhal`):
+farm: Actions in a public mirror, `github.com/BTBurke/narwhal` (issues off).
 
-- `just mirror` pushes `main` to the mirror. devkit's jj also syncs the `bug` issues there as
-  hidden `refs/bugs/*` (they are public on tangled anyway).
-- `just publish 0.1.0-alpha.1` mirrors, tags `main` as `v0.1.0-alpha.1` on both remotes, and the tag
-  runs `.github/workflows/release.yml`: Linux, macOS and Windows build in parallel and a GitHub
-  prerelease gets the packages and `SHA256SUMS`. All three must build: most alpha testers are on
-  macOS. GitHub's Apple Silicon runners are sometimes out of capacity, and the macOS job then fails
-  without starting ("not acquired by Runner"). `.github/workflows/retry-stranded.yml` handles that:
-  when a release run fails, it re-runs the jobs that never got a runner (never a real build
-  failure), waits, and checks again, up to 8 rounds. `just sync-release vX` waits up to 3 hours, and
-  can be run again after that. Running the workflow by hand builds the packages as workflow
-  artifacts only.
-- `just publish` then runs `scripts/sync-release.sh vX`: it waits for the release's `SHA256SUMS`,
-  fetches every file it names, checks and signs them (`scripts/sign-release.sh`, see "Updates"), and
-  rsyncs them to the VPS as `narwhal.at/download/vX/`, then moves `download/LATEST` and the
-  `download/latest` link to it. Older releases stay, and a file already there is never replaced. If
-  the wait is cut short, `just sync-release vX` finishes it.
-- Before it, put the release's changelog page in `releases/changelogs`, if it has one, and check
+**Releases run only on a machine with the YubiKey** (the desktop or the laptop), never the sprite,
+inside the devenv shell. Every step that needs a credential runs under `secrets exec`, so one PIN and
+touch covers it; the GitHub token is `narwhal/github-token` in the vault (`scripts/lib/github.sh`).
+Start with `jj git fetch`, so the steps see tangled's latest `main`. A version is only spent when it is
+published; checking and tagging can be redone.
+
+- `just mirror` pushes tangled's `main` (`main@origin`, never a local main ahead of it) to the
+  mirror over HTTPS. It only moves GitHub's `main` forward.
+- **1. `just release-check 0.1.0-alpha.2`** mirrors, then runs `.github/workflows/release.yml` by
+  hand with that version: Linux, macOS and Windows build in parallel as the run's artifacts, already
+  named and versioned as the release, in a run named `0.1.0-alpha.2 @ <commit>`. It follows the run
+  to the end. Run it again after any change; the same version on a new commit is fine. All three must
+  build: most alpha testers are on macOS. GitHub's Apple Silicon runners are sometimes out of
+  capacity, and the macOS job then fails without starting ("not acquired by Runner");
+  `.github/workflows/retry-stranded.yml` re-runs jobs that never got a runner (never a real build
+  failure), up to 8 rounds, and `release-check` keeps following through those attempts.
+- **2. `just release-tag 0.1.0-alpha.2`** refuses unless step 1 succeeded for tangled's current
+  `main`, then tags that commit `v0.1.0-alpha.2` on tangled and GitHub. The tag's run builds nothing:
+  it copies step 1's packages into a **draft** GitHub release with `SHA256SUMS`, so what ships is
+  exactly what was checked. Drafts aren't public. `just release-untag 0.1.0-alpha.2` deletes the draft
+  and the tag (refused once the version is published), to fix something and tag again.
+- **3. Publishing** (signing, narwhal.at, `LATEST`) moves to `just release-publish` with Cloudflare
+  (issue 4698db8). Until it exists, a draft can't be published: `scripts/sync-release.sh` reads public
+  GitHub releases only.
+- Before step 2, put the release's changelog page in `releases/changelogs`, if it has one, and check
   `releases/minimum` (`releases/README.md`).
 
 | Platform | Package | Built on | Notes |

@@ -50,18 +50,13 @@ mirror:
 release-check VERSION:
     {{in_shell}} secrets exec -- scripts/release-check.sh {{VERSION}}
 
-# Tag main as vVERSION (e.g. 0.1.0-alpha.1), build it on GitHub, serve it from narwhal.at
-publish VERSION: mirror
-    #!/usr/bin/env bash
-    set -euo pipefail
-    [[ "{{VERSION}}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
-        || { echo "publish: VERSION looks like 0.1.0-alpha.1, without the v" >&2; exit 1; }
-    grep -q "^{{VERSION}} " releases/changelogs || echo "publish: no changelog for {{VERSION}} in releases/changelogs" >&2
-    git tag "v{{VERSION}}" main
-    git push origin "v{{VERSION}}"
-    git push github "v{{VERSION}}"
-    echo "publish: building at https://github.com/BTBurke/narwhal/actions"
-    scripts/sync-release.sh "v{{VERSION}}"
+# Release step 2: tag the checked commit; GitHub drafts a release from the check's packages
+release-tag VERSION:
+    {{in_shell}} secrets exec -- scripts/release-tag.sh {{VERSION}}
+
+# Take back release-tag (draft and tag) before the version is published
+release-untag VERSION:
+    {{in_shell}} secrets exec -- scripts/release-untag.sh {{VERSION}}
 
 # Copy a built release (vX) from the GitHub mirror to narwhal.at/download
 sync-release TAG *ARGS:

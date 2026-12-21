@@ -1,10 +1,13 @@
 # Unsigned alpha builds of the app (docs/deploying.md, "The app").
 #
-# A `v*` tag (pushed by `just publish`) builds Linux, macOS and Windows and
-# publishes a GitHub prerelease with SHA256SUMS. Running the workflow by hand
-# builds the same packages as workflow artifacts without a release; with a
-# `version` input (`just release-check VERSION`) they are named and versioned
-# as that release would be, so a later step can ship exactly these files.
+# Running the workflow by hand builds Linux, macOS and Windows as workflow
+# artifacts. With a `version` input (`just release-check VERSION`) they are
+# named and versioned as that release, and the run is named "VERSION @ commit".
+#
+# A `v*` tag (`just release-tag VERSION`) builds nothing: it copies the
+# packages of the successful check for that version and commit into a draft
+# GitHub release with SHA256SUMS, so the files shipped are the files checked.
+# Publishing (signing, narwhal.at) happens off GitHub (docs/deploying.md).
 #
 # This repository is a mirror: the source of truth is tangled.org/rtw.run/narwhal.
 name: release
@@ -36,6 +39,7 @@ env:
 
 jobs:
   version:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -158,26 +162,48 @@ jobs:
           path: dist/*
 
   release:
-    # Every platform must have built. When GitHub has no macOS runner to spare
-    # (a queued job fails without starting), re-run the failed jobs.
-    needs: [version, linux, macos, windows]
+    # A tag ships the packages its release check built; it never rebuilds.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
+      - name: Find the release check
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          title="$version @ $GITHUB_SHA"
+          run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --event workflow_dispatch \
+                  --commit "$GITHUB_SHA" --status success --limit 50 --json databaseId,displayTitle \
+                  --jq "map(select(.displayTitle == \"$title\")) | .[0].databaseId // empty")
+          if [ -z "$run" ]; then
+            echo "::error::no successful release check '$title'; run just release-check $version first"; exit 1
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
+          run-id: ${{ steps.check.outputs.run }}
+          github-token: ${{ github.token }}
           path: dist
           merge-multiple: true
       - name: Checksums
         working-directory: dist
-        run: sha256sum -- * > SHA256SUMS && cat SHA256SUMS
-      - name: Publish
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          for f in "narwhal-$VERSION-linux-x86_64.tar.gz" "narwhal-$VERSION-macos-arm64.dmg" "narwhal-$VERSION-windows-x86_64.zip"; do
+            [ -f "$f" ] || { echo "::error::the check's packages have no $f"; ls -l; exit 1; }
+          done
+          sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --prerelease --title "Narwhal $GITHUB_REF_NAME" \
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --prerelease \
+            --verify-tag --title "Narwhal $GITHUB_REF_NAME" \
             --notes-file scripts/package/release-notes.md
