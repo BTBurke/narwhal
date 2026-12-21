@@ -34,13 +34,16 @@ echo "release-tag: tagging ${commit:0:12} as $tag (check: https://github.com/$gh
 
 # Tangled first: it is the source of truth, and a tag only GitHub has would be
 # a release tangled doesn't know about.
-if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-    [ "$(git rev-parse "$tag^{commit}")" = "$commit" ] \
-        || { echo "release-tag: a local $tag names another commit; delete it (git tag -d $tag)" >&2; exit 1; }
+# A jj tag (lightweight); in this colocated repo it is also git's refs/tags/$tag,
+# which is what the GitHub push below sends.
+here=$(jj log -r "tags(exact:$tag)" --no-graph -T commit_id 2>/dev/null || true)
+if [ -n "$here" ]; then
+    [ "$here" = "$commit" ] \
+        || { echo "release-tag: a local $tag names another commit; delete it (jj tag delete $tag)" >&2; exit 1; }
 else
-    git tag -a "$tag" -m "Narwhal $tag" "$commit"
+    jj tag set "$tag" -r "$commit" >/dev/null
 fi
-git push --quiet origin "refs/tags/$tag" \
+jj git push --remote origin --tag "exact:$tag" >/dev/null 2>&1 \
     || { echo "release-tag: could not push $tag to tangled; nothing pushed to GitHub (the local tag stays)" >&2; exit 1; }
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 git_gh push --quiet "$gh_url" "refs/tags/$tag"

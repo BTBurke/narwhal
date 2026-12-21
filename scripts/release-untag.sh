@@ -31,13 +31,17 @@ if gh api "repos/$gh_repo/git/ref/tags/$tag" >/dev/null 2>&1; then
     gh api -X DELETE "repos/$gh_repo/git/refs/tags/$tag"
     echo "release-untag: deleted $tag on GitHub"
 fi
-if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
-    git push --quiet origin ":refs/tags/$tag"
-    echo "release-untag: deleted $tag on tangled"
+# Tangled and the local tag together: deleting the jj tag and pushing it
+# deletes it on tangled. The fetch picks up a tag made on another machine.
+jj git fetch --remote origin >/dev/null 2>&1 \
+    || echo "release-untag: warning: could not fetch from tangled" >&2
+if [ -n "$(jj tag list --all "exact:$tag" 2>/dev/null)" ]; then
+    jj tag delete "exact:$tag" >/dev/null
+    if jj git push --remote origin --tag "exact:$tag" >/dev/null 2>&1; then
+        echo "release-untag: deleted $tag here and on tangled"
+    else
+        echo "release-untag: deleted the local $tag, but could not push that to tangled (run: jj git push --remote origin --tag $tag)" >&2
+    fi
 else
-    echo "release-untag: $tag isn't on tangled (or tangled can't be reached: check with git ls-remote --tags origin)" >&2
-fi
-if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-    git tag -d "$tag" >/dev/null
-    echo "release-untag: deleted the local $tag"
+    echo "release-untag: no $tag here or on tangled"
 fi
