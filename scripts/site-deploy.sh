@@ -30,23 +30,38 @@ if [ -z "$site" ]; then
 fi
 [ -n "$site" ] || { echo "site-deploy: deployed, but found no address to check" >&2; exit 1; }
 
-sleep 3
-fail=0
-ok() { echo "site-deploy: $*"; }
-bad() { echo "site-deploy: $*" >&2; fail=1; }
-if cmp -s <(curl -fsS --max-time 20 "$site/install.sh") scripts/install.sh; then
-    ok "$site/install.sh matches scripts/install.sh"
-else
-    bad "$site/install.sh does NOT match scripts/install.sh"
-fi
-if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$site/docs/")" = 200 ]; then
-    ok "$site/docs/ is served"
-else
-    bad "$site/docs/ is not served"
-fi
+# A new version takes a moment to be served everywhere (the first deploy's
+# workers.dev address longest): check until it all passes, for up to a minute.
+check() {
+    fail=0
+    report=()
+    if cmp -s <(curl -fsS --max-time 20 "$site/install.sh" 2>/dev/null) scripts/install.sh; then
+        report+=("ok: $site/install.sh matches scripts/install.sh")
+    else
+        report+=("FAILED: $site/install.sh does not match scripts/install.sh"); fail=1
+    fi
+    if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$site/docs/")" = 200 ]; then
+        report+=("ok: $site/docs/ is served")
+    else
+        report+=("FAILED: $site/docs/ is not served"); fail=1
+    fi
+    if [ -n "$want_latest" ]; then
+        got=$(curl -fsS --max-time 20 "$site/download/LATEST" 2>/dev/null | tr -d '[:space:]')
+        if [ "$got" = "$want_latest" ]; then
+            report+=("ok: $site/download/LATEST is $got")
+        else
+            report+=("FAILED: $site/download/LATEST says '$got', R2 has '$want_latest'"); fail=1
+        fi
+    fi
+}
+want_latest=""
 if r2_has download/LATEST; then
-    want=$(wr r2 object get "$r2_bucket/download/LATEST" --remote --pipe 2>/dev/null | tr -d '[:space:]')
-    got=$(curl -fsS --max-time 20 "$site/download/LATEST" | tr -d '[:space:]')
-    if [ "$got" = "$want" ]; then ok "$site/download/LATEST is $got"; else bad "$site/download/LATEST says '$got', R2 has '$want'"; fi
+    want_latest=$(wr r2 object get "$r2_bucket/download/LATEST" --remote --pipe 2>/dev/null | tr -d '[:space:]')
 fi
-exit $fail
+for _ in $(seq 1 12); do
+    check
+    [ $fail = 0 ] && break
+    sleep 5
+done
+printf 'site-deploy: %s\n' "${report[@]}"
+exit "$fail"
