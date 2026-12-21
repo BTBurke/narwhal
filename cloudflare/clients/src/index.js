@@ -7,8 +7,10 @@
 //
 // It holds per install only the hostname, the public key, the machine name and
 // OS, and when it registered: no DIDs, no tokens, no mail. It fetches nothing a
-// request names. It logs method, path, status and time, never query strings
-// (codes), headers or bodies.
+// request names. It logs method, path, status, time and Cloudflare's ray id
+// (the request id Cloudflare assigns, which the app logs too, so a report can
+// be matched with this line), never query strings (codes), other headers or
+// bodies.
 //
 // The default export is the only export: workerd takes every named export of
 // the main module for an entrypoint and won't start with any other kind.
@@ -31,6 +33,9 @@ export default {
   async fetch(request, env) {
     const started = Date.now();
     const path = new URL(request.url).pathname;
+    // Cloudflare's id for this request: not user data. Bounded, since in
+    // tests (and in theory) the header is whatever the client sent.
+    const ray = (request.headers.get("cf-ray") ?? "").slice(0, 64) || undefined;
     let response;
     try {
       response = await route(request, env);
@@ -39,12 +44,12 @@ export default {
         response = text(`${e.message}\n`, e.status);
       } else {
         // The name only: a message could quote something a client sent.
-        console.error(JSON.stringify({ error: e?.name ?? "Error", method: request.method, path }));
+        console.error(JSON.stringify({ error: e?.name ?? "Error", method: request.method, path, ray }));
         response = text("Internal error\n", 500);
       }
     }
     console.log(
-      JSON.stringify({ method: request.method, path, status: response.status, ms: Date.now() - started }),
+      JSON.stringify({ method: request.method, path, status: response.status, ms: Date.now() - started, ray }),
     );
     return response;
   },
@@ -113,7 +118,7 @@ async function registration(request, env, url) {
   // A hostname is never given out twice, even after its install is removed:
   // the PDS may remember consent for a client id.
   for (let attempt = 0; attempt < 5; attempt++) {
-    hostname = `${makeLabel(machine, os, randomSuffix())}.${env.INSTALL_DOMAIN}`;
+    hostname = `${makeLabel(randomSuffix())}.${env.INSTALL_DOMAIN}`;
     const { meta } = await env.DB.prepare(
       `INSERT INTO installs (hostname, kid, jwk, machine, os, created_at)
        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,

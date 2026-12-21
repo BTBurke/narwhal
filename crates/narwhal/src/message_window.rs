@@ -271,6 +271,8 @@ pub(crate) fn is_app_command(cmd: Cmd) -> bool {
             | ConnectionDetails
             | SignIn
             | SignOut
+            | ForgetComputer
+            | SignInAgain
             | SwitchAccount
             | SendReport
             | ReloadConfig

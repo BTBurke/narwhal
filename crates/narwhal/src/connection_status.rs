@@ -362,7 +362,7 @@ impl ConnectionStatus {
     }
 
     /// The rows of the connection details popover.
-    pub fn details(&self, now: Instant, server_url: Option<&str>) -> Vec<Detail> {
+    pub fn details(&self, now: Instant, install: Option<&str>) -> Vec<Detail> {
         let connection = match self.connection() {
             ConnectionState::Live => ConnectionState::Live.label().to_owned(),
             ConnectionState::Polling => {
@@ -402,8 +402,8 @@ impl ConnectionStatus {
                 value: sync,
             },
             Detail {
-                label: "Server",
-                value: server_url.unwrap_or("—").to_owned(),
+                label: "This computer",
+                value: install.unwrap_or("—").to_owned(),
             },
             Detail {
                 label: "Revision",
@@ -666,7 +666,7 @@ mod tests {
     }
 
     #[test]
-    fn details_show_server_rev_pending_last_error_and_retry() {
+    fn details_show_install_rev_pending_last_error_and_retry() {
         let t = now();
         let mut status = signed_in();
         status.apply(&Event::Connected, t);
@@ -678,7 +678,7 @@ mod tests {
             t,
         );
         status.apply(&Event::PendingChanged { pending: 2 }, t);
-        let details = status.details(t, Some("https://mail.example"));
+        let details = status.details(t, Some("client-abcdabcdabcd.narwhal.at"));
         let value = |label: &str| {
             details
                 .iter()
@@ -688,7 +688,7 @@ mod tests {
         };
         assert_eq!(value("Account"), "Signed in");
         assert_eq!(value("Connection"), "Offline · retry in 12 s");
-        assert_eq!(value("Server"), "https://mail.example");
+        assert_eq!(value("This computer"), "client-abcdabcdabcd.narwhal.at");
         assert_eq!(value("Revision"), "—");
         assert_eq!(value("Pending writes"), "2");
         assert_eq!(value("Last error"), "HTTP 503");

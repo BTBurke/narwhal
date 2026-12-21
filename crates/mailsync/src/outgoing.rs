@@ -193,7 +193,10 @@ impl Worker {
         message: &OutgoingMessage,
         raw: Vec<u8>,
     ) -> Result<Result<String, Fault>, Failure> {
-        let url = format!("{}/xrpc/com.atproto.repo.uploadBlob", self.sign_in.server());
+        let url = format!(
+            "{}/xrpc/com.atproto.repo.uploadBlob",
+            self.sign_in.pds().unwrap_or_default()
+        );
         let response = self.sign_in.upload(&url, MESSAGE_MIME, raw).await;
         let answer = answer("the upload", response)?;
         Ok(self.retry_or(message, answer)?.map(|body| {

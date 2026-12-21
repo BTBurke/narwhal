@@ -18,6 +18,8 @@ use gpui_kit::component::{h_flex, v_flex, window_paddings};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use signin::Progress;
+
 use crate::account_dialog::{Action, DialogButton, Onboarding, PrimaryButton, sentence};
 use crate::assets::SIGN_IN_WORDMARK;
 use crate::band::Band;
@@ -73,7 +75,7 @@ impl Shell {
     /// mailbox for a moment.
     fn sign_in_screen_wanted(&self) -> bool {
         self.welcome_wanted()
-            || matches!(&self.onboarding, Some(step) if !matches!(step, Onboarding::Unavailable { .. }))
+            || matches!(&self.onboarding, Some(step) if !matches!(step, Onboarding::Unavailable { .. } | Onboarding::SignInAgain { .. }))
             || (self.sign_in.is_some() && self.account_busy && self.account.is_none())
     }
 
@@ -131,22 +133,34 @@ impl Shell {
             // While the browser is open: say so; the button starts over.
             let waiting = self.sign_in_cancel.is_some();
             let submit: Action = |this, window, cx| this.welcome_submit(window, cx);
-            let (headline, line, caption) = if waiting {
-                (
-                    "Finish in your browser",
-                    "Waiting for you to approve the sign-in there…",
-                    "Start over",
-                )
+            // Before the browser opens there are a few seconds of network:
+            // say what is happening, in plain words.
+            let (headline, line, caption, busy): (&str, SharedString, &str, bool) = if waiting {
+                match &self.sign_in_progress {
+                    Some(Progress::WaitingForBrowser) => (
+                        "Finish in your browser",
+                        "Waiting for you to approve the sign-in there…".into(),
+                        "Start over",
+                        false,
+                    ),
+                    step => (
+                        "Signing you in",
+                        progress_line(step.as_ref()),
+                        "Start over",
+                        true,
+                    ),
+                }
             } else {
                 (
                     "You’ve got mail",
-                    "Sign in with your Atmosphere account",
+                    "Sign in with your Atmosphere account".into(),
                     "Sign in",
+                    false,
                 )
             };
             return Some(Step {
                 headline: headline.into(),
-                line: line.into(),
+                line,
                 error: self.welcome_error.clone(),
                 field: Some((handle, "Your Atmosphere handle")),
                 primary: Some(("welcome-sign-in", caption, Some(submit))),
@@ -154,8 +168,8 @@ impl Shell {
                 secondary: Some(("welcome-not-now", "Not now", |this, window, cx| {
                     this.welcome_dismiss(window, cx)
                 })),
-                pose: Pose::WAITING,
-                busy: false,
+                pose: if busy { Pose::LOOKING } else { Pose::WAITING },
+                busy,
             });
         };
         let copy = onboarding.copy();
@@ -163,9 +177,9 @@ impl Shell {
             Onboarding::Looking { .. } => (Pose::LOOKING, true, false),
             Onboarding::Found { .. } => (Pose::FOUND, false, true),
             Onboarding::Failed { .. } => (Pose::WAITING, false, false),
-            Onboarding::Missing { .. } | Onboarding::Unavailable { .. } => {
-                (Pose::NO_MAIL, false, false)
-            }
+            Onboarding::Missing { .. }
+            | Onboarding::Unavailable { .. }
+            | Onboarding::SignInAgain { .. } => (Pose::NO_MAIL, false, false),
         };
         let field = found.then(|| {
             (
@@ -524,7 +538,7 @@ impl Shell {
         };
         let signed = signin::SignedIn {
             did: "did:plc:preview".into(),
-            server: String::new(),
+            pds: String::new(),
         };
         self.onboarding = match step.as_str() {
             "looking" => Some(Onboarding::Looking { signed }),
@@ -547,5 +561,22 @@ impl Shell {
             }
             _ => None,
         };
+    }
+}
+
+/// What the sign-in screen says while a sign-in is on its way to the browser.
+pub(crate) fn progress_line(step: Option<&Progress>) -> SharedString {
+    match step {
+        Some(Progress::SettingUp) => "Getting this computer ready…".into(),
+        None | Some(Progress::FindingAccount) => "Looking up your account…".into(),
+        Some(Progress::Contacting) => "Contacting your account host…".into(),
+        Some(Progress::OpeningBrowser { host }) if !host.is_empty() => {
+            format!("Sending you to {host} to sign in…").into()
+        }
+        Some(Progress::OpeningBrowser { .. }) => {
+            "Sending you to your account host to sign in…".into()
+        }
+        Some(Progress::Finishing) => "Finishing up…".into(),
+        Some(_) => "Signing you in…".into(),
     }
 }

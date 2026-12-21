@@ -1,9 +1,12 @@
 //! The signed-in comail account, if this launch has one.
 //!
-//! `MAIL_SERVER_URL` (or the build's default, [`crate::build_info`]) names
-//! the sign-in server. When there is none, or it has no stored `default`
-//! session, there is no account and the app runs on synthetic mail exactly as
-//! before (`docs/local-store.md`, "Launch").
+//! `NARWHAL_INSTALLS` (or the build's default, [`crate::build_info`]) names
+//! the install service the app signs in through. When there is none the app
+//! runs on synthetic mail exactly as before (`docs/local-store.md`, "Launch").
+//!
+//! The stored sign-in is found from its summary alone, so a launch never
+//! opens the keyring: that waits until a request needs a token, or the user
+//! presses Sign in (`docs/signing-in.md`, "The keyring").
 //!
 //! The app opens the account's [`mailcache::Cache`] on its own read
 //! connection and projects the warm store into the [`MailStore`] before the
@@ -35,28 +38,48 @@ const DEFAULT_ACCOUNT: &str = "default";
 /// Where the sign-in is kept when `MAIL_SIGNIN_STORE` doesn't say: the OS
 /// keyring, which macOS and Windows always have.
 #[cfg(not(target_os = "linux"))]
-fn default_storage(_: &Path) -> Arc<dyn Storage> {
-    Arc::new(KeyringStorage::new())
+fn default_storage(_: &Path, marker: PathBuf) -> Arc<dyn Storage> {
+    Arc::new(KeyringStorage::new(marker))
 }
 
 /// Where the sign-in is kept when `MAIL_SIGNIN_STORE` doesn't say: the
 /// keyring, or a private file on a desktop without one.
 #[cfg(target_os = "linux")]
-fn default_storage(accounts_dir: &Path) -> Arc<dyn Storage> {
+fn default_storage(accounts_dir: &Path, marker: PathBuf) -> Arc<dyn Storage> {
     let file = FileStorage::new(accounts_dir);
     if keep_in_file(&file, crate::linux_desktop::has_keyring) {
         info!("the sign-in is kept in a file, not a keyring");
         Arc::new(file)
     } else {
-        Arc::new(KeyringStorage::new())
+        Arc::new(KeyringStorage::new(marker))
     }
 }
 
-/// A sign-in already in the file stays there, so a keyring installed later
-/// doesn't sign the user out; signing out and in again moves it.
+/// Secrets already in the file stay there, so a keyring installed later
+/// doesn't sign the user out. Asking D-Bus whether there is a keyring opens
+/// nothing, so it brings up no prompt.
 #[cfg(target_os = "linux")]
 fn keep_in_file(file: &FileStorage, has_keyring: impl FnOnce() -> bool) -> bool {
-    file.holds(DEFAULT_ACCOUNT) || !has_keyring()
+    file.holds() || !has_keyring()
+}
+
+/// Run `future` to the end on a runtime of its own, for the app's
+/// background threads.
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> Option<T> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    Some(runtime.block_on(future))
+}
+
+/// What a running sign-in tells the app, in order.
+#[derive(Debug)]
+pub enum SignInUpdate {
+    /// A step began.
+    Progress(signin::Progress),
+    /// Open this URL in the browser.
+    Open(String),
 }
 
 /// What the worker thread tells the app.
@@ -74,9 +97,10 @@ pub enum AccountEvent {
     Identity(crate::identity::Identity),
 }
 
-/// The sign-in server this launch uses ([`crate::build_info::server_url`]). With one, the
-/// app shows comail mail (or an empty mailbox until someone signs in);
-/// without one it runs on synthetic mail.
+/// The install service this launch signs in through
+/// ([`crate::build_info::installs`]). With one, the app shows comail mail (or
+/// the sign-in screen until someone signs in); without one it runs on
+/// synthetic mail.
 pub struct Config {
     sign_in: Arc<SignIn>,
     accounts_dir: PathBuf,
@@ -85,18 +109,20 @@ pub struct Config {
 impl Config {
     /// The configuration from the environment, or `None` for synthetic mail.
     pub fn from_env() -> Option<Config> {
-        let server = crate::build_info::server_url()?;
+        let installs = crate::build_info::installs()?;
         // The app already links rustls; install its provider before any HTTP
         // client (the sign-in client builds one below).
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let accounts_dir = accounts_dir()?;
+        let home = places::home()?;
+        let accounts_dir = home.accounts();
+        let marker = home.data().join("keyring.json");
         let storage: Arc<dyn Storage> = match std::env::var("MAIL_SIGNIN_STORE") {
             Ok(value) if value.eq_ignore_ascii_case("file") => {
                 Arc::new(FileStorage::new(&accounts_dir))
             }
             Ok(value) if value.is_empty() || value.eq_ignore_ascii_case("keyring") => {
-                Arc::new(KeyringStorage::new())
+                Arc::new(KeyringStorage::new(marker))
             }
             Ok(_) => {
                 warn!("MAIL_SIGNIN_STORE must be `keyring` or `file`");
@@ -104,30 +130,28 @@ impl Config {
             }
             // A home of its own (a dev build, NARWHAL_HOME) never shares the
             // keyring with the installed app.
-            Err(_) if places::home().is_some_and(places::Home::secrets_in_files) => {
-                Arc::new(FileStorage::new(&accounts_dir))
-            }
-            Err(_) => default_storage(&accounts_dir),
+            Err(_) if home.secrets_in_files() => Arc::new(FileStorage::new(&accounts_dir)),
+            Err(_) => default_storage(&accounts_dir, marker),
         };
-        match SignIn::new(server, storage) {
+        match SignIn::new(installs, storage) {
             Ok(sign_in) => Some(Config {
                 sign_in: Arc::new(sign_in),
                 accounts_dir,
             }),
             Err(error) => {
-                error!(error = %error, "could not use the sign-in server");
+                error!(error = %error, "could not use the install service");
                 None
             }
         }
     }
 
-    /// The sign-in server this launch talks to.
-    pub fn server_url(&self) -> &str {
-        self.sign_in.server()
+    /// This install's hostname at the service, once it has registered.
+    pub fn install_host(&self) -> Option<String> {
+        self.sign_in.install_host()
     }
 
-    /// The stored sign-in, if there is one, without opening its store. No
-    /// network I/O.
+    /// The stored sign-in, if there is one, without opening its store or the
+    /// keyring. No network I/O.
     pub fn restore_signed(&self) -> Option<SignedIn> {
         match self.sign_in.restore(DEFAULT_ACCOUNT) {
             Ok(Some(signed)) => {
@@ -145,14 +169,14 @@ impl Config {
         }
     }
 
-    /// Sign `handle` in on a background thread. The authorization URL arrives
-    /// on `urls` (the app opens it in the browser); the result is sent on
+    /// Sign `handle` in on a background thread. Each step, and then the URL
+    /// to open in the browser, arrive on `updates`; the result is sent on
     /// `done`, as a short safe reason on failure. Dropping the sender of
     /// `cancelled` stops it (its loopback listener closes).
     pub fn sign_in(
         &self,
         handle: String,
-        urls: mpsc::UnboundedSender<String>,
+        updates: mpsc::UnboundedSender<SignInUpdate>,
         done: oneshot::Sender<Result<SignedIn, String>>,
         cancelled: oneshot::Receiver<()>,
     ) {
@@ -166,12 +190,18 @@ impl Config {
                     .build()
                 {
                     Ok(runtime) => runtime.block_on(async move {
-                        let signing_in =
-                            sign_in.sign_in(DEFAULT_ACCOUNT, &handle, move |authorize| {
-                                info!("sign-in browser opened");
-                                let _ = urls.send(authorize.url.clone());
+                        let steps = updates.clone();
+                        let signing_in = sign_in.sign_in(
+                            DEFAULT_ACCOUNT,
+                            &handle,
+                            move |step| {
+                                let _ = steps.send(SignInUpdate::Progress(step));
+                            },
+                            move |authorize| {
+                                let _ = updates.send(SignInUpdate::Open(authorize.url.clone()));
                                 Ok(())
-                            });
+                            },
+                        );
                         // The sender is dropped (or sent) when the app starts
                         // another sign-in: stop waiting for the browser.
                         tokio::select! {
@@ -190,6 +220,29 @@ impl Config {
             });
         if let Err(_error) = spawned {
             error!("the sign-in thread could not start");
+        }
+    }
+
+    /// Look `subject` up in the background, so signing it in again opens
+    /// the browser at once ([`SignIn::look_up`]). Failures only log: the
+    /// sign-in itself looks it up again and says what went wrong.
+    pub fn look_up(&self, subject: String) {
+        let sign_in = Arc::clone(&self.sign_in);
+        let spawned = std::thread::Builder::new()
+            .name("look-up".into())
+            .spawn(move || {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                if let Err(error) = runtime.block_on(sign_in.look_up(&subject)) {
+                    warn!(error = %error, "looking the account up ahead failed");
+                }
+            });
+        if spawned.is_err() {
+            warn!("the look-up thread could not start");
         }
     }
 
@@ -279,9 +332,7 @@ impl Config {
         let spawned = std::thread::Builder::new()
             .name("forget".into())
             .spawn(move || {
-                let mut result = sign_in
-                    .sign_out(DEFAULT_ACCOUNT)
-                    .map_err(|error| format!("could not forget the sign-in: {error}"));
+                let mut result = forget_sign_in(&sign_in);
                 if delete_store && result.is_ok() {
                     result = match std::fs::remove_dir_all(&dir) {
                         Ok(()) => Ok(()),
@@ -321,6 +372,30 @@ impl Config {
             // Last launch's, until the worker fetches it again.
             identity: crate::identity::load(&dir),
         })
+    }
+
+    /// "Forget this computer" on a background thread: every session revoked,
+    /// the install removed from the service, its secrets deleted. `done`
+    /// gets the hostname it had, if it had registered.
+    pub fn forget_computer(&self, done: oneshot::Sender<Result<Option<String>, String>>) {
+        let sign_in = Arc::clone(&self.sign_in);
+        let spawned = std::thread::Builder::new()
+            .name("forget-computer".into())
+            .spawn(move || {
+                let host = sign_in.install_host();
+                let result = block_on(sign_in.forget_install())
+                    .ok_or_else(|| "it could not start".to_owned())
+                    .and_then(|result| result.map_err(|error| error.to_string()))
+                    .map(|()| host);
+                match &result {
+                    Ok(host) => info!(install = ?host, "this computer is forgotten"),
+                    Err(reason) => error!(reason = %reason, "could not forget this computer"),
+                }
+                let _ = done.send(result);
+            });
+        if spawned.is_err() {
+            error!("the forget thread could not start");
+        }
     }
 
     /// Sign out: stop `session`'s worker, forget the stored sign-in and
@@ -367,9 +442,7 @@ impl Config {
                 }
                 let mut result = Ok(());
                 if forget_sign_in {
-                    result = sign_in
-                        .sign_out(DEFAULT_ACCOUNT)
-                        .map_err(|error| format!("could not forget the sign-in: {error}"));
+                    result = self::forget_sign_in(&sign_in);
                 }
                 if delete_store && result.is_ok() {
                     result = match std::fs::remove_dir_all(&dir) {
@@ -389,6 +462,13 @@ impl Config {
             error!("the sign-out thread could not start");
         }
     }
+}
+
+/// Revoke the stored sign-in at the PDS and forget it.
+fn forget_sign_in(sign_in: &SignIn) -> Result<(), String> {
+    block_on(sign_in.sign_out(DEFAULT_ACCOUNT))
+        .ok_or_else(|| "the sign-out could not start".to_owned())?
+        .map_err(|error| format!("could not forget the sign-in: {error}"))
 }
 
 /// Where the added-account record lives, inside the account's folder.
@@ -523,6 +603,7 @@ impl Account {
         let (stop, stopped) = oneshot::channel::<()>();
         let thread_events = events.clone();
         let did = signed.did.clone();
+        let signed_did = did.clone();
         let report_sign_in = Arc::clone(&sign_in);
         info!(did = %did, sync, "sync worker thread starting");
         let spawned = std::thread::Builder::new()
@@ -566,6 +647,7 @@ impl Account {
         };
         Session {
             sign_in: report_sign_in,
+            did: signed_did,
             cache,
             projection,
             owner,
@@ -583,6 +665,7 @@ pub struct Session {
     /// The same client the worker uses: a report goes with this device's
     /// session.
     sign_in: Arc<SignIn>,
+    did: String,
     cache: Cache,
     projection: Projection,
     owner: OwnerState,
@@ -602,6 +685,16 @@ impl Session {
         self.changes = None;
         // Dropping the old one stops the worker.
         self.stop = oneshot::channel().0;
+    }
+
+    /// Who to sign in as when the session lapses: the handle if known (the
+    /// consent page shows it), else the DID.
+    pub fn sign_in_subject(&self) -> String {
+        self.identity
+            .as_ref()
+            .and_then(|identity| identity.profile.handle.clone())
+            .filter(|handle| !handle.is_empty())
+            .unwrap_or_else(|| self.did.clone())
     }
 
     /// The account's handle, name and avatar, once known.
@@ -875,15 +968,13 @@ impl Session {
     pub(crate) fn for_test(cache: Cache) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let sign_in = Arc::new(
-            SignIn::new(
-                "https://mail.example.com",
-                Arc::new(signin::MemoryStorage::new()),
-            )
-            .expect("test sign-in"),
+            SignIn::new("narwhal.at", Arc::new(signin::MemoryStorage::new()))
+                .expect("test sign-in"),
         );
         let (stop, _stopped) = oneshot::channel();
         Self {
             sign_in,
+            did: "did:plc:test".into(),
             cache,
             projection: Projection::new(),
             owner: OwnerState::new(),
@@ -903,24 +994,17 @@ fn runtime() -> Option<tokio::runtime::Runtime> {
         .ok()
 }
 
-/// POST one report to our server with this device's session
-/// (`docs/signing-in.md`, "Reports"). Returns the server's id.
-async fn upload_report(sign_in: &SignIn, json: &str) -> Result<String, String> {
-    let body: serde_json::Value =
+/// Send one report (`docs/signing-in.md`, "Reports"). Returns the service's
+/// id.
+///
+/// Not yet: reports went to the old sign-in server with its session, and
+/// their new route (service auth or the install key, issue 795d8ff) isn't
+/// built. Until it is, reports stay queued on disk and go with the first
+/// sync after it ships.
+async fn upload_report(_sign_in: &SignIn, json: &str) -> Result<String, String> {
+    let _: serde_json::Value =
         serde_json::from_str(json).map_err(|_| "the report is not JSON".to_owned())?;
-    let url = format!("{}/reports", sign_in.server());
-    let response = sign_in
-        .request_json("POST", &url, &body)
-        .await
-        .map_err(|error| error.to_string())?;
-    if !response.is_success() {
-        return Err(format!("the server answered HTTP {}", response.status()));
-    }
-    Ok(response
-        .json::<serde_json::Value>()
-        .ok()
-        .and_then(|body| body["id"].as_str().map(str::to_owned))
-        .unwrap_or_default())
+    Err("reports can't be sent yet; it is kept and sent later".to_owned())
 }
 
 /// Send every report in `dir`; a sent report's file is deleted, and the first
@@ -1043,10 +1127,6 @@ async fn worker(
     // last events say why. `run` consumed it, closing its sender; let the
     // relay pass them on before this runtime ends and takes the relay with it.
     let _ = relay.await;
-}
-
-fn accounts_dir() -> Option<PathBuf> {
-    Some(places::home()?.accounts())
 }
 
 fn change_kind(change: &comail::intent::Change) -> &'static str {
@@ -1187,15 +1267,13 @@ mod tests {
 
     fn account(cache: Cache) -> Account {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let sign_in = Arc::new(
-            SignIn::new("https://mail.example.com", Arc::new(MemoryStorage::new())).unwrap(),
-        );
+        let sign_in = Arc::new(SignIn::new("narwhal.at", Arc::new(MemoryStorage::new())).unwrap());
         let dir = tempdir().unwrap();
         Account {
             sign_in,
             signed: SignedIn {
                 did: DID.to_owned(),
-                server: "https://mail.example.com".into(),
+                pds: "https://pds.example.com".into(),
             },
             accounts_dir: dir.path().to_owned(),
             cache,
@@ -1328,12 +1406,18 @@ mod tests {
         assert!(!keep_in_file(&file, || true));
         assert!(keep_in_file(&file, || false));
 
-        let session = file.account_dir(DEFAULT_ACCOUNT);
-        std::fs::create_dir_all(&session).unwrap();
-        std::fs::write(session.join("session.json"), "{}").unwrap();
+        file.save(&signin::Vault {
+            install: Some(signin::InstallRecord {
+                domain: "narwhal.at".into(),
+                key: "did:key:z".into(),
+                hostname: None,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
         assert!(keep_in_file(&file, || true));
 
-        file.delete(DEFAULT_ACCOUNT).unwrap();
+        file.delete().unwrap();
         assert!(!keep_in_file(&file, || true));
     }
 }

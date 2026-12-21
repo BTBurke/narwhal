@@ -100,7 +100,11 @@ that `narwhal.at/install.sh` is still the site's. It registers nothing.
 
 ### Operating
 
-- Logs: the Worker's own lines (`source`: method, path, status, ms), kept seven days. Cloudflare
+- Logs: the Worker's own lines (`source`: method, path, status, ms, ray), kept seven days, so a
+  report older than that can't be matched with them. `ray` is the `cf-ray` id Cloudflare gives the
+  request; the app logs the same id for each request it makes to the service, and its install's
+  hostname, so a report finds its lines (the browser's `/oauth/start` and `/oauth/callback` by
+  hostname and time). Cloudflare
   attaches the request URL to each (`$workers.event.request.url`, so the install's hostname), and
   `redact_query_string` in `wrangler.jsonc` drops its query string: never turn that off.
   `just clients-logs [HOURS]` prints what is stored, every field (the token needs Workers
@@ -116,10 +120,9 @@ that `narwhal.at/install.sh` is still the site's. It registers nothing.
 
 ## The app
 
-Release builds compile in `NARWHAL_DEFAULT_SERVER=https://mail.narwhal.at` and
-`NARWHAL_VERSION`, so a launched app signs in there with no environment
-(`crates/narwhal/src/build_info.rs`); `MAIL_SERVER_URL` still overrides, and empty means synthetic
-mail.
+Release builds compile in `NARWHAL_VERSION` and sign in through the install service at
+`narwhal.at` with no environment (`crates/narwhal/src/build_info.rs`); `NARWHAL_INSTALLS` overrides
+the domain, and empty means synthetic mail. Debug builds run on synthetic mail unless it is set.
 
 The repository lives on tangled; **nothing for testers points at GitHub**. GitHub is only a build
 farm: Actions in a public mirror, `github.com/BTBurke/narwhal` (issues off).

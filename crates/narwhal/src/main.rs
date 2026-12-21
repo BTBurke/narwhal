@@ -79,7 +79,7 @@ fn main() {
     }) {
         eprintln!("narwhal: could not start logging: {error}");
     }
-    let server = build_info::server_url().unwrap_or_default();
+    let installs = build_info::installs().unwrap_or_default();
     let data_dir_text = data_dir
         .as_ref()
         .map(|dir| dir.display().to_string())
@@ -91,7 +91,7 @@ fn main() {
     tracing::info!(
         version = build_info::version(),
         home = ?home.map(places::Home::kind),
-        server = %server,
+        installs = %installs,
         data_dir = %data_dir_text,
         log = %log_text,
         debug_on = is_debug,
@@ -99,10 +99,10 @@ fn main() {
     );
     let updates = updates::Updates::at_launch();
     let too_old = updates.as_ref().is_some_and(updates::Updates::too_old);
-    // With a sign-in server (MAIL_SERVER_URL, or the build's default) the app
-    // shows comail mail: the stored account's warm cache is projected before
-    // the window opens and syncs in the background, or the mailbox stays
-    // empty until "Sign in…".
+    // With an install service (NARWHAL_INSTALLS, or a release build's
+    // default) the app shows comail mail: the stored account's warm cache is
+    // projected before the window opens and syncs in the background, or the
+    // sign-in screen shows. The keyring is not read here.
     // Without one this is exactly the synthetic app as before.
     let comail = account::Config::from_env();
     // A stored sign-in whose comail mailbox the user added opens at once; one

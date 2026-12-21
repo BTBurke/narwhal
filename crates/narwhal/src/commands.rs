@@ -155,7 +155,9 @@ define_commands! {
     }
     "Account" {
         SignIn "sign-in" "Sign in…" arg Handle;
+        SignInAgain "sign-in-again" "Sign in again";
         SignOut "sign-out" "Sign out";
+        ForgetComputer "forget-computer" "Forget this computer";
         SwitchAccount "switch-account" "Switch mail account…" arg Account;
         SendReport "send-report" "Send a report…";
     }

@@ -66,6 +66,8 @@ pub struct Shell {
     pub(crate) account_busy: bool,
     /// Dropping it cancels the running sign-in.
     pub(crate) sign_in_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    /// The step the running sign-in is at, for the sign-in screen.
+    pub(crate) sign_in_progress: Option<signin::Progress>,
     /// Counts sign-ins, so a cancelled one's late result is ignored.
     pub(crate) sign_in_attempt: u64,
     /// The worker's body queue, once it is open.
@@ -319,6 +321,7 @@ impl Shell {
             account: None,
             account_busy: false,
             sign_in_cancel: None,
+            sign_in_progress: None,
             sign_in_attempt: 0,
             body_requests: None,
             requested_bodies: HashSet::new(),
@@ -578,10 +581,7 @@ impl Shell {
                         }
                         cx.notify();
                     }
-                    mailsync::Event::SignInNeeded => self.notify_user(
-                        "Your session has lapsed: open the palette and run “Sign in…”",
-                        cx,
-                    ),
+                    mailsync::Event::SignInNeeded => self.session_lapsed(cx),
                     // The relay takes it from here: delivery is said when
                     // its result comes back.
                     mailsync::Event::MessageSubmitted { .. } => {

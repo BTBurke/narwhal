@@ -1,6 +1,5 @@
-//! The worker against the real sign-in server (in process, as
-//! `crates/signin/tests` does) and a mock space host that serves a synthetic
-//! comail repo. Every network test has a timeout.
+//! The worker with a session on a fake PDS and a mock space host that serves
+//! a synthetic comail repo. Every network test has a timeout.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -23,17 +22,15 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use comail::{Batch, Entry, Mailbox, Record as ComailRecord, Role};
 use mailsync::{BodyRequests, Event, Failure, Settings, Worker};
-use narwhal_server::authz::{ACCESS_LIFETIME, APP_CLIENT_ID};
-use narwhal_server::keys::Sealer;
-use narwhal_server::upstream::{SessionInfo, now};
-use narwhal_server::{AppState, Config, Store, router};
 use serde_json::{Value, json};
-use signin::{Authorize, ManualClock, MemoryStorage, Record as SignInRecord, SignIn, Storage};
+use signin::{
+    InstallRecord, ManualClock, MemoryStorage, Notice, Notices, Session as SignInRecord, SignIn,
+    Storage, Vault,
+};
 use url::Url;
 
 const DID: &str = "did:plc:mailtest1234567890abcdef";
 const ACCOUNT: &str = "default";
-const HANDLE: &str = "someone.example";
 const START: i64 = 1_000_000;
 const AUTHORITY_DID: &str = "did:plc:authority";
 const CREATED_AT: &str = "2026-12-01T09:00:00Z";
@@ -44,37 +41,6 @@ async fn with_timeout<F: Future>(future: F) -> F::Output {
     tokio::time::timeout(Duration::from_secs(40), future)
         .await
         .expect("the test timed out")
-}
-
-// --- the real sign-in server, in process ---------------------------------
-
-struct Harness {
-    issuer: String,
-    state: AppState,
-    _server: tokio::task::JoinHandle<()>,
-}
-
-async fn start_server() -> Harness {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let issuer = format!("http://127.0.0.1:{port}");
-    let config = Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        public_url: Some(issuer.clone()),
-        data_dir: std::path::PathBuf::new(),
-        dev: false,
-        dns: vec![],
-    };
-    let state = AppState::new(config, Store::in_memory([7; 32]).unwrap()).unwrap();
-    let app = router(state.clone());
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    Harness {
-        issuer,
-        state,
-        _server: server,
-    }
 }
 
 // --- a fake PDS that issues delegation tokens and accepts writes ----------
@@ -161,94 +127,11 @@ async fn pds_apply_writes(State(pds): State<Pds>, body: Bytes) -> Response {
     }
 }
 
-// --- sign-in, with a PDS session pointing at the fake PDS -----------------
+// --- a session on the fake PDS --------------------------------------------
 
-fn request_uri(url: &str) -> String {
-    let url = reqwest::Url::parse(url).unwrap();
-    url.query_pairs()
-        .find(|(name, _)| name == "request_uri")
-        .map(|(_, value)| value.into_owned())
-        .expect("the authorization URL names a pushed request")
-}
-
-fn spawn_sign_in(
-    client: Arc<SignIn>,
-) -> (
-    tokio::sync::mpsc::UnboundedReceiver<Authorize>,
-    tokio::task::JoinHandle<signin::Result<signin::SignedIn>>,
-) {
-    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let task = tokio::spawn(async move {
-        client
-            .sign_in(ACCOUNT, HANDLE, move |authorize| {
-                sender
-                    .send(authorize.clone())
-                    .map_err(|_| signin::Error::Browser)
-            })
-            .await
-    });
-    (receiver, task)
-}
-
-/// What the server does after the user approves at their PDS: store the
-/// session (pointing at the fake PDS), then issue the app's one-time code.
-async fn issue_code(harness: &Harness, authorize: &Authorize, pds: &Url) -> String {
-    let pending = harness
-        .state
-        .authz
-        .as_ref()
-        .unwrap()
-        .pending(APP_CLIENT_ID, &request_uri(&authorize.url))
-        .await
-        .unwrap();
-    let session = SessionInfo {
-        id: format!("session-{}", pending.id),
-        did: DID.into(),
-        pds: pds.as_str().trim_end_matches('/').to_owned(),
-        scope: "atproto".into(),
-    };
-    let secrets = json!({
-        "dpop_key": generate_key(KeyType::P256Private).unwrap().to_string(),
-        "access_token": "pds-access-token",
-        "refresh_token": "pds-refresh-token",
-    });
-    let sealed = Sealer::new(harness.state.store.secret())
-        .seal(
-            &format!("upstream-session:{}", session.id),
-            &serde_json::to_vec(&secrets).unwrap(),
-        )
-        .unwrap();
-    let s = session.clone();
-    let expires = now() + 3600;
-    harness
-        .state
-        .store
-        .with_db(move |db| {
-            db.execute(
-                "INSERT INTO upstream_sessions (id, did, pds, issuer, scope, secrets, access_expires_at, created_at, refreshed_at)
-                 VALUES (?1, ?2, ?3, 'https://pds.example', ?4, ?5, ?6, ?6, ?6)",
-                rusqlite::params![s.id, s.did, s.pds, s.scope, sealed, expires],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    harness
-        .state
-        .authz
-        .as_ref()
-        .unwrap()
-        .issue_code(&pending.id, &session)
-        .await
-        .unwrap()
-}
-
-async fn follow(url: &str) -> reqwest::Response {
-    reqwest::Client::new().get(url).send().await.unwrap()
-}
-
-async fn signed_in(
-    harness: &Harness,
+/// A signed-in client whose session points at the fake PDS, as a sign-in
+/// leaves it. The PDS checks no token: what is under test is the worker.
+fn signed_in(
     pds: &Url,
 ) -> (
     Arc<SignIn>,
@@ -256,22 +139,36 @@ async fn signed_in(
     Arc<ManualClock>,
     Arc<MemoryStorage>,
 ) {
+    let session = SignInRecord {
+        did: DID.into(),
+        pds: pds.as_str().trim_end_matches('/').to_owned(),
+        issuer: "https://pds.example".into(),
+        dpop_key: generate_key(KeyType::P256Private).unwrap().to_string(),
+        access_token: "pds-access-token".into(),
+        access_expires_at: START + 3600,
+        refresh_token: "pds-refresh-token".into(),
+    };
+    let mut vault = Vault {
+        install: Some(InstallRecord {
+            domain: "narwhal.at".into(),
+            key: generate_key(KeyType::P256Private).unwrap().to_string(),
+            hostname: Some("client-abcdabcdabcd.narwhal.at".into()),
+        }),
+        ..Vault::default()
+    };
+    vault.accounts.insert(ACCOUNT.into(), session.clone());
     let storage = Arc::new(MemoryStorage::new());
+    storage.save(&vault).unwrap();
     let clock = Arc::new(ManualClock::new(START));
     let client = Arc::new(
-        SignIn::new(&harness.issuer, storage.clone())
+        SignIn::new("narwhal.at", storage.clone())
             .unwrap()
             .with_clock(clock.clone())
-            .with_callback_timeout(Duration::from_secs(5)),
+            .with_http_client(reqwest::Client::new()),
     );
-    let (mut browser, task) = spawn_sign_in(client.clone());
-    let authorize = browser.recv().await.expect("the client opened a URL");
-    let code_url = issue_code(harness, &authorize, pds).await;
-    assert_eq!(follow(&code_url).await.status(), 200);
-    let signed = task.await.unwrap().unwrap();
+    let signed = client.restore(ACCOUNT).unwrap().expect("a stored sign-in");
     assert_eq!(signed.did, DID);
-    let record = storage.load(ACCOUNT).unwrap().unwrap();
-    (client, record, clock, storage)
+    (client, session, clock, storage)
 }
 
 // --- the synthetic mailbox ------------------------------------------------
@@ -815,12 +712,10 @@ fn pds_saw_space(pds: &Pds) -> bool {
 #[tokio::test]
 async fn first_run_recovers_then_new_ops_are_incremental() {
     with_timeout(async {
-        let harness = start_server().await;
-
         let fixture = fixture();
         let mock = Mock::new(&fixture);
         let (pds_url, pds) = start_pds(mock.clone()).await;
-        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&pds_url);
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (mut worker, mut events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
@@ -884,12 +779,10 @@ async fn first_run_recovers_then_new_ops_are_incremental() {
 #[tokio::test]
 async fn a_mismatched_head_falls_back_to_full_recovery() {
     with_timeout(async {
-        let harness = start_server().await;
-
         let fixture = fixture();
         let mock = Mock::new(&fixture);
         let (pds_url, _pds) = start_pds(mock.clone()).await;
-        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&pds_url);
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (mut worker, _events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
@@ -931,12 +824,10 @@ async fn a_mismatched_head_falls_back_to_full_recovery() {
 #[tokio::test]
 async fn a_503_keeps_the_store_and_the_next_sync_retries() {
     with_timeout(async {
-        let harness = start_server().await;
-
         let fixture = fixture();
         let mock = Mock::new(&fixture);
         let (pds_url, _pds) = start_pds(mock.clone()).await;
-        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&pds_url);
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (mut worker, _events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
@@ -985,12 +876,10 @@ async fn a_503_keeps_the_store_and_the_next_sync_retries() {
 #[tokio::test]
 async fn bodies_download_in_queue_order_and_a_request_jumps_it() {
     with_timeout(async {
-        let harness = start_server().await;
-
         let fixture = fixture();
         let mock = Mock::new(&fixture);
         let (pds_url, _pds) = start_pds(mock.clone()).await;
-        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&pds_url);
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (mut worker, _events, requests) = worker(sign_in, &mock, base, dir.path(), 1);
@@ -1016,25 +905,17 @@ async fn bodies_download_in_queue_order_and_a_request_jumps_it() {
 #[tokio::test]
 async fn sign_in_again_reaches_the_caller() {
     with_timeout(async {
-        let harness = start_server().await;
-
         let fixture = fixture();
         let mock = Mock::new(&fixture);
         let (pds_url, _pds) = start_pds(mock.clone()).await;
-        let (sign_in, record, clock, _storage) = signed_in(&harness, &pds_url).await;
+        let (sign_in, _record, _clock, storage) = signed_in(&pds_url);
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (mut worker, mut events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
 
-        // The server ends the grant, and the access token then lapses.
-        let reply = reqwest::Client::new()
-            .post(format!("{}/oauth/revoke", harness.issuer))
-            .form(&[("token", record.refresh_token.as_str())])
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(reply.status(), 200);
-        clock.advance(ACCESS_LIFETIME + 1);
+        // The session is gone before the worker first needs it (the keyring
+        // was cleared, or the session was revoked and forgotten).
+        storage.save(&Vault::default()).unwrap();
 
         let failure = worker.sync().await.expect_err("the session is over");
         assert!(matches!(failure, Failure::SignInAgain), "{failure:?}");
@@ -1055,7 +936,6 @@ async fn sign_in_again_reaches_the_caller() {
 // --- writing: optimistic intents, push, confirmation ----------------------
 
 struct Live {
-    _harness: Harness,
     fixture: Fixture,
     mock: Mock,
     worker: Worker,
@@ -1064,16 +944,14 @@ struct Live {
 }
 
 async fn live() -> Live {
-    let harness = start_server().await;
     let fixture = fixture();
     let mock = Mock::new(&fixture);
     let (pds_url, _pds) = start_pds(mock.clone()).await;
-    let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
+    let (sign_in, _record, _clock, _storage) = signed_in(&pds_url);
     let base = start_mock(mock.clone()).await;
     let dir = tempfile::tempdir().unwrap();
     let (worker, events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
     Live {
-        _harness: harness,
         fixture,
         mock,
         worker,
@@ -1175,17 +1053,17 @@ async fn sync_start_and_pending_events_are_emitted() {
 async fn run_emits_connected_sync_started_and_transport_failure() {
     with_timeout(async {
         use std::time::Instant;
-        let harness = start_server().await;
         let fixture = fixture();
         let mock = Mock::new(&fixture);
         let (pds_url, _pds) = start_pds(mock.clone()).await;
-        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&pds_url);
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (worker, mut events, _requests) =
             worker(Arc::clone(&sign_in), &mock, base, dir.path(), 1);
         mock.set(|state| state.fail_status = Some(503));
-        let notices = sign_in.notices().expect("notices");
+        let (notify, notices) = Notices::manual();
+        notify.send(Ok(Notice::Connected)).unwrap();
         let task = tokio::spawn(worker.run(notices));
 
         let mut saw_connected = false;
@@ -1219,20 +1097,18 @@ async fn run_emits_connected_sync_started_and_transport_failure() {
 async fn a_space_deleted_notice_is_confirmed_with_authorize_and_stops_the_worker() {
     with_timeout(async {
         use std::time::Instant;
-        let harness = start_server().await;
         let fixture = fixture();
         let mock = Mock::new(&fixture);
         let (pds_url, _pds) = start_pds(mock.clone()).await;
-        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&pds_url);
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (worker, mut events, _requests) =
             worker(Arc::clone(&sign_in), &mock, base, dir.path(), 1);
-        let notices = sign_in.notices().expect("notices");
+        let (notify, notices) = Notices::manual();
         let task = tokio::spawn(worker.run(notices));
 
         let space = comail::mailbox_space(DID);
-        let token = harness.state.store.add_notify_token(DID, &space).unwrap();
         let mut synced = false;
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
@@ -1248,23 +1124,11 @@ async fn a_space_deleted_notice_is_confirmed_with_authorize_and_stops_the_worker
                 Event::Synced { .. } if !synced => {
                     synced = true;
                     mock.set(|state| state.space_deleted = true);
-                    let status = reqwest::Client::new()
-                        .post(format!(
-                            "{}/xrpc/com.atproto.space.notifySpaceUpdate",
-                            harness.issuer
-                        ))
-                        .json(&json!({
-                            "space": space,
-                            "token": token,
-                            "update": {
-                                "$type": "com.atproto.space.notifySpaceUpdate#spaceDeleted"
-                            },
+                    notify
+                        .send(Ok(Notice::SpaceDeleted {
+                            space: space.clone(),
                         }))
-                        .send()
-                        .await
-                        .unwrap()
-                        .status();
-                    assert_eq!(status, StatusCode::OK);
+                        .unwrap();
                 }
                 Event::MailboxUnavailable { kind } => {
                     assert!(synced, "the mailbox was there at first");
@@ -1648,11 +1512,10 @@ async fn a_5xx_on_a_write_is_retried() {
 #[tokio::test]
 async fn a_snapshot_that_does_not_verify_is_one_fault_across_syncs() {
     with_timeout(async {
-        let harness = start_server().await;
         let fixture = fixture();
         let mock = Mock::new(&fixture);
         let (pds_url, _pds) = start_pds(mock.clone()).await;
-        let (sign_in, _record, _clock, _storage) = signed_in(&harness, &pds_url).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&pds_url);
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (mut worker, mut events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
@@ -1868,11 +1731,10 @@ async fn a_debug_log_carries_no_secrets() {
         let _ = tracing::subscriber::set_global_default(applog::debug_subscriber(buffer.clone()));
         tracing::callsite::rebuild_interest_cache();
 
-        let harness = start_server().await;
         let fixture = fixture();
         let mock = Mock::new(&fixture);
         let (pds_url, _pds) = start_pds(mock.clone()).await;
-        let (sign_in, record, _clock, _storage) = signed_in(&harness, &pds_url).await;
+        let (sign_in, record, _clock, _storage) = signed_in(&pds_url);
         let base = start_mock(mock.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (mut worker, mut events, _requests) = worker(sign_in, &mock, base, dir.path(), 1);
@@ -1901,7 +1763,6 @@ async fn a_debug_log_carries_no_secrets() {
         assert_eq!(faults.len(), 1, "one write fault");
         assert_eq!(faults[0].kind, "write-refused");
 
-        let nonce = harness.state.authz.as_ref().unwrap().nonce();
         let log = String::from_utf8(buffer.contents()).unwrap();
 
         // A report of that run: the faults, the pending writes, the counts and
@@ -1933,7 +1794,6 @@ async fn a_debug_log_carries_no_secrets() {
             record.access_token.as_str(),
             record.refresh_token.as_str(),
             record.dpop_key.as_str(),
-            nonce.as_str(),
             "delegation-token",
             "Subject 0",
             "Hello number 0.",

@@ -2,11 +2,11 @@
 
 Status: built, 2026-12-13: `crates/mailcache` (the store, pending writes), `crates/mailsync` (the
 sync worker, pushing writes, and the error bins), and the app's projection of the store
-(`crates/narwhal/src/projection.rs`, `account.rs`). The app shows comail mail when it has a
-sign-in server: `MAIL_SERVER_URL`, else the default a release build was compiled with
-(`NARWHAL_DEFAULT_SERVER`, `https://mail.narwhal.at`; `crates/narwhal/src/build_info.rs`). Set
-`MAIL_SERVER_URL` empty for synthetic mail in a release build. "Sign in…" and "Sign out" are palette commands, and signing out deletes
-the account's directory. A bug that will not fix itself asks the user to send a report
+(`crates/narwhal/src/projection.rs`, `account.rs`). The app shows comail mail when it has an
+install service to sign in through (`docs/signing-in.md`): `NARWHAL_INSTALLS`, else `narwhal.at` in a
+release build (`crates/narwhal/src/build_info.rs`). Set `NARWHAL_INSTALLS` empty for synthetic
+mail in a release build; a debug build runs on synthetic mail unless it is set. "Sign in…" and
+"Sign out" are palette commands, and signing out deletes the account's directory. A bug that will not fix itself asks the user to send a report
 (`docs/reports.md`).
 
 The goal: the app opens instantly with the mail it had, catches up in the background, and a fresh
@@ -71,7 +71,7 @@ Stored submission intents that fail to decode are skipped and counted, never pri
 failure logs a warning and keeps the previous result rather than hiding the mailbox. Logs carry the
 source (`config`, `sender`, `heuristic`, `unknown`) when it changes, but never the address itself:
 it is personal data. There is one address for the signed-in account for now; per-account addresses
-come with multi-account. Synthetic mail (no `MAIL_SERVER_URL`) is unchanged.
+come with multi-account. Synthetic mail (no install service) is unchanged.
 
 ## Keep the records, derive the rest
 
@@ -384,9 +384,9 @@ at a glance:
 The compact label is one short phrase with a coloured dot (`Live`, `Syncing…`, `Offline · retry in
 12 s`, `3 pending`, `Sign in needed`, `Write refused`, `Sync problem`), coloured from the theme's
 `statusBar` `ok` / `busy` / `warning` / `error` tokens. Clicking the widget, or the palette command
-"Connection details…", opens a small popover anchored to the status bar showing the state, server
-URL, last sync time and rev, pending count, last error (short, safe reason) and next retry. With no
-`MAIL_SERVER_URL` (synthetic mail) there is no account connection to show: the bar says "Offline
+"Connection details…", opens a small popover anchored to the status bar showing the state, this
+computer's install hostname, last sync time and rev, pending count, last error (short, safe reason)
+and next retry. With no install service (synthetic mail) there is no account connection to show: the bar says "Offline
 demo" instead.
 
 ## Downloading bodies

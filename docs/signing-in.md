@@ -1,10 +1,13 @@
 # Signing in
 
-Status: design, agreed 2026-12-20 after a spike against the reference PDS. The install service is
-built (`cloudflare/clients`, 2026-12-21); the app's side is not. It replaces
-the earlier design, in which our server held each user's OAuth session and made their writes. That
-design is what `crates/server` and `crates/signin` implement today; [Moving from the current
-server](#moving-from-the-current-server) says what goes. Spaces are in beta, so details below may
+Status: agreed 2026-12-20 after a spike against the reference PDS. The install service is built
+(`cloudflare/clients`, 2026-12-21), and so is the app's side of signing in (`crates/signin`,
+2026-12-21: registration, sign-in, refresh, sign-out, "Forget this computer"); reads and writes
+already go to the PDS with that session. Not built yet: the live-update relay (the worker polls
+meanwhile) and the new reports route (reports stay queued on disk). It replaces the earlier design,
+in which our server held each user's OAuth session and made their writes; `crates/server` still
+holds that and goes in issue 3303055 ([Moving from the current
+server](#moving-from-the-current-server)). Spaces are in beta, so details below may
 change with them.
 
 The goal: with a comail account, open the app and your mail shows up. You sign in again on that
@@ -63,35 +66,79 @@ Read from `@atproto/oauth-provider` (main, 2026-12-18) and checked live against 
 
 ### The key
 
-On first run the app makes an ES256 (P-256) key pair, stores the private key in the keyring, and
-registers the public key with the install service. One key per install, used for every account
+On its first sign-in the app makes an ES256 (P-256) key pair, stores the private key in the keyring,
+and registers the public key with the install service ([The keyring](#the-keyring) says why not at
+first run). One key per install, used for every account
 signed in on it. The metadata lists it inline (`jwks`, not `jwks_uri`: one fetch, not two). Sessions
 are bound to the key's `kid` for their whole life, and the PDS ends every session whose key is no
 longer listed. That makes removing the key the way to end all of an install's sessions at once.
 
+### The keyring
+
+The install key and every account's session (DPoP key, access and refresh tokens) are one item in the
+OS keyring (service `narwhal`, entry `install`), so the OS asks about it at most once. A keyring
+prompt must never be the first thing a new user sees (user, 2026-12-21: alpha.1 showed one before its
+window), so the app reads the keyring only when the user has done something that needs it:
+
+- **Nothing before Sign in.** The key is made, and registered, when the user first presses Sign in.
+  A prompt right after that press needs no explaining.
+- **A marker file** (`keyring.json` in the data directory, `places::home()`) says what the keyring
+  holds, with nothing secret in it: the install's hostname and each account's DID and PDS. No
+  marker, no keyring read: a first run opens straight to the sign-in screen. It is written after the
+  keyring took the item, removed after the item is deleted.
+- **At launch the marker is enough**: the DID opens the local store, so the window shows the cached
+  mail before anything asks for the keyring. The item is read when the sync worker first needs a
+  token, so any unlock prompt comes over a window that already shows mail.
+- **Sign in reads the keyring even without a marker**, so an install key the marker lost is found
+  rather than replaced (a new key would be a new install, and a new consent).
+
+A home of its own (a debug build, `NARWHAL_HOME`; `docs/local-store.md`, "Development builds") keeps
+the same item in a private file, `secrets.json`, and so does a Linux desktop with no Secret Service.
+
+### Logging
+
+The app logs, so a report can be matched with the install service's log lines: the install's
+hostname when it registers and when each sign-in begins, and the `cf-ray` of each answer from the
+service (registration and removal; the browser's requests aren't the app's). For the PDS's parts
+(PAR, the token exchange, refresh, revoke) it logs the step, the status and the OAuth error name,
+never a code, a token, the `request_uri` or a description (which can quote what was sent).
+
+Each step before the browser opens (resolving the handle, finding the authorization server, the
+pushed request, opening the browser) logs the milliseconds since Sign in was pressed, and the
+sign-in screen names the step in plain words ("Looking up your account…", "Sending you to
+selfhosted.social to sign in…"), so the few seconds of network before the browser opens don't
+look like a hang. A handle must be claimed back by its DID document (`alsoKnownAs`).
+
 ### The hostname
 
-The hostname is the only name a user sees when consenting, so it is built to be read:
+The hostname is opaque (user, 2026-12-21):
 
 ```
-<machine>-<os>-<suffix>.narwhal.at        bobs-macbook-pro-macos-k7f2.narwhal.at
+client-<suffix>.narwhal.at        client-k7f2x9qdm3ha.narwhal.at
 ```
 
-- `machine`: the computer's name, lower-cased, letters and digits kept, anything else run together
-  into single hyphens ("Bob's MacBook Pro" → `bobs-macbook-pro`), trimmed so the whole label fits
-  DNS's 63 characters. Left empty when nothing survives (e.g. a name in a non-Latin script).
-- `os`: `linux`, `macos` or `windows`.
-- `suffix`: four random base-32 characters, so two machines with the same name, or a reinstall, are
-  different clients.
+- `suffix`: twelve random base-32 characters (60 bits), chosen by the service.
+- **Nothing of the machine, its OS or its user is in it.** The hostname goes out in the clear (TLS
+  SNI), into DNS logs and passive-DNS datasets and into browser history, so a machine name there
+  ("bobs-macbook-pro") is a needless leak. The OS adds nothing to anyone's trust. The handle was
+  considered and refused: it names the person to anyone on the network path; every entry on a
+  user's own Apps page would carry the same handle, so devices couldn't be told apart; and one
+  install serves several accounts, so account A's handle would reach account B's PDS.
+- **The machine name lives in the metadata only**, as `client_name` ("Narwhal · Bob's MacBook Pro
+  (macOS)"). That is what the PDS's Apps page shows, and it is what tells devices apart and lets the
+  user revoke the right one. Whoever has the hostname can read it (the PDS, Cloudflare, us); 60 bits
+  keep it from being found by guessing hostnames.
+- The consent page shows the opaque name. That's fine: it comes up right after the user pressed Sign
+  in, so it's clear what it is.
 
 Installs have the subdomains of `narwhal.at` to themselves (user, 2026-12-20). Everything of ours
 lives on the apex: the landing page, `narwhal.at/docs/`, `narwhal.at/install.sh`,
 `narwhal.at/download/...`. Nothing we publish needs a subdomain. What keeps installs and the apex
 apart:
 
-- **The service makes the hostname**, from the machine name and OS the app sends; it picks the suffix.
-  It only ever serves labels shaped `<letters-digits-hyphens>-(linux|macos|windows)-<4 base-32>`, so
-  if we ever need a subdomain of our own, any name not of that shape is free for it.
+- **The service makes the hostname** and picks the suffix. It only ever serves labels shaped
+  `client-<12 base-32>`, so if we ever need a subdomain of our own, any name not of that shape is
+  free for it.
 - **Registration has its own host**, `clients.narwhal.at` (an explicit record, not install-shaped),
   so the apex carries no install-service route at all.
 - **Two Workers, two routes.** The site (static assets, with `/download/` read from R2) is routed on
@@ -105,8 +152,8 @@ apart:
   install's host; the apex sets none.
 - **The machine name is escaped** wherever a page shows it; it is the one string a registrant chooses.
 
-A registrant can pick a misleading machine name ("bluesky-support"), and the consent page will show it
-under `narwhal.at`. A separate subdomain wouldn't change that; the PDS shows its own name above ours,
+A registrant can pick a misleading machine name ("bluesky-support"), and the PDS will show it as the
+app's name. A separate subdomain wouldn't change that; the PDS shows its own name above ours,
 and the rate limit and our ability to delete an install are the answer. If abuse ever put
 `narwhal.at`'s reputation at risk (a blocklist entry), the fix that isolates it is a separate
 registrable domain for installs, not a subdomain.
@@ -122,13 +169,13 @@ key and nothing else:
 
 ```json
 {
-  "client_id": "https://bobs-macbook-pro-macos-k7f2.narwhal.at/oauth-client-metadata.json",
+  "client_id": "https://client-k7f2x9qdm3ha.narwhal.at/oauth-client-metadata.json",
   "client_name": "Narwhal · bobs-macbook-pro (macOS)",
-  "client_uri": "https://bobs-macbook-pro-macos-k7f2.narwhal.at",
+  "client_uri": "https://client-k7f2x9qdm3ha.narwhal.at",
   "application_type": "web",
   "grant_types": ["authorization_code", "refresh_token"],
   "response_types": ["code"],
-  "redirect_uris": ["https://bobs-macbook-pro-macos-k7f2.narwhal.at/oauth/callback"],
+  "redirect_uris": ["https://client-k7f2x9qdm3ha.narwhal.at/oauth/callback"],
   "scope": "atproto space:...",
   "token_endpoint_auth_method": "private_key_jwt",
   "token_endpoint_auth_signing_alg": "ES256",
@@ -206,6 +253,11 @@ running the app.
 5. The app checks `state` and `iss`, and redeems the code at the PDS with its PKCE verifier, DPoP
    proof and client assertion.
 
+The client assertions are `atproto-oauth`'s, stamped with this computer's clock, and the reference
+PDS refuses one whose `iat` is a fraction of a second in its future (issue 08f6d83). The app tries
+once more a second later when the authorization server answers `invalid_client`; a clock off by more
+than that still fails.
+
 The service sees the code in step 4. It can't use it: redeeming needs the PKCE verifier, the DPoP key
 and the install key, which never leave the device.
 
@@ -228,8 +280,11 @@ from the install's own data or a URL the install signed.
 
 - **Sign out** in the app revokes the session at the PDS (`/oauth/revoke`) and forgets it. The
   install stays registered, since other accounts on the machine may still use its key.
-- **Removing the install** (uninstall, or "Forget this computer") calls `DELETE /installs/self`: the
-  key leaves the metadata and the PDS ends every session using it within its 10-minute cache.
+- **Removing the install** ("Forget this computer" in the palette, `mailsync forget-computer`)
+  revokes each session, calls `DELETE /installs/self` (the key leaves the metadata, and the PDS ends
+  any session left using it within its 10-minute cache), and deletes the keyring item and marker. The
+  app offers it only when signed out, so it never deletes mail by itself. The next sign-in registers
+  a new install.
 - **From the PDS:** each install is its own line on the user's Apps page, named after the machine,
   and revoking it there ends that install's session only.
 - **Lost or stolen device:** revoke it from the PDS's Apps page. We can also remove an install's key
@@ -330,7 +385,16 @@ automatic, because removing discards changes not yet sent (the dialog counts the
 
 **A lapsed session.** Three months without opening the app, or a revoke at the PDS, and the next
 refresh fails. That is the one error that needs the user: the app asks them to sign in again, keeping
-the store and the pending changes.
+the store and the pending changes. An access token the PDS refuses before it expires (a revoke
+reaches it first) gets one refresh, so a revoke ends there too. The worker reads with a space
+credential the revoke doesn't touch, so a revoke shows when that credential next renews.
+
+The ask is a dialog, **Sign in again**, naming the account; the palette's "Sign in again" opens the
+same. It never asks for the handle: it signs in the handle the app already shows (the DID when it
+has none). While the dialog is up the app looks the account up in the background (DID document,
+PDS, authorization server), so pressing **Sign in** pushes the request and opens the browser at
+once. The lookup is used for ten minutes; the pushed request is not made ahead, because a PAR
+`request_uri` lasts minutes and the dialog can wait for hours.
 
 ## Reports
 
@@ -409,7 +473,8 @@ The PDS fetches the metadata, so trying a sign-in needs the install service on a
 hostname. `wrangler dev` can't stand in for it: it rewrites every request's URL and `Host` to the
 route's zone (`narwhal.at`), so it can't tell installs apart, behind a tunnel or not. The service's
 own behaviour is covered by `just clients-test` (workerd, with D1 and the rate limiter); for a live
-sign-in, use the deployed service. That is safe while the app is being built against it: it only
+sign-in, use the deployed service: `NARWHAL_INSTALLS=narwhal.at just dev` (a debug build has no
+install service otherwise), or `mailsync sign-in HANDLE`. That is safe while the app is being built against it: it only
 adds hostnames, and a development install is an install like any other, removable with
 `DELETE /installs/self`.
 
@@ -417,7 +482,7 @@ The spike (2026-12-20) ran two stand-in installs as `narwhal-server` instances b
 named tunnel, each with its own hostname. `cloudflared tunnel route dns` adds the record in the zone
 of the `cert.pem` it finds, whatever domain the hostname names, so log in to the right zone first.
 
-Until it is replaced, the current server runs as before: `just server` on `127.0.0.1:$MAIL_SERVER_PORT`,
+Until it is removed (3303055), the old server still runs, though the app no longer uses it: `just server` on `127.0.0.1:$MAIL_SERVER_PORT`,
 data in `.server-data/`, configured by `MAIL_SERVER_PUBLIC_URL`, `MAIL_SERVER_BIND`,
 `MAIL_SERVER_DATA_DIR`, `MAIL_SERVER_LOG`, `MAIL_SERVER_DEV` and `MAIL_SERVER_DNS` (`crates/server/src/config.rs`
 documents each). Its `/dev` routes (`/dev/login?handle=…`, `/dev/sessions/ID/delegation`) are

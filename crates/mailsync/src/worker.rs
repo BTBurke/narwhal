@@ -715,7 +715,7 @@ impl Worker {
     pub(crate) async fn write(&mut self, batch: &comail::Batch) -> Result<Answer, Failure> {
         let url = format!(
             "{}/xrpc/com.atproto.space.applyWrites",
-            self.sign_in.server()
+            self.sign_in.pds().unwrap_or_default()
         );
         let body = batch.apply_writes_input(&self.did);
         debug!(
@@ -1431,7 +1431,7 @@ async fn authorize_space(
 ) -> Result<Credential, Failure> {
     let mut url = Url::parse(&format!(
         "{}/xrpc/com.atproto.space.getDelegationToken",
-        sign_in.server()
+        sign_in.pds().unwrap_or_default()
     ))
     .map_err(|_| {
         Failure::Bug(Fault::new(

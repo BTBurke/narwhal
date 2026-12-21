@@ -353,6 +353,14 @@ impl Shell {
 
             SignIn => self.sign_in(arg.unwrap_or_default(), cx),
             SignOut => self.sign_out(cx),
+            ForgetComputer => self.forget_computer(cx),
+            SignInAgain => {
+                if self.account.is_none() {
+                    return Err("not signed in: use “Sign in…” with your handle".into());
+                }
+                self.sign_in_again(cx);
+                Ok(Flow::Continue)
+            }
             SwitchAccount => {
                 self.switch_account(arg.unwrap_or_default(), cx)?;
                 Ok(Flow::Continue)

@@ -46,8 +46,11 @@ impl Shell {
         let radius = t.shape.radius_lg;
         let row_radius = t.shape.radius_sm;
         let bottom = t.density.status_bar_height + px(6.);
-        let server = self.comail.as_ref().map(|config| config.server_url());
-        let mut details = self.status.details(Instant::now(), server);
+        let install = self
+            .comail
+            .as_ref()
+            .and_then(|config| config.install_host());
+        let mut details = self.status.details(Instant::now(), install.as_deref());
         // Who is signed in, and the mailbox's address, before the connection.
         let mut who = Vec::new();
         if let Some(handle) = self

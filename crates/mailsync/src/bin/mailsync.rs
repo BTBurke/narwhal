@@ -6,9 +6,9 @@
 //! user's own mail, on their own terminal, and never a log.
 //!
 //! ```text
-//! mailsync --server https://mail.example.com sign-in someone.example [--print-url]
-//! mailsync --server https://mail.example.com sync
-//! mailsync --server https://mail.example.com watch
+//! mailsync sign-in someone.example [--print-url]
+//! mailsync sync
+//! mailsync watch
 //! mailsync counts
 //! mailsync list [FOLDER]
 //! mailsync pending
@@ -16,9 +16,11 @@
 //! mailsync move LOGICAL_ID FOLDER
 //! mailsync delete LOGICAL_ID
 //! mailsync sign-out
+//! mailsync forget-computer
 //! ```
 //!
-//! Common options: `--server URL` (or `MAIL_SERVER_URL`), `--store keyring|file`
+//! Common options: `--installs DOMAIN` (or `NARWHAL_INSTALLS`; default
+//! `narwhal.at`), `--store keyring|file`
 //! (or `MAIL_SIGNIN_STORE`), `--home DIR` (or `NARWHAL_HOME`), `--account NAME`.
 
 use std::path::PathBuf;
@@ -30,6 +32,7 @@ use mailsync::{Event, Settings, Worker};
 use signin::{FileStorage, KeyringStorage, SignIn, SignedIn, Storage};
 
 const DEFAULT_ACCOUNT: &str = "default";
+const DEFAULT_INSTALLS: &str = "narwhal.at";
 
 #[tokio::main]
 async fn main() {
@@ -73,13 +76,14 @@ async fn run() -> anyhow::Result<()> {
         }
         Subcommand::Delete(logical) => write(&args, &logical, comail::Change::delete()).await,
         Subcommand::Move { logical, folder } => move_message(&args, &logical, &folder).await,
-        Subcommand::SignOut => sign_out(&args),
+        Subcommand::SignOut => sign_out(&args).await,
+        Subcommand::ForgetComputer => forget_computer(&args).await,
     }
 }
 
 #[derive(Debug, Clone)]
 struct Args {
-    server: Option<String>,
+    installs: String,
     store: Option<StoreKind>,
     home: Option<places::Home>,
     account: String,
@@ -110,6 +114,7 @@ enum Subcommand {
     Move { logical: String, folder: String },
     Delete(String),
     SignOut,
+    ForgetComputer,
     Help,
 }
 
@@ -127,9 +132,12 @@ Usage:
   mailsync [OPTIONS] move <logical id> <folder name or id>
   mailsync [OPTIONS] delete <logical id>
   mailsync [OPTIONS] sign-out
+  mailsync [OPTIONS] forget-computer   Remove this install from the install
+                                       service and delete its key and sessions
 
 Options:
-  --server URL              The sign-in server (or MAIL_SERVER_URL)
+  --installs DOMAIN         The install service (or NARWHAL_INSTALLS;
+                            default narwhal.at)
   --store keyring|file      Where the session lives (or MAIL_SIGNIN_STORE).
                             `file` writes a 0600 JSON file under the accounts
                             directory: the default for a home of its own
@@ -144,7 +152,10 @@ Options:
 ";
 
 fn parse<I: Iterator<Item = String>>(mut args: I) -> anyhow::Result<Args> {
-    let mut server = std::env::var("MAIL_SERVER_URL").ok();
+    let mut installs = std::env::var("NARWHAL_INSTALLS")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_INSTALLS.into());
     let mut store = match std::env::var("MAIL_SIGNIN_STORE") {
         Ok(value) if value.eq_ignore_ascii_case("file") => Some(StoreKind::File),
         Ok(value) if value.eq_ignore_ascii_case("keyring") => Some(StoreKind::Keyring),
@@ -161,8 +172,8 @@ fn parse<I: Iterator<Item = String>>(mut args: I) -> anyhow::Result<Args> {
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--server" => {
-                server = Some(next_value(&mut args, "--server")?);
+            "--installs" => {
+                installs = next_value(&mut args, "--installs")?;
             }
             "--store" => {
                 let value = next_value(&mut args, "--store")?;
@@ -182,7 +193,7 @@ fn parse<I: Iterator<Item = String>>(mut args: I) -> anyhow::Result<Args> {
             "--log" => log = Some(PathBuf::from(next_value(&mut args, "--log")?)),
             "-h" | "--help" => {
                 return Ok(Args {
-                    server,
+                    installs,
                     store,
                     home,
                     account,
@@ -235,11 +246,12 @@ fn parse<I: Iterator<Item = String>>(mut args: I) -> anyhow::Result<Args> {
                 .ok_or_else(|| anyhow!("move needs a logical id and a folder"))?,
         },
         Some("sign-out") => Subcommand::SignOut,
+        Some("forget-computer") => Subcommand::ForgetComputer,
         Some(other) => return Err(anyhow!("unknown command {other}")),
         None => return Err(anyhow!("a command is needed; try --help")),
     };
     Ok(Args {
-        server,
+        installs,
         store,
         home,
         account,
@@ -269,10 +281,6 @@ fn home(args: &Args) -> anyhow::Result<&places::Home> {
 }
 
 fn setup(args: &Args) -> anyhow::Result<(SignIn, Arc<dyn Storage>, PathBuf)> {
-    let server = args
-        .server
-        .clone()
-        .ok_or_else(|| anyhow!("set --server or MAIL_SERVER_URL"))?;
     let home = home(args)?;
     let accounts = home.accounts();
     let store = args.store.unwrap_or(if home.secrets_in_files() {
@@ -281,10 +289,10 @@ fn setup(args: &Args) -> anyhow::Result<(SignIn, Arc<dyn Storage>, PathBuf)> {
         StoreKind::Keyring
     });
     let storage: Arc<dyn Storage> = match store {
-        StoreKind::Keyring => Arc::new(KeyringStorage::new()),
+        StoreKind::Keyring => Arc::new(KeyringStorage::new(home.data().join("keyring.json"))),
         StoreKind::File => Arc::new(FileStorage::new(&accounts)),
     };
-    let sign_in = SignIn::new(server, Arc::clone(&storage))?;
+    let sign_in = SignIn::new(&args.installs, Arc::clone(&storage))?;
     Ok((sign_in, storage, accounts))
 }
 
@@ -308,9 +316,12 @@ async fn sign_in(args: &Args, handle: &str) -> anyhow::Result<()> {
     let print_url = args.print_url;
     tracing::info!(handle = %handle, "sign-in started");
     let signed = sign_in
-        .sign_in(&args.account, handle, move |authorize| {
-            open_url(&authorize.url, print_url)
-        })
+        .sign_in(
+            &args.account,
+            handle,
+            |step| tracing::debug!(?step, "sign-in step"),
+            move |authorize| open_url(&authorize.url, print_url),
+        )
         .await
         .context("signing in")?;
     tracing::info!(did = %signed.did, "signed in");
@@ -632,13 +643,13 @@ fn drain(events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>) {
     }
 }
 
-fn sign_out(args: &Args) -> anyhow::Result<()> {
-    let (sign_in, storage, accounts) = setup(args)?;
+async fn sign_out(args: &Args) -> anyhow::Result<()> {
+    let (sign_in, _storage, accounts) = setup(args)?;
     tracing::info!("sign-out started");
-    let record = storage.load(&args.account)?;
-    sign_in.sign_out(&args.account)?;
-    if let Some(record) = record
-        && let Err(error) = std::fs::remove_dir_all(accounts.join(&record.did))
+    let signed = sign_in.restore(&args.account)?;
+    sign_in.sign_out(&args.account).await?;
+    if let Some(signed) = signed
+        && let Err(error) = std::fs::remove_dir_all(accounts.join(&signed.did))
         && error.kind() != std::io::ErrorKind::NotFound
     {
         tracing::error!(error = %error, "the local store could not be removed");
@@ -648,6 +659,19 @@ fn sign_out(args: &Args) -> anyhow::Result<()> {
     }
     tracing::info!("sign-out done");
     println!("Signed out.");
+    Ok(())
+}
+
+/// Remove this install: every session ends, the key is forgotten, and the
+/// next sign-in registers a new install. Local mail stays.
+async fn forget_computer(args: &Args) -> anyhow::Result<()> {
+    let (sign_in, _storage, _accounts) = setup(args)?;
+    let host = sign_in.install_host();
+    sign_in.forget_install().await?;
+    match host {
+        Some(host) => println!("Removed {host}."),
+        None => println!("Nothing was registered."),
+    }
     Ok(())
 }
 

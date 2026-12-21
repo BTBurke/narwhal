@@ -1,47 +1,102 @@
-//! Where an account's session is kept: the DPoP private key, the access token
-//! and its expiry, the refresh token, and the DID and server URL.
+//! Where the install's secrets are kept: its client key, and each account's
+//! session (DPoP key, access and refresh tokens).
 //!
-//! One [`Record`] per account. [`KeyringStorage`] puts the record, as JSON, in
-//! one OS keyring entry per account; [`MemoryStorage`] is for tests. Never
-//! construct [`KeyringStorage`] in a test: it would read the real keyring.
+//! Everything is one [`Vault`], stored as one item, so the OS asks about the
+//! keyring at most once. Beside it, a [`Summary`] says what the vault holds
+//! without any secret in it: the install's hostname and each account's DID and
+//! PDS. The app reads the summary at launch, which never touches the keyring;
+//! the vault itself is opened only when a request needs a token, or after the
+//! user presses Sign in (`docs/signing-in.md`, "The keyring").
+//!
+//! [`KeyringStorage`] keeps the summary in a marker file (`keyring.json`) and
+//! reads the keyring only when the marker says there is something there.
+//! [`FileStorage`] keeps the vault in a private file whose summary costs
+//! nothing to read. [`MemoryStorage`] is for tests. Never construct
+//! [`KeyringStorage`] in a test: it would read the real keyring.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
-/// The keyring service name: one entry per account under it.
-pub const KEYRING_SERVICE: &str = "atmosphere-mail";
+/// The keyring service name; the vault is its one entry.
+pub const KEYRING_SERVICE: &str = "narwhal";
+/// The vault's entry under [`KEYRING_SERVICE`].
+const KEYRING_ENTRY: &str = "install";
 
-/// One account's stored session.
-///
-/// The `Debug` implementation redacts the key and both tokens: printing a
-/// record is safe.
+/// Everything secret the install holds.
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Vault {
+    /// The install's client identity, once made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<InstallRecord>,
+    /// Sessions by the caller's account name.
+    #[serde(default)]
+    pub accounts: BTreeMap<String, Session>,
+}
+
+/// The install's OAuth client identity (`docs/signing-in.md`, "Install
+/// identity").
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Record {
-    /// The sign-in server the session belongs to, e.g. `https://mail.example.com`.
-    pub server: String,
-    /// The signed-in account's DID.
+pub struct InstallRecord {
+    /// The install service's domain it registered with, e.g. `narwhal.at`.
+    pub domain: String,
+    /// The P-256 client key as a `did:key:`. A secret.
+    pub key: String,
+    /// `<label>.<domain>`, once the service has answered. A key saved without
+    /// one registers again (the service answers the same hostname).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+}
+
+/// One account's session with its PDS.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Session {
+    /// The account's DID.
     pub did: String,
-    /// The DPoP private key as a `did:key:` string. A secret.
+    /// The PDS the session's requests go to.
+    pub pds: String,
+    /// The authorization server that issued it.
+    pub issuer: String,
+    /// The DPoP private key as a `did:key:`. A secret.
     pub dpop_key: String,
     /// The current access token. A secret.
     pub access_token: String,
-    /// Unix seconds at which the access token expires (by the client's clock).
+    /// Unix seconds at which the access token expires (by our clock).
     pub access_expires_at: i64,
-    /// The current refresh token. A secret, and rotated at every refresh.
+    /// The current refresh token. A secret, rotated at every refresh.
     pub refresh_token: String,
 }
 
-impl fmt::Debug for Record {
+impl fmt::Debug for Vault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Record")
-            .field("server", &self.server)
+        f.debug_struct("Vault")
+            .field("install", &self.install)
+            .field("accounts", &self.accounts)
+            .finish()
+    }
+}
+
+impl fmt::Debug for InstallRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InstallRecord")
+            .field("domain", &self.domain)
+            .field("key", &"<redacted>")
+            .field("hostname", &self.hostname)
+            .finish()
+    }
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Session")
             .field("did", &self.did)
+            .field("pds", &self.pds)
+            .field("issuer", &self.issuer)
             .field("dpop_key", &"<redacted>")
             .field("access_token", &"<redacted>")
             .field("access_expires_at", &self.access_expires_at)
@@ -50,26 +105,84 @@ impl fmt::Debug for Record {
     }
 }
 
-/// Load, save and delete one account's [`Record`].
-///
-/// The account key is the caller's identifier for the account (the handle is
-/// a natural choice); the record itself carries the DID and server.
-pub trait Storage: Send + Sync {
-    /// The account's record, or `None` if it isn't stored.
-    fn load(&self, account: &str) -> Result<Option<Record>>;
-
-    /// Store (or replace) the account's record.
-    fn save(&self, account: &str, record: &Record) -> Result<()>;
-
-    /// Forget the account's record. Missing is not an error.
-    fn delete(&self, account: &str) -> Result<()>;
+/// What a [`Vault`] holds, with nothing secret in it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Summary {
+    /// The install's hostname, once registered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    /// Each signed-in account, by the caller's name for it.
+    #[serde(default)]
+    pub accounts: BTreeMap<String, AccountSummary>,
 }
 
-/// An in-memory [`Storage`], for tests and for a signed-in session that should
-/// not outlive its process.
+/// An account in a [`Summary`].
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccountSummary {
+    /// The account's DID.
+    pub did: String,
+    /// Its PDS.
+    pub pds: String,
+}
+
+impl Vault {
+    /// What this vault holds, without its secrets.
+    pub fn summary(&self) -> Summary {
+        Summary {
+            hostname: self
+                .install
+                .as_ref()
+                .and_then(|install| install.hostname.clone()),
+            accounts: self
+                .accounts
+                .iter()
+                .map(|(name, session)| {
+                    (
+                        name.clone(),
+                        AccountSummary {
+                            did: session.did.clone(),
+                            pds: session.pds.clone(),
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// Whether there is nothing to keep.
+    pub fn is_empty(&self) -> bool {
+        self.install.is_none() && self.accounts.is_empty()
+    }
+}
+
+/// Where the [`Vault`] is kept.
+pub trait Storage: Send + Sync {
+    /// What is stored, without opening the vault: never a keyring prompt.
+    fn summary(&self) -> Result<Option<Summary>>;
+
+    /// The vault, if [`Storage::summary`] says there is one. Opening it may
+    /// bring up the OS's keyring prompt.
+    fn load(&self) -> Result<Option<Vault>>;
+
+    /// The vault even when the summary is missing: after the user pressed Sign
+    /// in, so an install key the summary lost is found, not replaced.
+    fn open(&self) -> Result<Option<Vault>> {
+        self.load()
+    }
+
+    /// Store (or replace) the vault. An empty one is deleted instead.
+    fn save(&self, vault: &Vault) -> Result<()>;
+
+    /// Forget everything. Missing is not an error.
+    fn delete(&self) -> Result<()>;
+}
+
+/// An in-memory [`Storage`], for tests.
 #[derive(Debug, Default)]
 pub struct MemoryStorage {
-    records: Mutex<HashMap<String, Record>>,
+    vault: Mutex<Option<Vault>>,
+    /// How many times the vault was opened: tests check launch doesn't.
+    opens: Mutex<usize>,
 }
 
 impl MemoryStorage {
@@ -78,60 +191,70 @@ impl MemoryStorage {
         MemoryStorage::default()
     }
 
-    fn records(&self) -> std::sync::MutexGuard<'_, HashMap<String, Record>> {
-        self.records
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    /// How many times [`Storage::load`] or [`Storage::open`] read the vault.
+    pub fn opens(&self) -> usize {
+        *lock(&self.opens)
     }
 }
 
 impl Storage for MemoryStorage {
-    fn load(&self, account: &str) -> Result<Option<Record>> {
-        Ok(self.records().get(account).cloned())
+    fn summary(&self) -> Result<Option<Summary>> {
+        Ok(lock(&self.vault).as_ref().map(Vault::summary))
     }
 
-    fn save(&self, account: &str, record: &Record) -> Result<()> {
-        self.records().insert(account.to_owned(), record.clone());
+    fn load(&self) -> Result<Option<Vault>> {
+        *lock(&self.opens) += 1;
+        Ok(lock(&self.vault).clone())
+    }
+
+    fn save(&self, vault: &Vault) -> Result<()> {
+        *lock(&self.vault) = (!vault.is_empty()).then(|| vault.clone());
         Ok(())
     }
 
-    fn delete(&self, account: &str) -> Result<()> {
-        self.records().remove(account);
+    fn delete(&self) -> Result<()> {
+        *lock(&self.vault) = None;
         Ok(())
     }
 }
 
-/// The OS keyring: one entry per account, the [`Record`] serialised as JSON.
+/// The OS keyring: the [`Vault`] as JSON in one entry, and its [`Summary`] in
+/// a marker file the app can read without the keyring.
 ///
-/// On Linux this is the Secret Service (through `keyring`'s pure-Rust zbus
-/// store), so it compiles without desktop libraries. Keyring errors are
-/// reported by kind only: their platform payload is not passed through.
+/// Without the marker the keyring is never read at launch, so a first run
+/// shows no prompt. The marker is written after the keyring took the vault,
+/// and removed after the entry is deleted. On Linux this is the Secret Service
+/// (through `keyring`'s pure-Rust zbus store). Keyring errors are reported by
+/// kind only.
 pub struct KeyringStorage {
     service: String,
+    marker: PathBuf,
 }
 
 impl KeyringStorage {
-    /// Stores records under [`KEYRING_SERVICE`].
-    pub fn new() -> KeyringStorage {
-        KeyringStorage::with_service(KEYRING_SERVICE)
-    }
-
-    /// Stores records under a service of the caller's choosing.
-    pub fn with_service(service: impl Into<String>) -> KeyringStorage {
+    /// The vault under [`KEYRING_SERVICE`], its marker at `marker`.
+    pub fn new(marker: impl Into<PathBuf>) -> KeyringStorage {
         KeyringStorage {
-            service: service.into(),
+            service: KEYRING_SERVICE.to_owned(),
+            marker: marker.into(),
         }
     }
 
-    fn entry(&self, account: &str) -> Result<keyring::Entry> {
-        keyring::Entry::new(&self.service, account)
+    fn entry(&self) -> Result<keyring::Entry> {
+        keyring::Entry::new(&self.service, KEYRING_ENTRY)
             .map_err(|_| Error::Storage("the OS keyring is unavailable".into()))
     }
-}
 
-impl Default for KeyringStorage {
-    fn default() -> Self {
-        KeyringStorage::new()
+    fn read_entry(&self) -> Result<Option<Vault>> {
+        match self.entry()?.get_password() {
+            Ok(json) => serde_json::from_str(&json)
+                .map(Some)
+                .map_err(|_| Error::Corrupt("the keyring entry is not Narwhal's")),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err(Error::Storage(
+                "the OS keyring refused to read Narwhal's entry".into(),
+            )),
+        }
     }
 }
 
@@ -139,253 +262,254 @@ impl fmt::Debug for KeyringStorage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KeyringStorage")
             .field("service", &self.service)
+            .field("marker", &self.marker)
             .finish()
     }
 }
 
 impl Storage for KeyringStorage {
-    fn load(&self, account: &str) -> Result<Option<Record>> {
-        let entry = self.entry(account)?;
-        match entry.get_password() {
-            Ok(json) => serde_json::from_str(&json)
-                .map(Some)
-                .map_err(|_| Error::Corrupt("the keyring entry is not a session record")),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(_) => Err(Error::Storage(
-                "the OS keyring refused to read the account".into(),
-            )),
-        }
+    fn summary(&self) -> Result<Option<Summary>> {
+        read_json(&self.marker, "the keyring marker")
     }
 
-    fn save(&self, account: &str, record: &Record) -> Result<()> {
-        let json = serde_json::to_string(record)
-            .map_err(|_| Error::Storage("the session record could not be serialised".into()))?;
-        self.entry(account)?
+    fn load(&self) -> Result<Option<Vault>> {
+        if !self.marker.exists() {
+            return Ok(None);
+        }
+        self.read_entry()
+    }
+
+    fn open(&self) -> Result<Option<Vault>> {
+        self.read_entry()
+    }
+
+    fn save(&self, vault: &Vault) -> Result<()> {
+        if vault.is_empty() {
+            return self.delete();
+        }
+        let json = serde_json::to_string(vault)
+            .map_err(|_| Error::Storage("the vault could not be serialised".into()))?;
+        self.entry()?
             .set_password(&json)
-            .map_err(|_| Error::Storage("the OS keyring refused to save the account".into()))
+            .map_err(|_| Error::Storage("the OS keyring refused to save Narwhal's entry".into()))?;
+        write_private(&self.marker, &vault.summary(), "the keyring marker")
     }
 
-    fn delete(&self, account: &str) -> Result<()> {
-        match self.entry(account)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err(Error::Storage(
-                "the OS keyring refused to delete the account".into(),
-            )),
+    fn delete(&self) -> Result<()> {
+        match self.entry()?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(_) => {
+                return Err(Error::Storage(
+                    "the OS keyring refused to delete Narwhal's entry".into(),
+                ));
+            }
         }
+        remove(&self.marker, "the keyring marker")
     }
 }
 
-/// A file per account, for machines without an OS keyring (a Linux desktop
-/// with no Secret Service, headless development servers, CI): one `session.json`, created `0600`, in the
-/// account's own directory under the root given to [`FileStorage::new`].
-///
-/// The OS keyring is the default: file storage leaves the DPoP key and both
-/// tokens in a plain file on disk. The app uses it only when Linux has no
-/// keyring, or when told to (`MAIL_SIGNIN_STORE=file`).
+/// The [`Vault`] in a private file (`0600`, in a `0700` directory), for a
+/// desktop with no keyring and for a home of its own (`places`). Its summary
+/// is read from the same file: there is no prompt to avoid.
 pub struct FileStorage {
-    root: PathBuf,
+    path: PathBuf,
 }
 
 impl FileStorage {
-    /// Stores each account in a directory under `root`.
-    pub fn new(root: impl Into<PathBuf>) -> FileStorage {
-        FileStorage { root: root.into() }
+    /// The vault at `dir/secrets.json`.
+    pub fn new(dir: impl AsRef<Path>) -> FileStorage {
+        FileStorage {
+            path: dir.as_ref().join("secrets.json"),
+        }
     }
 
-    /// The directory one account's session lives in.
-    pub fn account_dir(&self, account: &str) -> PathBuf {
-        self.root.join(file_name(account))
-    }
-
-    /// Whether the account has a file here, readable or not.
-    pub fn holds(&self, account: &str) -> bool {
-        self.path(account).exists()
-    }
-
-    fn path(&self, account: &str) -> PathBuf {
-        self.account_dir(account).join("session.json")
+    /// Whether there is a vault file, readable or not.
+    pub fn holds(&self) -> bool {
+        self.path.exists()
     }
 }
 
 impl fmt::Debug for FileStorage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FileStorage")
-            .field("root", &self.root)
+            .field("path", &self.path)
             .finish()
     }
 }
 
 impl Storage for FileStorage {
-    fn load(&self, account: &str) -> Result<Option<Record>> {
-        match std::fs::read(self.path(account)) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(|_| Error::Corrupt("the session file is not a session record")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(_) => Err(Error::Storage("the session file could not be read".into())),
-        }
+    fn summary(&self) -> Result<Option<Summary>> {
+        Ok(self.load()?.map(|vault| vault.summary()))
     }
 
-    fn save(&self, account: &str, record: &Record) -> Result<()> {
-        let json = serde_json::to_vec(record)
-            .map_err(|_| Error::Storage("the session record could not be serialised".into()))?;
-        let dir = self.account_dir(account);
-        std::fs::create_dir_all(&dir)
-            .map_err(|_| Error::Storage("the session directory could not be made".into()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-                .map_err(|_| Error::Storage("the session directory could not be secured".into()))?;
-        }
-        let path = self.path(account);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options
-            .open(&path)
-            .map_err(|_| Error::Storage("the session file could not be written".into()))?;
-        use std::io::Write as _;
-        file.write_all(&json)
-            .map_err(|_| Error::Storage("the session file could not be written".into()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                .map_err(|_| Error::Storage("the session file could not be secured".into()))?;
-        }
-        Ok(())
+    fn load(&self) -> Result<Option<Vault>> {
+        read_json(&self.path, "the secrets file")
     }
 
-    fn delete(&self, account: &str) -> Result<()> {
-        match std::fs::remove_file(self.path(account)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => {
-                return Err(Error::Storage(
-                    "the session file could not be removed".into(),
-                ));
-            }
+    fn save(&self, vault: &Vault) -> Result<()> {
+        if vault.is_empty() {
+            return self.delete();
         }
-        // The account directory is only ours; leaving a non-empty one alone
-        // is harmless (a cache may share the name).
-        let _ = std::fs::remove_dir(self.account_dir(account));
-        Ok(())
+        write_private(&self.path, vault, "the secrets file")
+    }
+
+    fn delete(&self) -> Result<()> {
+        remove(&self.path, "the secrets file")
     }
 }
 
-/// A file-system-safe, collision-free name for an account key: anything
-/// outside `[A-Za-z0-9._-]` is percent-encoded (`did:plc:x` becomes
-/// `did%3Aplc%3Ax`).
-fn file_name(account: &str) -> String {
-    let mut out = String::with_capacity(account.len() + 4);
-    for byte in account.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_') {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "%{byte:02X}");
-        }
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path, what: &str) -> Result<Option<T>> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| Error::Corrupt("a stored file is not Narwhal's")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(Error::Storage(format!("{what} could not be read"))),
     }
-    if out.is_empty() {
-        out.push_str("%00");
+}
+
+/// Write `value` as JSON, private to the user, replacing the file whole so a
+/// crash leaves the old one or the new one.
+fn write_private<T: Serialize>(path: &Path, value: &T, what: &str) -> Result<()> {
+    let json = serde_json::to_vec(value)
+        .map_err(|_| Error::Storage(format!("{what} could not be serialised")))?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| Error::Storage(format!("{what} has no directory")))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|_| Error::Storage(format!("the directory for {what} could not be made")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|_| {
+            Error::Storage(format!("the directory for {what} could not be secured"))
+        })?;
     }
-    out
+    let temporary = path.with_extension("json.new");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let failed = || Error::Storage(format!("{what} could not be written"));
+    let mut file = options.open(&temporary).map_err(|_| failed())?;
+    use std::io::Write as _;
+    file.write_all(&json).map_err(|_| failed())?;
+    file.sync_all().map_err(|_| failed())?;
+    drop(file);
+    std::fs::rename(&temporary, path).map_err(|_| failed())
+}
+
+fn remove(path: &Path, what: &str) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(Error::Storage(format!("{what} could not be removed"))),
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn record() -> Record {
-        Record {
-            server: "https://mail.example.com".into(),
-            did: "did:plc:someone".into(),
-            dpop_key: "did:key:zPRIVATEKEYMATERIAL".into(),
-            access_token: "ACCESS-TOKEN-MATERIAL".into(),
-            access_expires_at: 1_000_900,
-            refresh_token: "REFRESH-TOKEN-MATERIAL".into(),
+    fn vault() -> Vault {
+        let mut accounts = BTreeMap::new();
+        accounts.insert(
+            "default".to_owned(),
+            Session {
+                did: "did:plc:someone".into(),
+                pds: "https://pds.example.com".into(),
+                issuer: "https://pds.example.com".into(),
+                dpop_key: "did:key:zDPOPKEYMATERIAL".into(),
+                access_token: "ACCESS-TOKEN-MATERIAL".into(),
+                access_expires_at: 1_000_900,
+                refresh_token: "REFRESH-TOKEN-MATERIAL".into(),
+            },
+        );
+        Vault {
+            install: Some(InstallRecord {
+                domain: "narwhal.at".into(),
+                key: "did:key:zCLIENTKEYMATERIAL".into(),
+                hostname: Some("client-abcdabcdabcd.narwhal.at".into()),
+            }),
+            accounts,
         }
     }
 
     #[test]
     fn debug_redacts_secrets() {
-        let text = format!("{:?}", record());
-        assert!(!text.contains("PRIVATEKEY"), "{text}");
-        assert!(!text.contains("ACCESS-TOKEN"), "{text}");
-        assert!(!text.contains("REFRESH-TOKEN"), "{text}");
+        let text = format!("{:?}", vault());
+        for secret in ["DPOPKEY", "CLIENTKEY", "ACCESS-TOKEN", "REFRESH-TOKEN"] {
+            assert!(!text.contains(secret), "{text}");
+        }
         assert!(text.contains("did:plc:someone"), "{text}");
-        assert!(text.contains("https://mail.example.com"), "{text}");
+        assert!(text.contains("client-abcdabcdabcd.narwhal.at"), "{text}");
+    }
+
+    #[test]
+    fn the_summary_holds_no_secret() {
+        let text = serde_json::to_string(&vault().summary()).unwrap();
+        for secret in ["did:key", "TOKEN"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        assert!(text.contains("did:plc:someone"), "{text}");
+        assert!(text.contains("https://pds.example.com"), "{text}");
     }
 
     #[test]
     fn memory_storage_round_trips() {
         let storage = MemoryStorage::new();
-        assert!(storage.load("someone.example").unwrap().is_none());
-        storage.save("someone.example", &record()).unwrap();
-        assert_eq!(storage.load("someone.example").unwrap(), Some(record()));
-        storage.delete("someone.example").unwrap();
-        assert!(storage.load("someone.example").unwrap().is_none());
-        storage.delete("someone.example").unwrap();
+        assert!(storage.summary().unwrap().is_none());
+        storage.save(&vault()).unwrap();
+        assert_eq!(storage.summary().unwrap(), Some(vault().summary()));
+        assert_eq!(storage.opens(), 0);
+        assert_eq!(storage.load().unwrap(), Some(vault()));
+        assert_eq!(storage.opens(), 1);
+        storage.save(&Vault::default()).unwrap();
+        assert!(storage.load().unwrap().is_none());
     }
 
     #[test]
-    fn record_json_round_trips() {
-        let json = serde_json::to_string(&record()).unwrap();
-        let back: Record = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, record());
-    }
-
-    #[test]
-    fn file_storage_round_trips() {
+    fn file_storage_round_trips_privately() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = FileStorage::new(dir.path());
-        assert!(storage.load("someone.example").unwrap().is_none());
-        storage.save("someone.example", &record()).unwrap();
-        assert_eq!(storage.load("someone.example").unwrap(), Some(record()));
-        assert_eq!(
-            storage.account_dir("someone.example"),
-            dir.path().join("someone.example")
-        );
-        storage.delete("someone.example").unwrap();
-        assert!(storage.load("someone.example").unwrap().is_none());
-        storage.delete("someone.example").unwrap();
-    }
-
-    #[test]
-    fn file_storage_is_private_and_encodes_odd_account_keys() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = FileStorage::new(dir.path());
-        let account = "did:plc:some/one";
-        storage.save(account, &record()).unwrap();
-        let path = storage.path(account);
-        assert!(path.starts_with(dir.path()));
-        assert!(!path.to_string_lossy().contains("some/one"));
-        assert_eq!(storage.load(account).unwrap(), Some(record()));
-
+        let accounts = dir.path().join("accounts");
+        let storage = FileStorage::new(&accounts);
+        assert!(!storage.holds());
+        assert!(storage.load().unwrap().is_none());
+        storage.save(&vault()).unwrap();
+        assert!(storage.holds());
+        assert_eq!(storage.load().unwrap(), Some(vault()));
+        assert_eq!(storage.summary().unwrap(), Some(vault().summary()));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let dir_mode = std::fs::metadata(storage.account_dir(account))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
-            let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(dir_mode, 0o700);
-            assert_eq!(file_mode, 0o600);
+            let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&accounts), 0o700);
+            assert_eq!(mode(&accounts.join("secrets.json")), 0o600);
         }
+        storage.save(&Vault::default()).unwrap();
+        assert!(!storage.holds());
+        storage.delete().unwrap();
     }
 
     #[test]
-    fn file_storage_debug_names_no_secret() {
-        let storage = FileStorage::new("/tmp/accounts");
-        let text = format!("{storage:?}");
-        assert!(text.contains("/tmp/accounts"), "{text}");
-        assert!(!text.contains("TOKEN"), "{text}");
+    fn keyring_storage_without_a_marker_never_reads_the_keyring() {
+        // An entry that can't exist: were the keyring read, the test machine's
+        // keyring would answer (or prompt). The missing marker stops it first.
+        let dir = tempfile::tempdir().unwrap();
+        let storage = KeyringStorage {
+            service: "narwhal-test-never-read".into(),
+            marker: dir.path().join("keyring.json"),
+        };
+        assert!(storage.summary().unwrap().is_none());
+        assert!(storage.load().unwrap().is_none());
     }
 }

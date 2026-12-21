@@ -1,6 +1,6 @@
 // The Worker end to end, with its D1 database and rate limiter (miniflare).
 import { exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { COOKIE, SCOPE } from "../src/oauth.js";
 import { didKey } from "../src/jose.js";
 import { LABEL } from "../src/label.js";
@@ -56,7 +56,9 @@ describe("registration", () => {
     const response = await register(key);
     expect(response.status).toBe(201);
     const { hostname, client_id } = await response.json();
-    expect(hostname).toMatch(/^bobs-macbook-pro-macos-[a-z2-7]{4}\.narwhal\.at$/);
+    expect(hostname).toMatch(/^client-[a-z2-7]{12}\.narwhal\.at$/);
+    // Nothing of the machine or OS is in it.
+    expect(hostname).not.toMatch(/bob|macbook|macos/);
     expect(client_id).toBe(`https://${hostname}/oauth-client-metadata.json`);
 
     // Again with the same key: the same install.
@@ -65,9 +67,11 @@ describe("registration", () => {
     expect((await again.json()).hostname).toBe(hostname);
   });
 
-  it("works for a name with nothing usable in it", async () => {
+  it("names any machine, in any script, by its metadata alone", async () => {
     const { hostname } = await install({ machine: "我的电脑", os: "windows" });
-    expect(hostname).toMatch(/^windows-[a-z2-7]{4}\.narwhal\.at$/);
+    expect(hostname).toMatch(/^client-[a-z2-7]{12}\.narwhal\.at$/);
+    const metadata = await (await fetchAs(`https://${hostname}/oauth-client-metadata.json`)).json();
+    expect(metadata.client_name).toBe("Narwhal · 我的电脑 (Windows)");
   });
 
   it("refuses a key the request wasn't signed with", async () => {
@@ -145,12 +149,13 @@ describe("metadata", () => {
   });
 
   it.each([
-    "https://bobs-macbook-pro-macos-aaaa.narwhal.at", // install-shaped, never registered
+    "https://client-aaaaaaaaaaaa.narwhal.at", // install-shaped, never registered
+    "https://bobs-macbook-pro-macos-aaaa.narwhal.at", // the old shape
     "https://clients.narwhal.at",
     "https://mail.narwhal.at",
     "https://narwhal.at",
     "https://a.b.narwhal.at",
-    "https://linux-abcd.narwhal.at.evil.example",
+    "https://client-abcdabcdabcd.narwhal.at.evil.example",
   ])("is 404 for %s", async (origin) => {
     expect((await fetchAs(`${origin}/oauth-client-metadata.json`)).status).toBe(404);
   });
@@ -233,7 +238,7 @@ describe("sign-in in the browser", () => {
     ["a port that isn't a number", { port: "51234" }],
     ["plain http", { authorization_url: "http://pds.example/oauth/authorize" }],
     ["another site", { authorization_url: "https://evil.example/" }],
-    ["another client", { authorization_url: authorizationUrl("https://linux-abcd.narwhal.at") }],
+    ["another client", { authorization_url: authorizationUrl("https://client-abcdabcdabcd.narwhal.at") }],
   ])("refuses a start with %s", async (_, claims, edit = (u) => u) => {
     const it = await install();
     const response = await fetchAs(edit(await startUrl(it, claims)));
@@ -276,5 +281,24 @@ describe("removing an install", () => {
     expect((await removal(it, { htm: "GET" })).status).toBe(401);
     expect((await fetchAs(`${it.origin}/installs/self`, { method: "DELETE" })).status).toBe(401);
     expect((await fetchAs(`${it.origin}/oauth-client-metadata.json`)).status).toBe(200);
+  });
+});
+
+describe("logs", () => {
+  it("log the ray id and the path, never the query", async () => {
+    const lines = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((line) => lines.push(line));
+    try {
+      const where = await install();
+      const response = await fetchAs(`${where.origin}/oauth/callback?code=SECRET-CODE&state=x`, {
+        headers: { "cf-ray": "8f00000000000001-AMS" },
+      });
+      expect(response.status).toBe(400);
+    } finally {
+      spy.mockRestore();
+    }
+    const last = JSON.parse(lines.at(-1));
+    expect(last).toMatchObject({ method: "GET", path: "/oauth/callback", status: 400, ray: "8f00000000000001-AMS" });
+    expect(lines.join("\n")).not.toContain("SECRET-CODE");
   });
 });

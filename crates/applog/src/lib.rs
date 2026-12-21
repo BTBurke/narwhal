@@ -144,8 +144,13 @@ fn filter(options: &Options) -> EnvFilter {
     {
         return filter;
     }
+    // atproto-identity logs a failed half of handle resolution (no `_atproto`
+    // TXT record, say) at error even when the other half answered. The
+    // signin crate logs a resolution that really failed, with its error.
+    let quiet = ",atproto_identity::resolve=off";
     if options.debug {
         let mut directives = String::from("info");
+        directives.push_str(quiet);
         for target in CLIENT_TARGETS {
             directives.push(',');
             directives.push_str(target);
@@ -153,7 +158,7 @@ fn filter(options: &Options) -> EnvFilter {
         }
         EnvFilter::new(directives)
     } else {
-        EnvFilter::new("info")
+        EnvFilter::new(format!("info{quiet}"))
     }
 }
 

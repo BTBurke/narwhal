@@ -1,40 +1,30 @@
 [package]
 name = "signin"
-description = "The desktop app's OAuth client of the sign-in server: PAR, loopback, PKCE, DPoP, tokens and refresh"
+description = "The install's OAuth client: registration with the install service, sign-in at the user's PDS, sessions, refresh, requests"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# DPoP proofs, PKCE and the key types come from the same atproto crates the
-# server validates with (MIT, crates.io).
+# PAR, PKCE, DPoP, client assertions, refresh and revoke (MIT, crates.io).
 atproto-identity = "0.15"
 atproto-oauth = "0.15"
+base64 = "0.22"
 # Upload bodies, as reqwest takes them without a copy per retry.
 bytes = "1"
-# The OS keyring: one entry per account, holding the record as JSON.
+# atproto-oauth's request records carry chrono times.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The machine's name, for the install's hostname.
+gethostname = "1"
+# The OS keyring: one entry holding the vault as JSON.
 keyring = "4.2"
-reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls-no-provider"] }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-# `rt` is for the live-update task; the rest is the sign-in flow's own I/O.
 tokio = { version = "1", default-features = false, features = ["io-util", "net", "rt", "sync", "time"] }
-# The live-update websocket (`crates/server/src/notices.rs`). `native-roots`
-# reuses the rustls/rustls-native-certs already in the lock file (as reqwest's
-# TLS does) instead of adding webpki roots.
-tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
-# The websocket's TLS needs a process-wide rustls provider: with both ring
-# (the app) and aws-lc-rs (reqwest) compiled in, rustls can't pick one.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-futures-util = "0.3"
 
 [dev-dependencies]
-# The real server, in process (`crates/server/tests/authz.rs` builds it the same
-# way), so the client talks to the authorization server it will meet in use.
-axum = "0.8"
-narwhal-server = { path = "../server" }
-rusqlite = "0.43"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }

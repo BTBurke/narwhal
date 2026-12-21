@@ -53,6 +53,9 @@ pub(crate) enum Onboarding {
     Failed { signed: SignedIn, reason: String },
     /// An added mailbox can't be reached any more: offer to remove it.
     Unavailable { kind: String, pending: u64 },
+    /// The session lapsed (revoked, or its grant ran out): sign the same
+    /// account in again, a handle or DID already known, with no typing.
+    SignInAgain { subject: String },
 }
 
 /// One step's words and buttons.
@@ -80,7 +83,7 @@ impl Onboarding {
         ) = match self {
             Onboarding::Looking { .. } => (
                 "Looking for your mailbox",
-                "Checking your PDS for a comail mailbox…".to_owned(),
+                "Checking your account for a mailbox…".to_owned(),
                 Some(("account-cancel", "Cancel", |this, _, cx| {
                     this.onboarding_sign_out(cx)
                 })),
@@ -131,7 +134,7 @@ impl Onboarding {
             Onboarding::Unavailable { kind, pending } => (
                 "Mailbox unavailable",
                 format!(
-                    "{} If you moved your account to another PDS or the mailbox was removed, \
+                    "{} If you moved your account to another host or the mailbox was removed, \
                      remove the account and sign in again. Removing it deletes the mail stored \
                      on this device{}.",
                     unavailable::sentence(kind),
@@ -148,6 +151,22 @@ impl Onboarding {
                     "account-remove",
                     "Remove account",
                     Some(|this, _, cx| this.onboarding_remove(cx)),
+                )),
+            ),
+            Onboarding::SignInAgain { subject } => (
+                "Sign in again",
+                format!(
+                    "Narwhal is no longer signed in as {subject}. It may have been signed out \
+                     from your account’s settings, or the sign-in ran out. Your mail is still \
+                     on this computer."
+                ),
+                Some(("account-not-now", "Not now", |this, window, cx| {
+                    this.onboarding_dismiss(window, cx)
+                })),
+                Some((
+                    "account-sign-in-again",
+                    "Sign in",
+                    Some(|this, _, cx| this.sign_in_again(cx)),
                 )),
             ),
         };
@@ -306,10 +325,58 @@ impl Shell {
                 self.close_onboarding();
                 cx.notify();
             }
+            Some(Onboarding::SignInAgain { .. }) => {
+                // A sign-in waiting for the browser stops with it.
+                self.sign_in_cancel = None;
+                self.close_onboarding();
+                self.notify_user("Not signed in: run “Sign in again” to sync", cx);
+                cx.notify();
+            }
             Some(_) => self.onboarding_sign_out(cx),
             None => return,
         }
         self.pane_focus(Pane::List).focus(window, cx);
+    }
+
+    /// The session lapsed: offer to sign the same account in again, and
+    /// look it up meanwhile so the browser opens straight away.
+    pub(crate) fn session_lapsed(&mut self, cx: &mut Context<Self>) {
+        let Some(subject) = self
+            .account
+            .as_ref()
+            .map(|account| account.sign_in_subject())
+        else {
+            return;
+        };
+        warn!("the session lapsed; offering to sign in again");
+        if let Some(config) = &self.comail {
+            config.look_up(subject.clone());
+        }
+        self.onboarding_error = None;
+        self.onboarding = Some(Onboarding::SignInAgain { subject });
+        cx.notify();
+    }
+
+    /// "Sign in" in the dialog, or the palette's "Sign in again".
+    pub(crate) fn sign_in_again(&mut self, cx: &mut Context<Self>) {
+        let subject = match &self.onboarding {
+            Some(Onboarding::SignInAgain { subject }) => subject.clone(),
+            _ => match self.account.as_ref() {
+                Some(account) => {
+                    let subject = account.sign_in_subject();
+                    self.onboarding = Some(Onboarding::SignInAgain {
+                        subject: subject.clone(),
+                    });
+                    subject
+                }
+                None => return,
+            },
+        };
+        self.onboarding_error = None;
+        if let Err(reason) = self.sign_in(&subject, cx) {
+            self.onboarding_error = Some(sentence(&reason.to_string()).into());
+        }
+        cx.notify();
     }
 
     /// The worker found the added mailbox unreachable for good.
@@ -359,10 +426,30 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        let copy = match self.onboarding.as_ref()? {
-            unavailable @ Onboarding::Unavailable { .. } => unavailable.copy(),
+        let mut copy = match self.onboarding.as_ref()? {
+            step @ (Onboarding::Unavailable { .. } | Onboarding::SignInAgain { .. }) => step.copy(),
             _ => return None,
         };
+        if matches!(self.onboarding, Some(Onboarding::SignInAgain { .. })) {
+            if self.sign_in_cancel.is_some() {
+                // Running: say where it is, and the button waits.
+                copy.body = match &self.sign_in_progress {
+                    Some(signin::Progress::WaitingForBrowser) => {
+                        "Finish signing in in your browser.".to_owned()
+                    }
+                    step => crate::sign_in_screen::progress_line(step.as_ref()).to_string(),
+                };
+                copy.primary = Some(("account-sign-in-again", "Signing in…", None));
+            } else if let Some(error) = &self.onboarding_error {
+                copy.body = error.to_string();
+                copy.primary = Some((
+                    "account-sign-in-again",
+                    "Try again",
+                    Some(|this, _, cx| this.sign_in_again(cx)),
+                ));
+            }
+        }
+
         // Keys need a home: Esc closes the dialog through the shell's
         // `dismiss`.
         if window.focused(cx).is_none() {

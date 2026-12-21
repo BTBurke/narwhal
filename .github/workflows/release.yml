@@ -33,9 +33,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Release builds sign in here unless MAIL_SERVER_URL says otherwise
-  # (crates/narwhal/src/build_info.rs).
-  NARWHAL_DEFAULT_SERVER: https://mail.narwhal.at
 
 jobs:
   version:
