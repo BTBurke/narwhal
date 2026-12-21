@@ -20,18 +20,14 @@
 		{
 			"binding": "RELEASES",
 			"bucket_name": "narwhal-releases"
-		},
-		{
-			"bucket_name": "narwhal-releases",
-			"binding": "narwhal_releases"
 		}
 	],
-	// Until the cut-over, the Worker answers only on its workers.dev address, for
-	// checking; the narwhal.at route is added then (issue 4698db8). It is the
-	// apex only: install hosts (*.narwhal.at) belong to the install service.
+	// The apex only: install hosts (*.narwhal.at) belong to the install
+	// service, and mail.narwhal.at is the old sign-in server until it retires.
+	// workers.dev stays on for checking a deploy until the VPS is gone (0ecab02).
 	"workers_dev": true,
 	"preview_urls": false,
-	"routes": [],
+	"routes": [{ "pattern": "narwhal.at/*", "zone_name": "narwhal.at" }],
 	// No request logs: query strings can carry codes and tokens.
 	"observability": {
 		"enabled": false
