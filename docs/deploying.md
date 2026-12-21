@@ -95,13 +95,16 @@ that `narwhal.at/install.sh` is still the site's. It registers nothing.
    (as for the site), no managed-challenge rules on `*.narwhal.at`.
 4. `just clients-deploy`. The first run creates the database and writes its id into
    `cloudflare/clients/wrangler.jsonc`: commit that.
-5. Fetch a real log line from the dashboard (Workers Logs) and check it holds method, path, status and
-   time, and no URL: invocation logs are off and query strings redacted, but Cloudflare doesn't
-   document what it attaches to a Worker's own lines.
+5. `just clients-logs` after a request with a query string (say `/oauth/callback?code=x`): the stored
+   line's `$workers.event.request.url` must end at the path. Done 2026-12-21.
 
 ### Operating
 
-- Logs: the Worker's own lines only (`observability` in `wrangler.jsonc`). Don't `wrangler tail` it:
+- Logs: the Worker's own lines (`source`: method, path, status, ms), kept seven days. Cloudflare
+  attaches the request URL to each (`$workers.event.request.url`, so the install's hostname), and
+  `redact_query_string` in `wrangler.jsonc` drops its query string: never turn that off.
+  `just clients-logs [HOURS]` prints what is stored, every field (the token needs Workers
+  Observability Read). Don't `wrangler tail` it:
   tail shows each request's full URL, with sign-in codes in its query string.
 - State: D1, one row per install (hostname, public key, machine name, OS, when). No backups yet;
   losing it ends every install's sessions within ten minutes, and each install must register and sign

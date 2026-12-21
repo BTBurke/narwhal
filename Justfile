@@ -78,6 +78,10 @@ site-dev: site-build
 clients-test:
     {{in_shell}} sh -c 'cd cloudflare/clients && pnpm install --frozen-lockfile && pnpm test'
 
+# Show what Workers Logs stored for the install service in the last HOURS hours
+clients-logs HOURS="1":
+    {{in_shell}} secrets exec -- scripts/clients-logs.sh {{HOURS}}
+
 # Deploy the install service (cloudflare/clients) and check what it serves
 clients-deploy: clients-test
     {{in_shell}} secrets exec -- scripts/clients-deploy.sh

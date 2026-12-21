@@ -32,9 +32,11 @@
 	"workers_dev": false,
 	"preview_urls": false,
 	"routes": [{ "pattern": "*.narwhal.at/*", "zone_name": "narwhal.at" }],
-	// Only the Worker's own lines (method, path, status, time). Invocation logs
-	// would store each request's URL with its query string (sign-in codes) and
-	// headers; redact_query_string is a second guard.
+	// Only the Worker's own lines (method, path, status, time); invocation logs
+	// would add headers. Cloudflare still attaches each request's URL to every
+	// line ($workers.event.request.url), and redact_query_string is what drops
+	// its query string, sign-in codes included (checked 2026-12-21 with a fake
+	// code: the whole query is gone). Never turn it off.
 	"observability": {
 		"enabled": true,
 		"redact_query_string": true,
