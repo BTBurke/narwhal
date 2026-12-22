@@ -67,7 +67,6 @@ rustPlatform.buildRustPackage {
   buildInputs = runtimeLibs;
 
   env = {
-    NARWHAL_DEFAULT_SERVER = "https://mail.narwhal.at";
     # Deliberately not a release version: this copy is updated with Nix, so the
     # app must not offer its own updates (crates/narwhal/src/build_info.rs).
     NARWHAL_VERSION = "nix-${rev}";

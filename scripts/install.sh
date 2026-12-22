@@ -11,7 +11,7 @@
 #   NARWHAL_RELEASE=v0.1.0-alpha.1   a given release instead of the newest
 #   ... | bash -s -- --uninstall     remove the app (your mail and sign-in stay)
 #
-# Builds come from https://narwhal.at/download/ (scripts/sync-release.sh puts
+# Builds come from https://narwhal.at/download/ (`just release-publish` puts
 # them there; docs/deploying.md).
 
 # Everything runs from main, on the last line: a download cut short runs nothing.

@@ -5,9 +5,9 @@ Status: agreed 2026-12-20 after a spike against the reference PDS. The install s
 2026-12-21: registration, sign-in, refresh, sign-out, "Forget this computer"); reads and writes
 already go to the PDS with that session. Reports go to the install service too (2026-12-21,
 `docs/reports.md`), and so do live updates (2026-12-21, [Live updates](#live-updates)). It replaces the earlier design,
-in which our server held each user's OAuth session and made their writes; `crates/server` still
-holds that and goes in issue 3303055 ([Moving from the current
-server](#moving-from-the-current-server)). Spaces are in beta, so details below may
+in which our server held each user's OAuth session and made their writes; that server
+(`crates/server`) was removed in 3303055 ([Moving from the old
+server](#moving-from-the-old-server)). Spaces are in beta, so details below may
 change with them.
 
 The goal: with a comail account, open the app and your mail shows up. You sign in again on that
@@ -371,7 +371,7 @@ Built 2026-12-21 (`cloudflare/clients/src/notices.js`, `crates/signin/src/notice
   While the webhook is registered and the socket is up it still polls every 10 minutes, for a notice
   lost on the way.
 
-What was learnt about registrations live (pds.rip, 2026-12-12, still in `crates/server/src/register.rs`):
+What was learnt about registrations live (pds.rip, 2026-12-12, in the old server's `register.rs`, removed in 3303055):
 `notify.endpoint` is a base URL (the host appends `/xrpc/<method>`); the host confirms before storing;
 an update kind we don't know is answered 200 and ignored; no client attestation is needed for the
 user's own mailbox space.
@@ -467,12 +467,12 @@ binaries outgrow the static-asset size limit and a bucket of its own needs no pu
 `docs/deploying.md` changes when that is built. The release chain's trust doesn't change: `install.sh`
 and the app still check `release.json`'s signature.
 
-## Moving from the current server
+## Moving from the old server
 
-Goes:
+Removed in 3303055 (v0.1.0-alpha.3 is the first release without it):
 
-- `crates/server`'s authorization server (`authz.rs`) and the app's OAuth client of it
-  (`crates/signin`);
+- `crates/server`'s authorization server (`authz.rs`) and the app's OAuth client of it (the old
+  `crates/signin`, since rewritten as the install's own client);
 - the upstream sessions, their encrypted refresh tokens and refresh sweep (`upstream.rs`, `store.rs`);
 - the `applyWrites` and `uploadBlob` proxies and the delegation-token route;
 - the server's own `authorizeSpaceSync` registrations (`register.rs`), replaced by the app's own with
@@ -481,9 +481,8 @@ Goes:
 Changes: the notices websocket (`notices.rs`) becomes the relay; `POST /reports` moved to the
 install service (`cloudflare/clients`).
 
-Existing sign-ins (the alpha) can't be carried over: their sessions are the server's, bound to its
-key. Users sign in once more; the old "Atmosphere Mail" entries on their PDS's Apps page are revoked
-when the server is shut down.
+Sign-ins made through the server can't be carried over: their sessions were the server's, bound to
+its key. Only the test account ever had one (the alpha was never shared), so nothing was migrated.
 
 ## Crates
 
@@ -507,15 +506,10 @@ install service otherwise), or `mailsync sign-in HANDLE`. That is safe while the
 adds hostnames, and a development install is an install like any other, removable with
 `DELETE /installs/self`.
 
-The spike (2026-12-20) ran two stand-in installs as `narwhal-server` instances behind one cloudflared
-named tunnel, each with its own hostname. `cloudflared tunnel route dns` adds the record in the zone
-of the `cert.pem` it finds, whatever domain the hostname names, so log in to the right zone first.
-
-Until it is removed (3303055), the old server still runs, though the app no longer uses it: `just server` on `127.0.0.1:$MAIL_SERVER_PORT`,
-data in `.server-data/`, configured by `MAIL_SERVER_PUBLIC_URL`, `MAIL_SERVER_BIND`,
-`MAIL_SERVER_DATA_DIR`, `MAIL_SERVER_LOG`, `MAIL_SERVER_DEV` and `MAIL_SERVER_DNS` (`crates/server/src/config.rs`
-documents each). Its `/dev` routes (`/dev/login?handle=…`, `/dev/sessions/ID/delegation`) are
-unauthenticated: never enable them on a deployed server.
+The spike (2026-12-20) ran two stand-in installs as instances of the old server behind one
+cloudflared named tunnel, each with its own hostname. `cloudflared tunnel route dns` adds the record
+in the zone of the `cert.pem` it finds, whatever domain the hostname names, so log in to the right
+zone first.
 
 ## Open questions
 

@@ -10,4 +10,5 @@ them and says what is missing.
 Your sign-in is kept in your keyring (GNOME Keyring, KWallet or another
 Secret Service), or, if there is none, in a file only you can read.
 
-It signs in through https://mail.narwhal.at. Logs: ~/.local/share/narwhal/logs.
+Your mail stays in your Atmosphere account; narwhal.at only registers this
+computer for signing in. Logs: ~/.local/share/narwhal/logs.

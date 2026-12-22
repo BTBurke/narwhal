@@ -1,77 +1,21 @@
 # Deploying the alpha
 
-Status: 2026-12-16, for the alpha with a few Comail developers (epic 768641d). Deliberately simple;
-it moves to Nix and Colmena (with Litestream backups) later.
+Status: 2026-12-22. Everything we run is on Cloudflare: the site Worker at `narwhal.at` (landing
+page, docs, `install.sh`, `/download/` from R2) and the install service on `*.narwhal.at`. Nothing we
+run holds a user's session or sees their mail.
 
-## The server
+## The site
 
-One small Hetzner VPS (CPX02, x86, Debian 13) at `mail.narwhal.at` (the server) and `narwhal.at`
-(the installer and downloads). Cloudflare holds `mail.narwhal.at` as **DNS only**: its proxy
-bot-challenges websocket upgrades and the PDS's fetches of the client metadata. `narwhal.at` is
-**proxied**, so cached downloads don't cost the VPS anything (see "Cloudflare in front of
-narwhal.at"). Caddy terminates TLS (automatic certificates) and proxies to the server on
-`127.0.0.1:8787`; the server runs as the systemd unit `narwhal-server`.
+The Worker `narwhal-site` (`cloudflare/site`) on the route `narwhal.at/*`: the docs and `install.sh`
+as static assets, `/download/` read from the R2 bucket `narwhal-releases`. `just site-deploy` builds
+the docs site (`site/`, Astro and Starlight), deploys and checks what is served; `just site-dev` runs
+it locally. The docs' command and key tables are read from `crates/narwhal/src/commands.rs` and
+`crates/narwhal/config.toml` when they build, so deploy after a release that changes either, not
+before: the site describes the released app. Its workers.dev address stays on for checks until the
+VPS is gone.
 
-`just deploy-alpha` (`scripts/deploy-alpha.sh`) builds a static `x86_64-unknown-linux-musl` binary
-in `target/deploy` (zig compiles the C parts), then as root over SSH:
-
-- on every run, idempotently: installs `caddy`, `ufw` (22, 80, 443), `unattended-upgrades` and time
-  sync; key-only SSH; writes the unit and the Caddyfile;
-- rsyncs the binary next to the old one, swaps it in, restarts, and checks `/health` on the host
-  and from outside;
-- copies `scripts/install.sh` to the host. On `narwhal.at` Caddy serves it at `/install.sh` (as
-  plain text, so a browser shows it), lists the release builds at `/download/`, and sends everything
-  else to the canonical repository on tangled. `mail.narwhal.at` is only the server.
-
-`just deploy-docs` builds the docs site (`site/`, Astro and Starlight) and rsyncs it to
-`narwhal.at/docs/` (`scripts/deploy-docs.sh`). Its command and key tables are read from
-`crates/narwhal/src/commands.rs` and `crates/narwhal/config.toml` when it builds, so deploy it after a
-release that changes either, not before: the site describes the released app. Caddy's route for it
-comes from `just deploy-alpha`.
-
-`--skip-build` reinstalls the last build. `NARWHAL_DEPLOY_HOST` (an IP before DNS exists),
-`NARWHAL_DEPLOY_KEY` (default `~/.ssh/narwhal-alpha`), `NARWHAL_PUBLIC_URL` and `NARWHAL_WWW_HOST`
-(default `narwhal.at`) override the defaults. The host key is pinned on first contact in `~/.ssh/known_hosts.narwhal-alpha`.
-
-### First time
-
-1. Make an ed25519 key for this host only and put the private half on the sprite at
-   `~/.ssh/narwhal-alpha` (mode 600).
-2. Create the VPS with that public key and Debian 13; point A and AAAA records for
-   `mail.narwhal.at` and `narwhal.at` at it, DNS only for now.
-3. `just deploy-alpha`. Caddy gets its certificates once DNS resolves; until then the last checks
-   say the sites aren't answering.
-4. Turn on Cloudflare's proxy for `narwhal.at` only, with the settings below.
-
-### Cloudflare in front of narwhal.at
-
-- **First deploy with `narwhal.at` DNS only**, so Caddy gets its certificate directly; then turn the
-  proxy on.
-- **SSL/TLS mode Full (strict).** Caddy's own Let's Encrypt certificate is what Cloudflare checks.
-- **Leave "Always Use HTTPS" off** (Caddy redirects to HTTPS itself). Renewal answers Let's Encrypt
-  over plain HTTP at `/.well-known/acme-challenge/`, through the proxy; Cloudflare's redirect would
-  turn that into an HTTPS request to an origin whose certificate is expiring.
-- **No challenges on `/install.sh` or `/download/*`**: Bot Fight Mode, Under Attack mode and managed
-  challenges answer `curl` with a page it can't solve, and the installer fails. On the free plan Bot
-  Fight Mode can't exempt paths, so leave it off.
-- **A Cache Rule**: hostname `narwhal.at` and URI path starting with `/download/v` → eligible for
-  cache, edge TTL from the origin's `Cache-Control`. By default Cloudflare caches only some file
-  extensions (`SHA256SUMS` has none). Caddy marks `download/vX/*` immutable for a year (a synced
-  release never changes); `LATEST`, `latest/`, the listing, `install.sh` and `robots.txt` get five
-  minutes. The installer reads `LATEST`, then fetches only versioned paths, so repeat downloads
-  (people or bots) are served from Cloudflare's cache. `robots.txt` keeps polite crawlers out of
-  `/download/`.
-- The VPS also answers `narwhal.at` on its own IP (it shares the IP with `mail.narwhal.at`), so a
-  bot that skips DNS reaches it directly. Not worth guarding against in the alpha.
-
-### Operating
-
-- Logs: `journalctl -u narwhal-server` (method, path, status and time only; Caddy's access log is
-  off because it would record query strings).
-- State: `/var/lib/private/narwhal` (SQLite and the server secret; `DynamicUser`). **No backups**:
-  losing it signs every tester out, and they sign in again.
-- `MAIL_SERVER_PUBLIC_URL` names the OAuth client: changing the hostname signs everyone out too.
-- The unit never sets `MAIL_SERVER_DEV`.
+The alpha VPS (Hetzner, `mail.narwhal.at`) ran the old sign-in server, removed in 3303055; the
+server, DNS records and the scripts that deployed it go in 0ecab02.
 
 ## The install service
 
@@ -194,8 +138,8 @@ ad hoc, the requirement is the build's hash and every update is a stranger that 
 certificate, updates match and the sign-in keeps working without a prompt. The build log prints the
 requirement.
 
-- The certificate, its key and the PKCS#12 password live on the sprite in
-  `~/.config/narwhal-signing/` (mode 700), never in the repository. The key matters: anything signed
+- The PKCS#12 (certificate and key) and its password live in the vault (`narwhal/macos-signing.p12`,
+  `narwhal/p12-password`), never in the repository. The key matters: anything signed
   with it can read the sign-ins Narwhal stored in testers' keychains.
 - GitHub has it as two repository secrets: `MACOS_SIGNING_P12` (`macos-signing.p12.b64`) and
   `MACOS_SIGNING_P12_PASSWORD` (`p12-password`). The workflow imports it into a temporary keychain
@@ -213,12 +157,12 @@ work, with no gpui; `crates/narwhal/src/updates.rs` decides when to ask and rest
 and `SHA256SUMS.sig`. The app reads the first two, `install.sh` the last. The key is ECDSA P-256, so
 that the stock `openssl` can check it in the installer.
 
-- The private key lives on the sprite in `~/.config/narwhal-signing/release.key.pem`, never in the
-  repository or on GitHub. **Back it up:** without it no installed app accepts another update. The
+- The private key lives in the vault (`narwhal/release.key.pem`), never in the repository or on
+  GitHub. Without it no installed app accepts another update. The
   public half is `crates/update/release.pub.pem`, built into the app and copied into `install.sh` (a
   test compares them).
 - It protects against a changed web server, CDN or download. It doesn't protect against a bad build:
-  the sprite signs what GitHub built. And `install.sh` comes from the same server as the files, so
+  `just release-publish` signs what GitHub built. And `install.sh` comes from the same server as the files, so
   a server someone else controls can still fool a first install.
 - The files are in the release's own folder, whose paths never change, so a cache can't pair a file
   with another one's signature. `LATEST` itself isn't signed: pointing it at an older release hides

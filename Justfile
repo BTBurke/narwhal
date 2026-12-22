@@ -17,19 +17,6 @@ default:
 dev *ARGS:
     {{in_shell}} cargo run -p narwhal -- {{ARGS}}
 
-# Run the sign-in server on this workspace's dev port (MAIL_SERVER_PORT)
-server *ARGS:
-    {{in_shell}} cargo run -p narwhal-server -- {{ARGS}}
-
-# Expose the server at its public hostname through a cloudflared named tunnel
-# (set up once; see docs/signing-in.md "Development")
-tunnel NAME:
-    {{in_shell}} sh -c 'command -v cloudflared >/dev/null || { echo "cloudflared is not installed: run this inside the devenv shell"; exit 1; }; exec cloudflared tunnel run --url "http://127.0.0.1:$MAIL_SERVER_PORT" "{{NAME}}"'
-
-# Build the server (static musl) and install it on the alpha VPS; docs/deploying.md
-deploy-alpha *ARGS:
-    {{in_shell}} scripts/deploy-alpha.sh {{ARGS}}
-
 # Build the docs site (site/) into site/dist; narwhal.at/docs
 docs:
     {{in_shell}} sh -c 'cd site && pnpm install --frozen-lockfile && ASTRO_TELEMETRY_DISABLED=1 pnpm build'
@@ -37,10 +24,6 @@ docs:
 # Serve the docs site locally, reloading on edits
 docs-dev *ARGS:
     {{in_shell}} sh -c 'cd site && pnpm install --frozen-lockfile && ASTRO_TELEMETRY_DISABLED=1 pnpm dev "$@"' -- {{ARGS}}
-
-# Build the docs site and put it on the alpha VPS as narwhal.at/docs
-deploy-docs: docs
-    scripts/deploy-docs.sh
 
 # Push main to the GitHub mirror (BTBurke/narwhal), where releases are built
 mirror:
@@ -97,14 +80,6 @@ report ID:
 # Deploy the install service (cloudflare/clients) and check what it serves
 clients-deploy: clients-test
     {{in_shell}} secrets exec -- scripts/clients-deploy.sh
-
-# One-time: copy the releases the VPS serves into R2 (before the cut-over)
-r2-import *TAGS:
-    {{in_shell}} secrets exec -- scripts/r2-import.sh {{TAGS}}
-
-# Copy a built release (vX) from the GitHub mirror to narwhal.at/download
-sync-release TAG *ARGS:
-    scripts/sync-release.sh {{TAG}} {{ARGS}}
 
 # Build and run an optimised build (MAIL_LIST_TIMING=1 logs scroll timing),
 # with the dev build's state, not the installed app's

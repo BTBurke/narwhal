@@ -4,8 +4,8 @@
 import { Refused } from "./jose.js";
 
 // The scope every install asks for: the user's comail mailbox space and
-// uploading outgoing messages. Kept the same as crates/server's `scope()` until
-// the app asks for its own (it must ask for this or less).
+// uploading outgoing messages. The same as `signin::scope()` in the app, which
+// must ask for this or less.
 export const SCOPE =
   "atproto blob:message/rfc822 space:email.atmos.mailbox?skey=primary" +
   [

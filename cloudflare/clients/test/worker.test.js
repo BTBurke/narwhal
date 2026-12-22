@@ -138,7 +138,7 @@ describe("metadata", () => {
     expect(hostname.split(".")[0]).toMatch(LABEL);
   });
 
-  it("asks for the same scope as today's server", () => {
+  it("asks for the same scope as the app", () => {
     expect(SCOPE).toBe(
       "atproto blob:message/rfc822 space:email.atmos.mailbox?skey=primary" +
         "&collection=email.atmos.message&collection=email.atmos.messageStateRevision" +

@@ -105,9 +105,8 @@ A state change (move, flag, delete) is one batch of a new revision plus its clai
 - `merge: true` with no fields only to join several heads without changing anything.
 
 `comail::intent::change` builds and validates this batch; its JSON body is what
-`com.atproto.space.applyWrites` takes. The app does not call the PDS itself: `crates/server` proxies
-`applyWrites` for the signed-in account's mailbox space with its OAuth session
-(`docs/signing-in.md`, "Writing").
+`com.atproto.space.applyWrites` takes. The app sends it to the account's PDS itself, with the
+install's OAuth session (`docs/signing-in.md`, "Writing").
 
 Rules that would break comail's reads if we got them wrong (its validator rejects the whole
 mailbox, "SnapshotFailed"): no unknown or null fields, exact record keys, sorted unique arrays,

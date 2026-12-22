@@ -33,9 +33,6 @@ in
     enable = true;
     channel = "stable";
     components = [ "rustc" "cargo" "clippy" "rustfmt" "rust-analyzer" "rust-src" ];
-    # The deployed server is a static musl binary (scripts/deploy-alpha.sh):
-    # it runs on any Linux host, not only one with Nix's glibc.
-    targets = [ "x86_64-unknown-linux-musl" ];
   };
 
   packages = with pkgs; [
@@ -43,8 +40,6 @@ in
     pkg-config
     openssl
     zstd
-    # `just tunnel`: the sign-in server's stable public hostname for OAuth.
-    cloudflared
     # `just docs`: the docs site (site/).
     nodejs
     pnpm
@@ -55,11 +50,6 @@ in
     wrangler
     # JSON from wrangler in the deploy scripts (`just clients-deploy`).
     jq
-  ] ++ lib.optionals stdenv.isLinux [
-    # `just deploy-alpha`: zig is the C compiler and linker for the musl
-    # build (ring and the bundled SQLite have C parts).
-    cargo-zigbuild
-    zig
   ] ++ lib.optionals stdenv.isLinux (linuxRuntimeLibs ++ [
     alsa-lib
     clang
@@ -70,8 +60,8 @@ in
     mesa
   ] ++ a11yTools);
 
-  # Dev ports come from the workspace's slot, so a second jj workspace
-  # (devkit `workspace add`) runs its own server without colliding.
+  # Dev ports come from the workspace's slot (devkit `workspace add`), so a
+  # second jj workspace's dev servers don't collide.
   devkit.workspace.slots.enable = true;
 
   # OpenCode subagents for small, well-specified tasks (devkit `delegate`).
@@ -88,8 +78,6 @@ in
   };
 
   env = {
-    # The sign-in server (crates/server, `just server`).
-    MAIL_SERVER_PORT = toString (config.devkit.workspace.port 8787);
     # Recorded data from real accounts: gitignored, so only the main checkout
     # has it. Workspaces (../narwhal-NAME, delegate tasks) read it from there.
     MAIL_TESTDATA = "${dirOf config.devenv.root}/narwhal/testdata";

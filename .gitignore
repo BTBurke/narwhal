@@ -18,7 +18,8 @@ node_modules/
 /.impeccable/mocks/
 testdata/
 
-# The sign-in server's dev data (SQLite, its secret)
+# The removed sign-in server's dev data (SQLite, its secret): still ignored so
+# an older checkout's copy is never snapshotted
 /.server-data/
 
 # A debug build's own config, accounts, logs and secrets (crates/places)
