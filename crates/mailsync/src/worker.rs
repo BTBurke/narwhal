@@ -107,6 +107,8 @@ pub struct Worker {
     /// Whether the current credential's authorize registered the webhook and
     /// the relay is still connected: then polls are rare ([`LIVE_POLL`]).
     live: bool,
+    /// The newest notice revision a sync has started for.
+    noticed_rev: Option<String>,
     pub(crate) events: mpsc::UnboundedSender<Event>,
     requests: mpsc::UnboundedSender<String>,
     requests_rx: mpsc::UnboundedReceiver<String>,
@@ -333,6 +335,7 @@ impl Worker {
             credential: None,
             watcher: None,
             live: false,
+            noticed_rev: None,
             events,
             requests,
             requests_rx,
@@ -915,8 +918,20 @@ impl Worker {
                     self.set_live(false);
                 }
                 Trigger::Notice(Some(Ok(Notice::Space { space, rev }))) => {
-                    let newer = self.rev_is_newer(&rev);
+                    // The host sends one notice per record written, all with
+                    // the same revision, and that revision is not the commit
+                    // listRepoOps reports (it sorts after it). A sync started
+                    // after a revision arrived has everything up to it, so
+                    // each revision syncs once.
+                    let newer = self.rev_is_newer(&rev)
+                        && self
+                            .noticed_rev
+                            .as_deref()
+                            .is_none_or(|seen| rev.as_str() > seen);
                     debug!(space = %space, rev = %rev, newer, "notice received");
+                    if space == self.space && newer {
+                        self.noticed_rev = Some(rev);
+                    }
                     if space == self.space
                         && newer
                         && self

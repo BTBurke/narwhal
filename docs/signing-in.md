@@ -334,6 +334,10 @@ receives every request and passes it on, so no third service is needed:
    header; the Durable Object echoes the challenge if the token is one its install gave it.
 4. On `notifySpaceUpdate`, routed the same way, the Durable Object sends "space X is at revision R"
    down the socket, and the app fetches the change itself from the repo host with `listRepoOps`.
+   Seen on selfhosted.social (2026-12-22): one notice per record written (three for a new message),
+   all with the same `spaceRev`, which sorts after the commit `listRepoOps` then reports. So the app
+   syncs once per notice revision (a sync started after R arrived has everything up to R), not by
+   comparing R with its cursor alone.
 
 The relay knows tokens, space ids and revisions: no content, no credentials. A space id names its
 owner's DID, so the relay can tell which account an install watches while it is connected. A registration lives as

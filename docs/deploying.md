@@ -114,6 +114,10 @@ that `narwhal.at/install.sh` is still the site's. It registers nothing.
   `just clients-logs [HOURS]` prints what is stored, every field (the token needs Workers
   Observability Read). Don't `wrangler tail` it:
   tail shows each request's full URL, with sign-in codes in its query string.
+- Durable Objects: `just clients-usage [HOURS]` prints the Notices objects' requests, websocket
+  messages, active time and CPU by hour (GraphQL Analytics; the token needs Account Analytics Read).
+  Keepalive pings are answered without waking an object and count nowhere. Active time shows
+  hibernation: an idle hour with the app open should add a few seconds at most, not 3600.
 - State: D1, one row per install (hostname, public key, machine name, OS, when). No backups yet;
   losing it ends every install's sessions within ten minutes, and each install must register and sign
   in again.

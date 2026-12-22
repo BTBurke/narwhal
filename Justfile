@@ -82,6 +82,10 @@ clients-test:
 clients-logs HOURS="1":
     {{in_shell}} secrets exec -- scripts/clients-logs.sh {{HOURS}}
 
+# Durable Object usage by hour: requests, websocket messages, active time (hibernation).
+clients-usage HOURS="24":
+    {{in_shell}} secrets exec -- scripts/clients-usage.sh {{HOURS}}
+
 # List the reports installs sent in the last DAYS days (docs/reports.md)
 reports DAYS="14":
     {{in_shell}} secrets exec -- scripts/reports.sh list {{DAYS}}

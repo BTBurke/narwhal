@@ -1195,6 +1195,72 @@ async fn the_webhook_is_registered_renewed_and_dropped_when_refused() {
 }
 
 #[tokio::test]
+async fn notices_with_the_same_revision_sync_once() {
+    with_timeout(async {
+        let fixture = fixture();
+        let mock = Mock::new(&fixture);
+        let (pds_url, _pds) = start_pds(mock.clone()).await;
+        let (sign_in, _record, _clock, _storage) = signed_in(&pds_url);
+        let base = start_mock(mock.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (worker, mut events, _requests) =
+            worker(Arc::clone(&sign_in), &mock, base, dir.path(), 1);
+        let (notify, notices) = Notices::manual();
+        let space = comail::mailbox_space(DID);
+        // One notice per record written, as the host sends them: same
+        // revision, which sorts after any commit revision.
+        let notice = |rev: &str| {
+            Ok(Notice::Space {
+                space: space.clone(),
+                rev: rev.to_owned(),
+            })
+        };
+        for _ in 0..3 {
+            notify.send(notice("zzzzzzzzzzzz2")).unwrap();
+        }
+        let task = tokio::spawn(worker.run(notices));
+
+        // Startup, then one for the three notices.
+        let mut started = 0;
+        let settled = async {
+            loop {
+                match events.recv().await.expect("the event channel stayed open") {
+                    Event::SyncStarted => started += 1,
+                    Event::Synced { .. } if started == 2 => break,
+                    _ => {}
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), settled)
+            .await
+            .expect("the syncs came in time");
+        let quiet = tokio::time::timeout(Duration::from_millis(500), async {
+            loop {
+                if let Event::SyncStarted = events.recv().await.unwrap() {
+                    return;
+                }
+            }
+        })
+        .await;
+        assert!(quiet.is_err(), "a repeated revision started another sync");
+
+        // A later revision syncs again.
+        notify.send(notice("zzzzzzzzzzzz3")).unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Event::SyncStarted = events.recv().await.unwrap() {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("a newer revision synced");
+        task.abort();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_space_deleted_notice_is_confirmed_with_authorize_and_stops_the_worker() {
     with_timeout(async {
         use std::time::Instant;
